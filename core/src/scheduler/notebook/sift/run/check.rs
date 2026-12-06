@@ -40,7 +40,24 @@ pub(super) async fn check<'a>(
     }
     let over = resolve_over(r.pool, r.dispatcher, ctx, &p).await?;
     check_from(p.from, over.items.len())?;
+    // Last, so a sift refused for its own parameters costs no write.
+    record_turn(r.pool, ctx).await?;
     Ok((p, sorter, over))
+}
+
+/// Write this turn to `tasks.plan_count`, and refuse the sift when that
+/// fails. The sift's number is the turn, and a resumed run seeds its turn
+/// from that column. The loop's own write of it after each reply is best
+/// effort (a warning), so a sift could run under a number the column never
+/// got; a resumed run then gave a later sift the same number, and the first
+/// one's summary named the later one's rows (#956). The write sets the
+/// absolute count, so repeating it here changes nothing when it had worked.
+/// The planner is told to call again: the next turn's write catches up.
+async fn record_turn(pool: &PgPool, ctx: &TaskContext) -> Result<(), String> {
+    kastellan_db::tasks::increment_plan_count(pool, ctx.task_id, ctx.plan_count as i32).await.map_err(|e| {
+        tracing::warn!(task_id = ctx.task_id, error = %e, "sift: the turn was not recorded, so the sift is refused");
+        "the database did not record this turn, so the sift did not run: make the same call again".to_string()
+    })
 }
 
 /// A `from` at or past the end of the list would take no items and report

@@ -86,12 +86,13 @@ pub(crate) const STATUS_TOO_LARGE: &str = "too large for the conversation budget
 /// Giving those paths a minimal record is #710.
 pub(crate) const STATUS_UNCLASSIFIED: &str = "unclassified";
 
-/// The `calls` a turn dropped to fit its own record cap, surfaced to the
-/// planner so it knows the list it sees is partial.
+/// The `calls` a turn dropped to fit its own record cap, plus those the
+/// render left out to fit its budget, surfaced to the planner so it knows
+/// the list it sees is partial.
 pub(crate) const OMITTED_CALLS_KEY: &str = "_omitted_calls";
 
-/// The `scrapbooks` a turn dropped to fit its own record cap, as
-/// [`OMITTED_CALLS_KEY`] is for its calls.
+/// The `scrapbooks` a turn dropped to fit its own record cap or the render
+/// left out to fit its budget, as [`OMITTED_CALLS_KEY`] is for its calls.
 pub(crate) const OMITTED_SCRAPBOOKS_KEY: &str = "_omitted_scrapbooks";
 
 /// The smallest budget for which [`render`]'s size bound holds. Below it the
@@ -266,9 +267,10 @@ pub(crate) fn render(turns: &[Turn], budget: usize) -> RenderedConversation {
     out
 }
 
-/// One turn as `{at, user, calls?, answer}`, its text clamped through
-/// [`result_view::render`] — which keeps identifiers whole and marks what it
-/// cut — rather than a sixth hand-written truncation walk (#591).
+/// One turn as `{at, user, calls?, scrapbooks?, answer}`, its text clamped
+/// through [`result_view::render`] — which keeps identifiers whole and marks
+/// what it cut — rather than a sixth hand-written truncation walk (#591).
+/// Without `with_calls` the calls and scrapbooks are counted, not shown.
 fn render_turn(turn: &Turn, user_cap: usize, answer_cap: usize, with_calls: bool) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("at".into(), Value::String(at(turn)));
@@ -306,6 +308,14 @@ fn render_turn(turn: &Turn, user_cap: usize, answer_cap: usize, with_calls: bool
             if record.omitted_scrapbooks > 0 {
                 obj.insert(OMITTED_SCRAPBOOKS_KEY.into(), Value::from(record.omitted_scrapbooks));
             }
+        }
+    } else if let Some(record) = turn.record.as_ref() {
+        // The clamp left them out to fit the budget: count them, or the turn
+        // reads as one that made no call and sifted nothing (#956).
+        omitted_calls = record.calls.len() + record.omitted_calls;
+        let omitted_scrapbooks = record.scrapbooks.len() + record.omitted_scrapbooks;
+        if omitted_scrapbooks > 0 {
+            obj.insert(OMITTED_SCRAPBOOKS_KEY.into(), Value::from(omitted_scrapbooks));
         }
     }
     if omitted_calls > 0 {
