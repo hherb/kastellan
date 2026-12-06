@@ -27,10 +27,9 @@ use std::time::Instant;
 
 use kastellan_db::scrapbook::{self, NewRow, Row, RowKind};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-use super::params::{read_key, ScrapRef, SiftParams};
+use super::params::{ScrapRef, SiftParams};
 use super::sorter::{parse_sort_reply, sorter_message, SortReply, SORTER_ITEM_CAP};
 use super::summary::{summary, Reads, Stop};
 use super::table::{as_stored, distinct_kept, Counts, SOURCE_TOOL_KEY};
@@ -42,17 +41,17 @@ use crate::cassandra::review::ChainReviewStage;
 use crate::scheduler::inner_loop::llm_failure::FAILED_ROW_ERROR_CHARS;
 use crate::cassandra::types::{DataClass, Plan, PlannedStep};
 use crate::scheduler::agent::FormulationMeta;
-use crate::scheduler::audit::SCHEDULER_AUDIT_ACTOR;
 use crate::scheduler::inner_loop::execute::{self, ExecState, Executed, StepPolicy};
 use crate::scheduler::inner_loop::{
-    notebook_block_audit_payload, InnerLoopError, Outcome, PlanRecord, SinkBlock, StepDispatcher, StepOutcome,
-    TaskContext,
+    InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
 };
 use crate::scheduler::notebook::formulator::NotebookFormulator;
 use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
 
 mod check;
 use check::check;
+mod rows;
+use rows::{audit, audit_blocks, error_stop, started_payload};
 
 /// Audit actions (K12), actor `scheduler`.
 pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";
@@ -162,6 +161,8 @@ pub(crate) async fn run_sift(
     // Each failed read's code, counted for the items looked at — or, on a
     // `ReadsFailed` stop, for every read made (#956).
     let mut read_errors = std::collections::BTreeMap::<String, usize>::new();
+    // Why each undecided item is so, for `sift.finished` (#1037).
+    let mut undecided_reasons = std::collections::BTreeMap::<&str, usize>::new();
     let mut sort_up_to = items.len();
     // A failed cancel check stops sorting; the rows kept so far are still
     // written before the task fails with it (#956).
@@ -231,7 +232,7 @@ pub(crate) async fn run_sift(
             }
         };
         count_item(&mut counts);
-        match parse_sort_reply(&raw, &p.fields) {
+        match parse_sort_reply(&raw.text, &p.fields) {
             SortReply::Yes(fields) => {
                 counts.kept += 1;
                 rows.push(row(RowKind::Kept, Value::Object(fields)));
@@ -239,8 +240,10 @@ pub(crate) async fn run_sift(
             SortReply::No => {}
             SortReply::Undecided => {
                 // The reply's words stay out of the log: they restate the item.
-                tracing::warn!(task_id = ctx.task_id, raw_len = raw.len(), "sift: a sorter reply did not parse; undecided");
+                let why = raw.end.undecided_reason();
+                tracing::warn!(task_id = ctx.task_id, raw_len = raw.text.len(), why, "sift: a sorter reply gave no decision; undecided");
                 counts.undecided += 1;
+                *undecided_reasons.entry(why).or_default() += 1;
             }
         }
     }
@@ -287,7 +290,7 @@ pub(crate) async fn run_sift(
     let finished = json!({
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "looked_at": counts.looked_at, "kept": counts.kept, "withheld": counts.withheld,
-        "undecided": counts.undecided, "failed_reads": counts.failed_reads, "reads": reads.made,
+        "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
         "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
         "over_older": over_older, "ms": started.elapsed().as_millis() as u64,
@@ -384,17 +387,6 @@ fn source_of(item: &Value, tool: &str) -> Value {
     Value::Object(picked)
 }
 
-/// A `policy / injection.blocked` row per block a sift's own screen made:
-/// no other screen saw that text at that cap. Best-effort.
-async fn audit_blocks(pool: &PgPool, task_id: i64, step: u32, part: &str, blocks: &[SinkBlock]) {
-    for block in blocks {
-        let payload = notebook_block_audit_payload(task_id, step, part, block);
-        if let Err(e) = kastellan_db::audit::insert(pool, "policy", "injection.blocked", payload).await {
-            tracing::error!(task_id, error = %e, "sift injection.blocked audit insert failed");
-        }
-    }
-}
-
 /// Record the sift as the step's one call, with the summary as its result,
 /// so the next turn's `last_result`, the repeat guard, a resume and the
 /// conversation's record all see it as they see any call.
@@ -416,70 +408,6 @@ async fn push_summary(pool: &PgPool, ctx: &mut TaskContext, call: &CallSpec, cla
         }
     }
     ctx.plans.push(record);
-}
-
-/// The `sift.started` row; `reads` is the plan's count. When no reads plan
-/// runs (`costed`: none planned, or the reply was late) there is no
-/// `plan.formulate` row for this turn, so this one carries the turn's model cost.
-fn started_payload(
-    ctx: &TaskContext,
-    scrap: &ScrapRef,
-    p: &SiftParams,
-    items: usize,
-    reads: usize,
-    costed: bool,
-    meta: &FormulationMeta,
-) -> Value {
-    let mut v = json!({
-        "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
-        "criterion_sha256": format!("{:x}", Sha256::digest(p.keep_if.as_bytes())),
-        "items": items, "reads": reads,
-        "read_methods": p.read.iter().map(|t| read_key(&t.tool, &t.method)).collect::<Vec<_>>(),
-        // The planner-written templates, in `read_methods`' order: without
-        // them a sift that made no reads cannot be diagnosed (#956).
-        "read_parameters": p.read.iter().map(|t| &t.parameters).collect::<Vec<_>>(),
-    });
-    if costed {
-        v["latency_ms"] = json!(meta.latency_ms);
-        v["llm_usage"] = serde_json::to_value(&meta.usage).expect("CompletionStats serialises");
-    }
-    v
-}
-
-/// The `sift.finished` row of a sift an error ended (#956): without it a
-/// `sift.started` stands alone. `rows_unwritten` counts the kept and
-/// withheld rows the scrapbook did not get; `head` is the row's start (the
-/// task, the scrapbook, `over_older`). Returns `e`, for the caller to fail with.
-async fn error_stop(
-    pool: &PgPool,
-    ctx: &TaskContext,
-    mut head: Value,
-    started: Instant,
-    counts: &Counts,
-    rows_unwritten: usize,
-    e: InnerLoopError,
-) -> InnerLoopError {
-    let error: String = e.to_string().chars().take(FAILED_ROW_ERROR_CHARS).collect();
-    tracing::warn!(task_id = ctx.task_id, error = %error, rows_unwritten, "sift: an error ended the sift");
-    for (k, v) in [
-        ("stopped", json!(Stop::Error.as_str())),
-        ("error", json!(error)),
-        ("looked_at", json!(counts.looked_at)),
-        ("kept", json!(counts.kept)),
-        ("rows_unwritten", json!(rows_unwritten)),
-        ("ms", json!(started.elapsed().as_millis() as u64)),
-    ] {
-        head[k] = v;
-    }
-    audit(pool, ACTION_SIFT_FINISHED, head).await;
-    e
-}
-
-/// Best-effort, like the other loop rows: losing one must not fail the task.
-async fn audit(pool: &PgPool, action: &str, payload: Value) {
-    if let Err(e) = kastellan_db::audit::insert(pool, SCHEDULER_AUDIT_ACTOR, action, payload).await {
-        tracing::error!(error = %e, action, "sift audit insert failed");
-    }
 }
 
 /// Why a sift whose reads plan did not come back `Dispatched` stopped: an
