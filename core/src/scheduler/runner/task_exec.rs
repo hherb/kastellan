@@ -94,10 +94,10 @@ pub(crate) fn resume_budget(db_plan_count: i32, last_sift: Option<i32>, max_plan
 
 /// [`resume_budget`] for `task_id`, reading its scrapbook's last sift.
 ///
-/// shortcut: a sift that wrote no rows (none kept or withheld) leaves no trace
-/// here, so if the `plan_count` mirror write also failed its number can still
-/// be reused, and its summary then names the later sift's rows. Upgrade by
-/// recording the turn count transactionally if that is seen.
+/// A sift that wrote no rows (none kept or withheld) leaves no trace in the
+/// scrapbook. Its number is safe all the same: a sift runs only once the
+/// column holds its turn (`sift::run::check`'s `record_turn`). The scrapbook
+/// read stays for tasks whose sifts ran before that check existed.
 pub(crate) async fn seeded_budget(pool: &PgPool, task_id: i64, db_plan_count: i32, max_plans: u32) -> (u32, u32) {
     let last_sift = kastellan_db::scrapbook::last_sift(pool, task_id).await.unwrap_or_else(|e| {
         // Not fatal: the column seeds alone, as before; a reused number fails at append.

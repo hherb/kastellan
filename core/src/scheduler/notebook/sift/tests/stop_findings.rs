@@ -152,3 +152,53 @@ pub(super) async fn a_failed_cancel_check_fails_the_task_with_its_error(
         assert_eq!(finished["rows_unwritten"], json!(unwritten), "first reply {first}: {finished}");
     }
 }
+
+/// #956: the sift's number is the turn, and a resumed run seeds its turn from
+/// `tasks.plan_count`, which the loop writes best-effort. A sift that kept no
+/// row under a number the column never got could see a later sift given the
+/// same number. A trigger rejects every write of the column: the sift is
+/// refused before anything runs, and the planner is told to call it again.
+pub(super) async fn a_sift_whose_turn_cannot_be_recorded_is_refused(
+    pool: &sqlx::PgPool,
+    spec: &kastellan_db::conn::ConnectSpec,
+) {
+    let admin = kastellan_db::pool::connect_admin_pool(spec).await.expect("admin pool");
+    let ctx = new_task(pool, 5).await;
+    let task = ctx.task_id;
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION reject_plan_count() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         RAISE EXCEPTION 'rejected the plan count'; END $$",
+    )
+    .execute(&admin)
+    .await
+    .expect("create function");
+    // Any task's turn count: the cases run one at a time, and it is dropped below.
+    sqlx::query(
+        "CREATE TRIGGER reject_plan_count BEFORE UPDATE OF plan_count ON tasks \
+         FOR EACH ROW EXECUTE FUNCTION reject_plan_count()",
+    )
+    .execute(&admin)
+    .await
+    .expect("create trigger");
+    let script = Script::new(&[
+        json!({"steps": steps(&[1, 2]), "call": search(1, hits(&["m1"]))}),
+        json!({"tick": tick(1, "listed"), "call": sift(2, None)}),
+        json!({"infeasible": {"reason": "not sifted"}}),
+    ]);
+    let result = try_run(pool, &script, ctx).await;
+    sqlx::query("DROP TRIGGER reject_plan_count ON tasks").execute(&admin).await.expect("drop trigger");
+    result.expect("a refused sift does not fail the task");
+    assert_eq!(failed_codes(pool, task).await, ["SIFT_REFUSED"]);
+    let v: Value = serde_json::from_str(&script.messages()[2]).unwrap();
+    let blocks = v["blocks"].to_string();
+    assert!(blocks.contains("sift_refused") && blocks.contains("make the same call again"), "{blocks}");
+    assert!(script.sorted.lock().unwrap().is_empty(), "nothing is sorted under a number that was not recorded");
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'sift.started' AND (payload->>'task_id')::bigint = $1",
+    )
+    .bind(task)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(started, 0, "the sift did not start");
+}

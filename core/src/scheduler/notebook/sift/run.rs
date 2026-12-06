@@ -1,9 +1,10 @@
 //! A sift in the notebook loop (#922, §6.2).
 //!
 //! 1. Check the call: its parameters, its reads (K3a), that a sorter exists,
-//!    that `over` names a list and that `from` falls inside it. A refusal is
-//!    a block (`sift_refused: …`): the loop records the step as failed and
-//!    the next turn replans.
+//!    that `over` names a list, that `from` falls inside it, and that the
+//!    turn (the sift's number) is recorded. A refusal is a block
+//!    (`sift_refused: …`): the loop records the step as failed and the next
+//!    turn replans.
 //! 2. Expand each item's reads (K3b), as many items as fit in
 //!    `KASTELLAN_SIFT_MAX_READS` reads — and never more items than that, read
 //!    or not — and review and dispatch them as

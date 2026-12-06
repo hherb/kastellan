@@ -149,4 +149,5 @@ async fn the_sift_loop() {
     a_sift_over_a_step_whose_newest_call_was_blocked_says_so(&pool).await;
     an_error_dispatching_the_reads_writes_its_finished_row(&pool, &cluster.conn_spec).await;
     a_failed_cancel_check_fails_the_task_with_its_error(&pool, &cluster.conn_spec).await;
+    a_sift_whose_turn_cannot_be_recorded_is_refused(&pool, &cluster.conn_spec).await;
 }

@@ -28,6 +28,22 @@ fn turn(task_id: i64, user: &str, answer: &str) -> Turn {
     }
 }
 
+/// One sift's entry in a turn's record: 18 rows kept of "an invoice".
+fn scrapbook() -> crate::scheduler::conversation::record::TurnScrapbook {
+    crate::scheduler::conversation::record::TurnScrapbook {
+        scrapbook: "sb:1:2".into(),
+        criterion: "an invoice".into(),
+        fields: vec!["amount".into()],
+        rows: 18,
+        sample_withheld: false,
+        continues: None,
+        from: 0,
+        looked_at: None,
+        remaining: 0,
+        list: None,
+    }
+}
+
 /// Total serialised size of a rendered conversation, **measured as the array
 /// it will become** — brackets, commas and the omission marker included.
 ///
@@ -340,22 +356,41 @@ fn a_conversation_that_fits_exactly_keeps_every_turn() {
 #[test]
 fn a_turn_with_a_scrapbook_shows_it() {
     let mut t = turn(1, "list my invoices", "here they are");
-    t.record.as_mut().unwrap().scrapbooks = vec![crate::scheduler::conversation::record::TurnScrapbook {
-        scrapbook: "sb:1:2".into(),
-        criterion: "an invoice".into(),
-        fields: vec!["amount".into()],
-        rows: 18,
-        sample_withheld: false,
-        continues: None,
-        from: 0,
-        looked_at: None,
-        remaining: 0,
-        list: None,
-    }];
+    t.record.as_mut().unwrap().scrapbooks = vec![scrapbook()];
     let out = render(&[t, turn(2, "q", "a")], CONVERSATION_BUDGET);
     assert_eq!(
         out.turns[0]["scrapbooks"],
         serde_json::json!([{"scrapbook": "sb:1:2", "criterion": "an invoice", "fields": ["amount"], "rows": 18}])
     );
     assert!(out.turns[1].get("scrapbooks").is_none(), "a turn with none shows no key");
+}
+
+/// #956: a turn clamped to fit loses its calls and its scrapbooks, and said
+/// nothing — it then read as a turn that made no call and sifted nothing.
+/// It counts them, on top of those its record had already dropped.
+#[test]
+fn a_clamped_turn_counts_the_calls_and_scrapbooks_it_dropped() {
+    let huge = "word ".repeat(2_000);
+    let mut t = turn(1, "q", &huge);
+    let record = t.record.as_mut().unwrap();
+    record.omitted_calls = 2;
+    record.scrapbooks = vec![scrapbook()];
+    record.omitted_scrapbooks = 1;
+    let out = render(&[t], 2 * 1024);
+
+    let shown = &out.turns[0];
+    assert!(shown.get("calls").is_none() && shown.get("scrapbooks").is_none(), "the turn was clamped: {shown}");
+    assert_eq!(shown[OMITTED_CALLS_KEY], serde_json::json!(3), "its one call and the two its record dropped: {shown}");
+    assert_eq!(shown[OMITTED_SCRAPBOOKS_KEY], serde_json::json!(2), "{shown}");
+    assert!(rendered_bytes(&out) <= 2 * 1024, "still within the budget");
+}
+
+/// A clamped turn that made no call and no sift carries neither count.
+#[test]
+fn a_clamped_turn_with_nothing_to_drop_carries_no_count() {
+    let mut t = turn(1, "q", &"word ".repeat(2_000));
+    t.record.as_mut().unwrap().calls.clear();
+    let out = render(&[t], 2 * 1024);
+    let shown = &out.turns[0];
+    assert!(shown.get(OMITTED_CALLS_KEY).is_none() && shown.get(OMITTED_SCRAPBOOKS_KEY).is_none(), "{shown}");
 }
