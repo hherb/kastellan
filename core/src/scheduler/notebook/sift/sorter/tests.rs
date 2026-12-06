@@ -75,3 +75,21 @@ fn the_sorter_message_carries_now_before_the_item() {
     assert!(!without.contains("\"now\""), "{without}");
     serde_json::from_str::<serde_json::Value>(&without).expect("valid JSON");
 }
+
+/// Issue 1037: a backend that sends no choice, or cuts a reply off at
+/// `max_tokens`, is a failure, not a reply that merely did not parse. The
+/// sift counts them apart in `sift.finished`.
+#[test]
+fn a_sorter_reply_carries_how_it_ended() {
+    assert_eq!(sorter_reply(None), SorterReply { text: String::new(), end: ReplyEnd::NoChoice });
+    assert_eq!(sorter_reply(Some(("{\"keep\": tr", Some("length")))), SorterReply { text: "{\"keep\": tr".into(), end: ReplyEnd::CutOff });
+    for whole in [Some("stop"), None] {
+        assert_eq!(sorter_reply(Some(("yes", whole))), SorterReply { text: "yes".into(), end: ReplyEnd::Whole }, "{whole:?}");
+    }
+}
+
+#[test]
+fn the_undecided_reasons_are_the_words_the_audit_row_carries() {
+    let words = [ReplyEnd::NoChoice, ReplyEnd::CutOff, ReplyEnd::Whole].map(ReplyEnd::undecided_reason);
+    assert_eq!(words, ["no_choice", "length", "unparsed"]);
+}

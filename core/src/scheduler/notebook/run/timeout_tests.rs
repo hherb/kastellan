@@ -8,7 +8,7 @@
 //!
 //! The decisions themselves are unit-tested in `inner_loop/llm_failure/tests.rs`.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 
@@ -136,10 +136,12 @@ pub(super) async fn the_deadline_passing_after_a_gather_spends_the_answer_turn(p
         json!({"steps": steps(&[1, 2]), "call": call(1, "a")}),
         json!({"tick": tick(1, "invoice A"), "answer": {"body": "out of time"}}),
     ]);
-    script.turn_delay = Duration::from_millis(300);
+    // The gathering turn replies just after the deadline.
+    script.late_turn = Some(0);
     let mut ctx = new_task(pool, 5).await;
-    ctx.deadline = Some(Instant::now() + Duration::from_millis(100));
+    ctx.deadline = Some(Instant::now() + LATE_DEADLINE);
     let r = run(pool, &script, ctx).await;
+    assert!(!script.messages().is_empty(), "{LATE_CALL_NOT_MADE}");
     assert_eq!(body(&r.result), "out of time");
     assert_eq!((r.result.plan_count, r.result.dispatch_count), (2, 1), "gather turn + answer turn");
     let last: serde_json::Value = serde_json::from_str(script.messages().last().unwrap()).unwrap();

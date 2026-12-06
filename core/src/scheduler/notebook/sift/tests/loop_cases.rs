@@ -171,10 +171,12 @@ pub(super) async fn an_escalated_sift_resumes_without_redispatching(pool: &sqlx:
 
 pub(super) async fn the_deadline_stops_sorting_and_keeps_the_partial_scrapbook(pool: &sqlx::PgPool) {
     let mut script = Script::new(&three_turns(&["m1", "m2", "m3"], None)).sorting(&[keep(1), keep(2), keep(3)]);
-    script.sort_delay = Duration::from_millis(1000);
+    // The second sorter call returns just after the deadline.
+    script.late_sort = Some(1);
     let mut ctx = new_task(pool, 5).await;
-    ctx.deadline = Some(Instant::now() + Duration::from_millis(1500));
+    ctx.deadline = Some(Instant::now() + LATE_DEADLINE);
     let r = run(pool, &script, ctx).await;
+    assert!(script.sorted.lock().unwrap().len() > 1, "{LATE_CALL_NOT_MADE}");
     assert_eq!(script.sorted.lock().unwrap().len(), 2, "the third item was never sorted");
     assert_eq!(rows(pool, r.task_id, 2).await.len(), 2, "what was kept before the deadline stays");
     let seen = summary_seen(&script, 2);

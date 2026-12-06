@@ -863,3 +863,56 @@ Cell format: `turns / seconds`, then the outcome.
   model-side. Still unseen: `forced_answer_failed_partial_used`.
 - **Reproduce:** `bash ~/requery7.sh` twice; `bash ~/q1049.sh 507 520` (→ `~/q1049.txt`; `q960.sh` plus each failed
   formulation's `thinking`/`elapsed_ms`/`finish_reason`). Log → `~/requery7.log.1049ab`.
+
+## 2026-12-06 #37 — #1059–#1062 deployed (`sift.finished` counts why an item was undecided), first run (tasks 521–527)
+
+- **Build:** PR #1062's branch at 5e29cce1 (`main` 52d6d603 with #1059, #1060, #1061, plus #1062), deployed with
+  `~/deploy-branch.sh` (both env files identical to their `bak-pre1062` backups, `NRestarts` 0, Matrix up, prompt
+  sha256s equal to the branch's; the #1059 notebook prompt registered at this start); knobs as #21.
+- **Hypothesis:** nothing changes for the planner (#1062 adds an audit key only); every `sift.finished` row carries
+  `undecided_reasons`. #1059's prompt line (`list`, "never put it in a call") does no harm.
+- **Results** (turns / seconds):
+  - Q1 4 / 515: 2 rows, both with price and GST; says it could not find 5 (4 kept of 50, 2 duplicates).
+  - Q2 8 / 715: a table of 36 rows from three sifts, amounts in most; the body counts 12; the user's own sent
+    invoices are among them. One `sift.refused` ("step 2 has no successful result to sift"), recovered.
+  - Q3 2 / 150: a numbered list of 10, right.
+  - Q4 5 / 165: fee items, total, conditions, right.
+  - Q5 5 / 446: right — the newest received invoice (2026-12-02). A newer received invoice now exists than in
+    #35/#36, so this is the data, not a fix.
+  - Q6 11 / 1006: the right route and date, hedged. The model named `body` as a sift field, so the table carries
+    whole message texts. Two failed formulations: a call on an unlisted step (pc 7), and a `call` on the forced
+    answer turn (pc 10), each re-asked.
+  - Q7 4 / 384: **wrong**: a 2020 hotel booking, a 2018 card statement, a self-sent invoice. `read_errors` on both
+    sifts (`INVALID_PARAMS`, `OPERATION_FAILED`; 2 items each).
+  - Total 3381 s.
+
+## 2026-12-06 #38 — #1059–#1062, second run (tasks 528–534)
+
+- **Build, knobs, hypothesis:** as #37, run straight after it.
+- **Results:**
+  - Q1 5 / 909: **wrong**: 21 rows with no price or GST, and the body says so. The code-written notes "the column
+    `price` is empty" / "`gst` is empty" (#1054) appeared, their first live sighting. One failed formulation at pc 4:
+    `request_timeout: true` at `elapsed_ms` 131 384, the task deadline's clamp (as #35's Q6).
+  - Q2 5 / 633: 25 rows (30 kept, 5 duplicates), amounts in most, a few `$0.00`.
+  - Q3 2 / 237: a table of 10, right.
+  - Q4 5 / 214: right.
+  - Q5 3 / 104: right.
+  - Q6 3 / 55: right, in 55 s.
+  - Q7 6 / 625: 33 items, most from the last four months and marked unpaid or outstanding; the user's own sent
+    invoices are among them. One `sift.refused` (a `from` of 26 over a 3-item list: another list's `next_from`),
+    recovered on the refusal's text.
+  - Total 2777 s.
+- **Learned:** **14 of 14 completed, 8 right** (Q3–Q6 in both runs; not: Q1 ×2, Q2 ×2 for the self-sent or `$0.00`
+  rows, Q7 ×2). **`undecided_reasons` is on all 17 `sift.finished` rows and is `{}` on each: 574 sorter calls, 0
+  undecided**, so no reason has been seen live yet. In the whole audit log before these runs, 2 of 252 sifts had
+  any undecided item (3 of 8852 items looked at): sorter non-answers are rare on this backend, and the key is for
+  the day a backend misbehaves. No runaway in 65 turns (3 in #36's 59). Both `sift.refused` rows were followed by
+  a correct call. Still unseen: `forced_answer_failed_partial_used`. Model-side as before: Q1's price/GST cells,
+  self-sent invoices counted as received or due, Q7's stale items.
+- **Reproduce:** `bash ~/requery7.sh` twice; `bash ~/q1049.sh 521 534` (→ `~/q1049-1062.txt`). Log →
+  `~/requery7.log.1062ab`. The reasons:
+
+  ```sql
+  SELECT payload->>'task_id', payload->>'undecided', payload->'undecided_reasons' FROM audit_log
+  WHERE action = 'sift.finished' AND (payload->>'task_id')::bigint BETWEEN 521 AND 534;
+  ```

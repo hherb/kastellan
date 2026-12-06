@@ -15,19 +15,40 @@ use super::audit::ACTION_PLAN_DISCARDED;
 use super::run::*;
 pub(crate) use crate::cassandra::review::ChainReviewStage;
 pub(crate) use crate::cassandra::types::DataClass;
-pub(crate) use crate::scheduler::inner_loop::{InnerLoopError, InnerLoopResult, Outcome, StepDispatcher, StepOutcome, TaskContext};
+pub(crate) use crate::scheduler::inner_loop::{InnerLoopError, InnerLoopResult, Outcome, TaskContext};
 pub(crate) use crate::scheduler::notebook::formulator::NotebookFormulator;
-use crate::cassandra::review::{ReviewStage, ReviewStageContext};
-use crate::cassandra::types::{Plan, PlannedStep, Verdict};
+use crate::cassandra::review::ReviewStage;
+use crate::cassandra::types::Verdict;
 use crate::scheduler::agent::{AgentError, FormulationMeta};
 use crate::scheduler::inner_loop::ClassificationFloorSource;
 use crate::scheduler::notebook::formulator::UserMessage;
 pub(crate) use crate::scheduler::notebook::sift::config::SiftConfig;
-use crate::scheduler::notebook::sift::sorter::Sorter;
+use crate::scheduler::notebook::sift::sorter::{sorter_reply, Sorter, SorterReply};
 
 pub(crate) const RUNAWAY: &str = "<runaway>";
 /// A scripted reply that is a real request timeout ([`real_request_timeout`]).
 pub(crate) const TIMEOUT: &str = "<timeout>";
+/// A scripted sorter reply that is a response with no choice in it.
+pub(crate) const SORT_NO_CHOICE: &str = "<no choice>";
+/// A scripted sorter reply beginning with this was cut off at `max_tokens`;
+/// the rest is the text that arrived.
+pub(crate) const SORT_CUT_OFF: &str = "<cut off>";
+/// The deadline of a task with a late call ([`Script::late_turn`],
+/// [`Script::late_sort`]): room for the calls before it on a loaded host.
+pub(crate) const LATE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+/// What a test says when its late call was never made at all.
+pub(crate) const LATE_CALL_NOT_MADE: &str = "test precondition not met: the deadline passed before the late call (host too loaded?)";
+
+/// Return just after the task's deadline: for a scripted call that must
+/// begin before it and reply after it, however long the calls before it
+/// took. A fixed delay per call instead left a few hundred ms of slack,
+/// which a loaded sweep used up (issue 1039). Panics, in words, when the
+/// deadline had already passed.
+async fn reply_late(ctx: &TaskContext, what: &str, n: usize) {
+    let deadline = ctx.deadline.expect("a late call needs a task with a deadline");
+    assert!(std::time::Instant::now() < deadline, "test precondition not met: {what} {n} began after the deadline (host too loaded?)");
+    tokio::time::sleep_until((deadline + std::time::Duration::from_millis(50)).into()).await;
+}
 
 /// A genuine request timeout out of the real router: the backend accepts
 /// the connection and never replies.
@@ -87,6 +108,11 @@ pub(crate) struct Script {
     pub(crate) cancel_during_turn: Option<(sqlx::PgPool, i64, usize)>,
     /// How long each model turn takes (a task run past its deadline).
     pub(crate) turn_delay: std::time::Duration,
+    /// Model turn `n` (0-based) replies just after the task's deadline
+    /// ([`reply_late`]).
+    pub(crate) late_turn: Option<usize>,
+    /// Sorter call `n` (0-based) returns just after the task's deadline.
+    pub(crate) late_sort: Option<usize>,
 }
 
 impl Script {
@@ -110,6 +136,8 @@ impl Script {
             sql_during_sort: None,
             cancel_during_turn: None,
             turn_delay: std::time::Duration::ZERO,
+            late_turn: None,
+            late_sort: None,
         }
     }
 
@@ -128,7 +156,7 @@ impl Script {
 impl NotebookFormulator for Script {
     async fn notebook_turn(
         &self,
-        _ctx: &TaskContext,
+        ctx: &TaskContext,
         user_msg: &UserMessage<'_>,
         prior: Option<(&str, &str)>,
         thinking: ThinkingPolicy,
@@ -153,6 +181,9 @@ impl NotebookFormulator for Script {
         let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| "out of script".into());
         self.thinking.lock().unwrap().push(thinking);
         tokio::time::sleep(self.turn_delay).await;
+        if self.late_turn == Some(turn) {
+            reply_late(ctx, "model turn", turn).await;
+        }
         if reply == TIMEOUT {
             return Err(real_request_timeout().await);
         }
@@ -184,9 +215,13 @@ impl NotebookFormulator for Script {
 
 #[async_trait]
 impl Sorter for Script {
-    async fn sort(&self, _ctx: &TaskContext, user_msg: String) -> Result<String, AgentError> {
+    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<SorterReply, AgentError> {
         tokio::time::sleep(self.sort_delay).await;
-        let first = self.sorted.lock().unwrap().is_empty();
+        let nth = self.sorted.lock().unwrap().len();
+        if self.late_sort == Some(nth) {
+            reply_late(ctx, "sorter call", nth).await;
+        }
+        let first = nth == 0;
         if let (true, Some((pool, task))) = (first, &self.cancel_during_sort) {
             kastellan_db::tasks::mark_cancelled(pool, *task).await.unwrap();
         }
@@ -194,7 +229,12 @@ impl Sorter for Script {
             sqlx::raw_sql(*sql).execute(pool).await.unwrap();
         }
         self.sorted.lock().unwrap().push(user_msg);
-        self.sorter_replies.lock().unwrap().pop_front().ok_or_else(|| AgentError::PromptMissing("out of script".into()))
+        let raw = self.sorter_replies.lock().unwrap().pop_front().ok_or_else(|| AgentError::PromptMissing("out of script".into()))?;
+        Ok(match raw.strip_prefix(SORT_CUT_OFF) {
+            Some(text) => sorter_reply(Some((text, Some("length")))),
+            None if raw == SORT_NO_CHOICE => sorter_reply(None),
+            None => sorter_reply(Some((&raw, Some("stop")))),
+        })
     }
 }
 
@@ -220,112 +260,10 @@ pub(crate) fn meta() -> FormulationMeta {
     }
 }
 
-// ── scripted review and tools ───────────────────────────────────────────
+// ── scripted review and tools: `test_harness/tools.rs` ──────────────────
 
-/// Approves everything except a step whose tool is `forbidden` (blocked) or
-/// `esc` (escalated), and records the instruction it was shown and the
-/// steps' methods for each plan.
-#[derive(Default)]
-pub(crate) struct RecordingReview {
-    pub(crate) instructions: Mutex<Vec<String>>,
-    pub(crate) plans: Mutex<Vec<Vec<String>>>,
-}
-
-#[async_trait]
-impl ReviewStage for RecordingReview {
-    fn name(&self) -> &str {
-        "recording"
-    }
-
-    async fn review(&self, plan: &Plan, ctx: &ReviewStageContext<'_>) -> Verdict {
-        self.instructions.lock().unwrap().push(ctx.instruction.to_string());
-        self.plans.lock().unwrap().push(plan.steps.iter().map(|s| s.method.clone()).collect());
-        if plan.steps.iter().any(|s| s.tool == "forbidden") {
-            Verdict::Block("forbidden tool".into())
-        } else if plan.steps.iter().any(|s| s.tool == "esc") {
-            Verdict::Escalate("needs a human".into(), crate::cassandra::types::Severity::Medium)
-        } else {
-            Verdict::Approve
-        }
-    }
-}
-
-/// Gives every plan the same verdict.
-pub(crate) struct FixedVerdict(pub(crate) Verdict);
-
-#[async_trait]
-impl ReviewStage for FixedVerdict {
-    fn name(&self) -> &str {
-        "fixed"
-    }
-
-    async fn review(&self, _plan: &Plan, _ctx: &ReviewStageContext<'_>) -> Verdict {
-        self.0.clone()
-    }
-}
-
-/// A step whose method is `fail` fails; a call with a `hits` parameter
-/// returns them as `{"results": hits}` (a search, for `sift`) — stashed in
-/// a real handoff cache, the planner seeing its placeholder, when the call
-/// also says `"stash": true`; a call with `"purge": true` drops the task's
-/// stash, as a suspend does; a read of `{"id": "bad"}` fails, a read of any
-/// other `id` returns `text of <id>` (stashed, past 2 KiB of filler, when it
-/// also says `"stash": true`; `"stash": "gone"` then drops the task's stash,
-/// as an eviction does); every other call returns its own name.
-#[derive(Default)]
-pub(crate) struct Tools {
-    pub(crate) dispatched: Mutex<Vec<String>>,
-    pub(crate) handoff: crate::handoff::HandoffCache,
-}
-
-#[async_trait]
-impl StepDispatcher for Tools {
-    /// The tools a pinned skill may name (the invoke path's live re-check).
-    fn known_tools(&self) -> std::collections::BTreeSet<String> {
-        ["mail".to_string()].into()
-    }
-
-    /// `<m>-bare` stands for a method written without its namespace: it
-    /// completes to `<m>`, as the registry completes `get_message`.
-    fn qualify_method(&self, _tool: &str, method: &str) -> Option<String> {
-        method.strip_suffix("-bare").map(str::to_string)
-    }
-
-    fn stashed(&self, task_id: i64, r: &crate::handoff::HandoffRef) -> Option<Value> {
-        self.handoff.whole(task_id, r)
-    }
-
-    async fn dispatch_step(&self, task_id: i64, step: &PlannedStep) -> StepOutcome {
-        self.dispatched.lock().unwrap().push(step.method.clone());
-        if step.method == "fail" || step.parameters.get("id") == Some(&json!("bad")) {
-            StepOutcome::Err { code: "POLICY_DENIED".into(), detail: "not allowed".into() }
-        } else if step.parameters.get("purge") == Some(&json!(true)) {
-            self.handoff.purge_task(task_id);
-            StepOutcome::Ok(json!({"result": "purged"}))
-        } else if let Some(hits) = step.parameters.get("hits") {
-            let result = json!({"results": hits});
-            match step.parameters.get("stash") == Some(&json!(true)) {
-                true => StepOutcome::Ok(self.handoff.stash_if_oversized(task_id, &result, 0).expect("cap 0").placeholder),
-                false => StepOutcome::Ok(result),
-            }
-        } else if let Some(id) = step.parameters.get("id") {
-            let text = format!("text of {}", id.as_str().unwrap_or_default());
-            let Some(stash) = step.parameters.get("stash") else {
-                return StepOutcome::Ok(json!({"text": text}));
-            };
-            // A long read, stashed: its text sits past the placeholder's 1 KiB head.
-            let long = json!({"text": format!("{} {text}", "filler ".repeat(300))});
-            let placeholder = self.handoff.stash_if_oversized(task_id, &long, 0).expect("cap 0").placeholder;
-            if stash == &json!("gone") {
-                // Evicted before the sift reads it back.
-                self.handoff.purge_task(task_id);
-            }
-            StepOutcome::Ok(placeholder)
-        } else {
-            StepOutcome::Ok(json!({"result": format!("output of {}", step.method)}))
-        }
-    }
-}
+mod tools;
+pub(crate) use tools::*;
 
 // ── reply builders ──────────────────────────────────────────────────────
 
