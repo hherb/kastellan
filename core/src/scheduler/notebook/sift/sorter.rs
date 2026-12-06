@@ -17,12 +17,56 @@ pub(crate) enum SortReply {
     Undecided,
 }
 
+/// How the backend ended a sorter reply. Only [`ReplyEnd::Whole`] is a reply
+/// in full; the other two are failures of the call that do not stop the
+/// sift, so the sift counts them apart (#1037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyEnd {
+    /// The reply came back in full.
+    Whole,
+    /// It was cut off at `max_tokens` (`finish_reason: "length"`).
+    CutOff,
+    /// The response held no choice at all, so there is no text.
+    NoChoice,
+}
+
+impl ReplyEnd {
+    /// Why an item is undecided, as `sift.finished`'s `undecided_reasons`
+    /// names it. Ask only for a reply [`parse_sort_reply`] could not read:
+    /// a cut-off reply that still parses is a decision.
+    pub(crate) fn undecided_reason(self) -> &'static str {
+        match self {
+            ReplyEnd::NoChoice => "no_choice",
+            ReplyEnd::CutOff => "length",
+            ReplyEnd::Whole => "unparsed",
+        }
+    }
+}
+
+/// A sorter's raw reply, and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SorterReply {
+    pub text: String,
+    pub end: ReplyEnd,
+}
+
+/// A chat response's first choice as a [`SorterReply`]: `choice` is its
+/// text and its `finish_reason`, or `None` when the response had no choice.
+/// Pure, so a test can build every ending without a backend.
+pub(crate) fn sorter_reply(choice: Option<(&str, Option<&str>)>) -> SorterReply {
+    match choice {
+        None => SorterReply { text: String::new(), end: ReplyEnd::NoChoice },
+        Some((text, Some("length"))) => SorterReply { text: text.into(), end: ReplyEnd::CutOff },
+        Some((text, _)) => SorterReply { text: text.into(), end: ReplyEnd::Whole },
+    }
+}
+
 /// The per-item decision (S3): today the local LLM; a test double or, later,
 /// a dedicated fast decision model may stand in. Returns the raw reply;
-/// [`parse_sort_reply`] reads it.
+/// [`parse_sort_reply`] reads its text.
 #[async_trait]
 pub trait Sorter: Send + Sync {
-    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<String, AgentError>;
+    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<SorterReply, AgentError>;
 }
 
 /// The sorter's user message: the criterion, the field names, `now` (the

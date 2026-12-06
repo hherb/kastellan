@@ -23,11 +23,32 @@ use crate::scheduler::agent::{AgentError, FormulationMeta};
 use crate::scheduler::inner_loop::ClassificationFloorSource;
 use crate::scheduler::notebook::formulator::UserMessage;
 pub(crate) use crate::scheduler::notebook::sift::config::SiftConfig;
-use crate::scheduler::notebook::sift::sorter::Sorter;
+use crate::scheduler::notebook::sift::sorter::{sorter_reply, Sorter, SorterReply};
 
 pub(crate) const RUNAWAY: &str = "<runaway>";
 /// A scripted reply that is a real request timeout ([`real_request_timeout`]).
 pub(crate) const TIMEOUT: &str = "<timeout>";
+/// A scripted sorter reply that is a response with no choice in it.
+pub(crate) const SORT_NO_CHOICE: &str = "<no choice>";
+/// A scripted sorter reply beginning with this was cut off at `max_tokens`;
+/// the rest is the text that arrived.
+pub(crate) const SORT_CUT_OFF: &str = "<cut off>";
+/// The deadline of a task with a late call ([`Script::late_turn`],
+/// [`Script::late_sort`]): room for the calls before it on a loaded host.
+pub(crate) const LATE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+/// What a test says when its late call was never made at all.
+pub(crate) const LATE_CALL_NOT_MADE: &str = "test precondition not met: the deadline passed before the late call (host too loaded?)";
+
+/// Return just after the task's deadline: for a scripted call that must
+/// begin before it and reply after it, however long the calls before it
+/// took. A fixed delay per call instead left a few hundred ms of slack,
+/// which a loaded sweep used up (issue 1039). Panics, in words, when the
+/// deadline had already passed.
+async fn reply_late(ctx: &TaskContext, what: &str, n: usize) {
+    let deadline = ctx.deadline.expect("a late call needs a task with a deadline");
+    assert!(std::time::Instant::now() < deadline, "test precondition not met: {what} {n} began after the deadline (host too loaded?)");
+    tokio::time::sleep_until((deadline + std::time::Duration::from_millis(50)).into()).await;
+}
 
 /// A genuine request timeout out of the real router: the backend accepts
 /// the connection and never replies.
@@ -87,6 +108,11 @@ pub(crate) struct Script {
     pub(crate) cancel_during_turn: Option<(sqlx::PgPool, i64, usize)>,
     /// How long each model turn takes (a task run past its deadline).
     pub(crate) turn_delay: std::time::Duration,
+    /// Model turn `n` (0-based) replies just after the task's deadline
+    /// ([`reply_late`]).
+    pub(crate) late_turn: Option<usize>,
+    /// Sorter call `n` (0-based) returns just after the task's deadline.
+    pub(crate) late_sort: Option<usize>,
 }
 
 impl Script {
@@ -110,6 +136,8 @@ impl Script {
             sql_during_sort: None,
             cancel_during_turn: None,
             turn_delay: std::time::Duration::ZERO,
+            late_turn: None,
+            late_sort: None,
         }
     }
 
@@ -128,7 +156,7 @@ impl Script {
 impl NotebookFormulator for Script {
     async fn notebook_turn(
         &self,
-        _ctx: &TaskContext,
+        ctx: &TaskContext,
         user_msg: &UserMessage<'_>,
         prior: Option<(&str, &str)>,
         thinking: ThinkingPolicy,
@@ -153,6 +181,9 @@ impl NotebookFormulator for Script {
         let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| "out of script".into());
         self.thinking.lock().unwrap().push(thinking);
         tokio::time::sleep(self.turn_delay).await;
+        if self.late_turn == Some(turn) {
+            reply_late(ctx, "model turn", turn).await;
+        }
         if reply == TIMEOUT {
             return Err(real_request_timeout().await);
         }
@@ -184,9 +215,13 @@ impl NotebookFormulator for Script {
 
 #[async_trait]
 impl Sorter for Script {
-    async fn sort(&self, _ctx: &TaskContext, user_msg: String) -> Result<String, AgentError> {
+    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<SorterReply, AgentError> {
         tokio::time::sleep(self.sort_delay).await;
-        let first = self.sorted.lock().unwrap().is_empty();
+        let nth = self.sorted.lock().unwrap().len();
+        if self.late_sort == Some(nth) {
+            reply_late(ctx, "sorter call", nth).await;
+        }
+        let first = nth == 0;
         if let (true, Some((pool, task))) = (first, &self.cancel_during_sort) {
             kastellan_db::tasks::mark_cancelled(pool, *task).await.unwrap();
         }
@@ -194,7 +229,12 @@ impl Sorter for Script {
             sqlx::raw_sql(*sql).execute(pool).await.unwrap();
         }
         self.sorted.lock().unwrap().push(user_msg);
-        self.sorter_replies.lock().unwrap().pop_front().ok_or_else(|| AgentError::PromptMissing("out of script".into()))
+        let raw = self.sorter_replies.lock().unwrap().pop_front().ok_or_else(|| AgentError::PromptMissing("out of script".into()))?;
+        Ok(match raw.strip_prefix(SORT_CUT_OFF) {
+            Some(text) => sorter_reply(Some((text, Some("length")))),
+            None if raw == SORT_NO_CHOICE => sorter_reply(None),
+            None => sorter_reply(Some((&raw, Some("stop")))),
+        })
     }
 }
 

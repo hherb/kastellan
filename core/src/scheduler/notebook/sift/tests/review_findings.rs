@@ -42,10 +42,11 @@ pub(super) async fn a_sorter_failure_stops_the_sift_and_its_item_is_next(pool: &
 pub(super) async fn a_sorter_call_failing_past_the_deadline_is_a_time_stop(pool: &sqlx::PgPool) {
     // No sorter reply scripted: the first call errs, and only after the deadline.
     let mut script = Script::new(&three_turns(&["m1", "m2", "m3"], None)).sorting(&[]);
-    script.sort_delay = Duration::from_millis(600);
+    script.late_sort = Some(0);
     let mut ctx = new_task(pool, 5).await;
-    ctx.deadline = Some(Instant::now() + Duration::from_millis(300));
+    ctx.deadline = Some(Instant::now() + LATE_DEADLINE);
     let r = run(pool, &script, ctx).await;
+    assert!(!script.sorted.lock().unwrap().is_empty(), "{LATE_CALL_NOT_MADE}");
     let seen = summary_seen(&script, 2);
     assert_eq!((seen["stopped"].clone(), seen["remaining"].clone()), (json!("time"), json!(3)), "{seen}");
     let finished = finished_row(pool, r.task_id).await;
@@ -336,12 +337,16 @@ pub(super) async fn a_sift_ticks_at_the_class_it_ran_at(pool: &sqlx::PgPool) {
 /// dispatched every one of them and then stopped at item 0 with `time`.
 pub(super) async fn a_sift_past_the_deadline_makes_no_reads(pool: &sqlx::PgPool) {
     let mut script = Script::new(&three_turns(&["m1", "m2"], Some(("mail", "mail.read")))).sorting(&[keep(1), keep(2)]);
-    // Turn 1 ends at ~1 s and turn 2 starts before the deadline; its reply
-    // lands after it. 500 ms of slack each side for a loaded sweep.
-    script.turn_delay = Duration::from_millis(1000);
+    // Turn 2 (index 1) waits for the deadline itself and replies after it,
+    // so only turn 1 and its search must fit before it — and the test says
+    // so, in words, if they did not (issue 1039: with a fixed 1 s per turn
+    // and 500 ms of slack, a loaded sweep failed on a wrong value).
+    script.late_turn = Some(1);
     let mut ctx = new_task(pool, 5).await;
-    ctx.deadline = Some(Instant::now() + Duration::from_millis(1500));
+    ctx.deadline = Some(Instant::now() + LATE_DEADLINE);
     let r = run(pool, &script, ctx).await;
+    // The script checks that turn 2 began in time; this, that it began at all.
+    assert!(script.messages().len() > 1, "{LATE_CALL_NOT_MADE}");
     assert_eq!(*r.tools.dispatched.lock().unwrap(), ["mail.search"], "no read was made");
     assert!(script.sorted.lock().unwrap().is_empty(), "nothing was sorted");
     let seen = summary_seen(&script, 2);

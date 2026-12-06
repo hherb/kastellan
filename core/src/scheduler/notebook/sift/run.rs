@@ -161,6 +161,8 @@ pub(crate) async fn run_sift(
     // Each failed read's code, counted for the items looked at — or, on a
     // `ReadsFailed` stop, for every read made (#956).
     let mut read_errors = std::collections::BTreeMap::<String, usize>::new();
+    // Why each undecided item is so, for `sift.finished` (#1037).
+    let mut undecided_reasons = std::collections::BTreeMap::<&str, usize>::new();
     let mut sort_up_to = items.len();
     // A failed cancel check stops sorting; the rows kept so far are still
     // written before the task fails with it (#956).
@@ -230,7 +232,7 @@ pub(crate) async fn run_sift(
             }
         };
         count_item(&mut counts);
-        match parse_sort_reply(&raw, &p.fields) {
+        match parse_sort_reply(&raw.text, &p.fields) {
             SortReply::Yes(fields) => {
                 counts.kept += 1;
                 rows.push(row(RowKind::Kept, Value::Object(fields)));
@@ -238,8 +240,10 @@ pub(crate) async fn run_sift(
             SortReply::No => {}
             SortReply::Undecided => {
                 // The reply's words stay out of the log: they restate the item.
-                tracing::warn!(task_id = ctx.task_id, raw_len = raw.len(), "sift: a sorter reply did not parse; undecided");
+                let why = raw.end.undecided_reason();
+                tracing::warn!(task_id = ctx.task_id, raw_len = raw.text.len(), why, "sift: a sorter reply gave no decision; undecided");
                 counts.undecided += 1;
+                *undecided_reasons.entry(why).or_default() += 1;
             }
         }
     }
@@ -286,7 +290,7 @@ pub(crate) async fn run_sift(
     let finished = json!({
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "looked_at": counts.looked_at, "kept": counts.kept, "withheld": counts.withheld,
-        "undecided": counts.undecided, "failed_reads": counts.failed_reads, "reads": reads.made,
+        "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
         "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
         "over_older": over_older, "ms": started.elapsed().as_millis() as u64,

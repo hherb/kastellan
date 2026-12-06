@@ -150,4 +150,5 @@ async fn the_sift_loop() {
     an_error_dispatching_the_reads_writes_its_finished_row(&pool, &cluster.conn_spec).await;
     a_failed_cancel_check_fails_the_task_with_its_error(&pool, &cluster.conn_spec).await;
     a_sift_whose_turn_cannot_be_recorded_is_refused(&pool, &cluster.conn_spec).await;
+    sift_finished_counts_why_each_item_was_undecided(&pool).await;
 }
