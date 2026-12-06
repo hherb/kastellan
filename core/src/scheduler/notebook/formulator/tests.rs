@@ -52,6 +52,24 @@ fn the_notebook_prompt_documents_the_conversation_block() {
     }
 }
 
+/// The prompt states limits the code enforces, in numbers the code owns:
+/// the `l1_insight` length is [`L1_PROMPT_MAX_CHARS`] characters, which always
+/// fits the validator's byte cap (#1000), and a skill without `params:` takes
+/// no `args`, which `invoke_expand` refuses (#1010).
+///
+/// [`L1_PROMPT_MAX_CHARS`]: crate::memory::l1_promote::L1_PROMPT_MAX_CHARS
+#[test]
+fn the_notebook_prompt_states_the_limits_the_code_enforces() {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
+    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
+    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let limit = format!("(≤ {} characters, no newlines or tabs)", crate::memory::l1_promote::L1_PROMPT_MAX_CHARS);
+    assert!(prompt.contains(&limit), "the l1_insight limit must read {limit}");
+    assert!(prompt.contains("a skill whose line shows no `params:` takes no `args`"), "the args rule");
+}
+
 /// The tools block shows an operator allowlist as an `allowed:` line with each
 /// value between backticks (`prompt_assembly`). The prompt must bind that
 /// line, or the advertisement carries no authority, and say the backticks are

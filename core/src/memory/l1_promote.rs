@@ -42,6 +42,12 @@ use crate::memory::layers::load_l1_default;
 /// all rows so 512 leaves room for ~8 typical-length rows.
 pub const L1_MAX_BODY_BYTES: usize = 512;
 
+/// The `l1_insight` limit the notebook prompt states, in **characters**
+/// (#1000). A UTF-8 character is at most 4 bytes, so a body that obeys the
+/// prompt always fits [`L1_MAX_BODY_BYTES`], whatever its script; a
+/// formulator test checks the prompt names this number.
+pub const L1_PROMPT_MAX_CHARS: usize = L1_MAX_BODY_BYTES / 4;
+
 /// Reserved substring that would close the `<l1_insights>` block
 /// rendered by the prompt assembler. An agent-raised body cannot
 /// embed this without prompt-injection risk (threat-model §6).

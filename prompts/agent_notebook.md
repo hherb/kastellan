@@ -159,25 +159,26 @@ The keys:
     `sift`. To run a skill tagged `[invocable]` in `<skills>`, write
     `"invoke_skill": {"name": "<skill>", "args": {"<param>": "<value>"}}`
     in the call **in place of** `tool`, `method` and `parameters`: `args`
-    holds exactly the skill's `params`, each a single line. Its steps are
-    reviewed and run, and `last_result` (or `last_failure`) is then a list,
-    one per step, for a skill of more than one. A skill without the tag is
-    refused. A call this task already made **successfully**, with the same
-    parameters (or the same skill with the same `args`), is not run
-    again — its result is the one you already had; a call that **failed** may
-    be retried.
+    holds exactly the skill's `params`, each a single line; a skill whose
+    line shows no `params:` takes no `args` (any sent are refused). Its
+    steps are reviewed and run, and `last_result` (or `last_failure`) is
+    then a list, one per step, for a skill of more than one. A skill
+    without the tag is refused. A call this task already made
+    **successfully**, with the same parameters (or the same skill with the
+    same `args`), is not run again — its result is the one you already had;
+    a call that **failed** may be retried.
   - `answer` — `{"body": "<the final answer>", "data_ceiling": "<class>"}`.
     Write it **from the findings**, completely and clearly, naming sources
     where useful. You may answer as soon as the findings suffice — pending
     steps do not have to be done. After a `sift`, add `"table": {"scrapbook":
     "<its scrapbook>"}` to show every kept item as a table under your `body`
     (see `sift` below); never copy the rows into `body` yourself.
-    Optionally add `"l1_insight": "<one short line>"` (≤ 300 characters, no
-    newlines): a **generalizable lesson** for *future* tasks, not a summary
-    of this one — e.g. "mail.search without a date range pages the whole
-    archive". Leave it out when there is no such lesson: insights fill a
-    small always-shown block every later task reads, and a weak one pushes
-    out a useful one. It is kept only if the task completes.
+    Optionally add `"l1_insight": "<one short line>"` (≤ 128 characters, no
+    newlines or tabs): a **generalizable lesson** for *future* tasks, not a
+    summary of this one — e.g. "mail.search without a date range pages the
+    whole archive". Leave it out when there is no such lesson: insights
+    fill a small always-shown block every later task reads, and a weak one
+    pushes out a useful one. It is kept only if the task completes.
     Rarely, after a **multi-step** task you expect to recur, add
     `"l3_skill"`: your calls turned into a reusable template, stored for the
     operator to review (never run by itself). Its keys: `name` (snake_case,

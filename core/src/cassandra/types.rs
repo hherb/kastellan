@@ -148,6 +148,7 @@ pub struct PythonSkillCandidate {
 /// [`PlannedStep`]s before review; only operator-pinned skills are
 /// autonomously invocable by the agent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InvokeDirective {
     /// snake_case skill name, exactly as surfaced in the `<skills>` block.
     pub name: String,

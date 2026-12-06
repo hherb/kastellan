@@ -106,6 +106,7 @@ async fn the_notebook_loop() {
     super::agent_raised_tests::an_invoked_skill_runs_its_steps(&pool).await;
     super::agent_raised_tests::an_invoked_skills_tick_carries_its_steps_class(&pool).await;
     super::agent_raised_tests::an_unknown_skill_is_refused_and_the_next_turn_replans(&pool).await;
+    super::agent_raised_tests::a_templated_skill_sent_params_is_refused(&pool).await;
     super::timeout_tests::a_timeout_after_gathering_answers_from_what_was_gathered(&pool).await;
     super::timeout_tests::a_timeout_on_the_answer_turn_fails_naming_what_was_gathered(&pool).await;
     super::timeout_tests::a_call_on_a_timeout_forced_answer_turn_does_not_claim_the_cap(&pool).await;

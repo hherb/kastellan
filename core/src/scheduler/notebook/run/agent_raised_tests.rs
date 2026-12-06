@@ -367,3 +367,24 @@ pub(super) async fn an_unknown_skill_is_refused_and_the_next_turn_replans(pool: 
     assert_eq!(rejected.len(), 1, "{rejected:#?}");
     assert_eq!(rejected[0]["memory_id"], memory_id, "the gate refusal names the loaded row");
 }
+
+/// A pinned templated skill sent `params` (a Python skill's input) is refused
+/// with the reason shown back, instead of running with the `params` dropped
+/// (#1010). Its `args` alone would have expanded.
+pub(super) async fn a_templated_skill_sent_params_is_refused(pool: &sqlx::PgPool) {
+    let memory_id = seed_pinned_skill(pool, "fetch_with_params").await;
+    let mut call = invoke_call("fetch_with_params", "invoices");
+    call["invoke_skill"]["params"] = json!({"q": "invoices"});
+    let script = Script::new(&[
+        json!({"steps": steps(&[1]), "call": call}),
+        json!({"answer": {"body": "replanned"}}),
+    ]);
+    let r = run(pool, &script, new_task(pool, 3).await).await;
+    assert_eq!(body(&r.result), "replanned");
+    assert!(r.tools.dispatched.lock().unwrap().is_empty(), "a refused invoke runs nothing");
+    let rejected = invoke_rows(pool, "l3.invoke_rejected", "fetch_with_params").await;
+    assert_eq!(rejected.len(), 1, "{rejected:#?}");
+    assert_eq!(rejected[0]["memory_id"], memory_id, "the refusal names the loaded row");
+    let next = &script.messages()[1];
+    assert!(next.contains("takes its values in `args`, not `params`"), "the reason is shown back: {next}");
+}

@@ -68,6 +68,15 @@ fn validate_accepts_exact_cap() {
     assert_eq!(trimmed.len(), L1_MAX_BODY_BYTES);
 }
 
+/// The prompt's character limit is safe in any script: a body of that many
+/// 4-byte characters (the widest UTF-8 has) still passes (#1000).
+#[test]
+fn a_body_at_the_prompts_character_limit_always_fits() {
+    let body = "\u{1F600}".repeat(L1_PROMPT_MAX_CHARS);
+    assert_eq!(body.len(), L1_PROMPT_MAX_CHARS * 4);
+    validate_l1_body(&body).expect("a prompt-obeying body is accepted");
+}
+
 #[test]
 fn validate_returns_trimmed_slice() {
     let body = "   shell-exec /bin/ls works   ";
