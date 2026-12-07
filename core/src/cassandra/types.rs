@@ -295,7 +295,7 @@ pub struct Plan {
     pub invoke_skill: Option<InvokeDirective>,
     /// Agent-raised **Python** skill candidate (verbatim code). Honoured on
     /// the same gate as [`Plan::l3_skill`]: terminal + `Outcome::Completed` +
-    /// `dispatch_count >= 1`. Captured into `InnerLoopResult.terminal_python_skill`
+    /// the grounding gate. Captured into `InnerLoopResult.terminal_python_skill`
     /// and written to `MemoryLayer::Skill` by `runner::drain_lane` with
     /// kind `"python"` and trust `"untrusted"`. Round-trips with
     /// `skip_serializing_if = Option::is_none` so non-emitting plans stay byte-stable.
@@ -348,7 +348,7 @@ impl Plan {
 
     /// Returns `Some(candidate)` iff this plan would produce
     /// `Outcome::Completed` AND carries an `l3_skill`. The inner loop
-    /// ANDs in the `dispatch_count >= 1` grounding gate at the call
+    /// ANDs in the grounding gate (`ExecState::may_crystallise`) at the call
     /// site. Mirrors [`Plan::completion_insight`].
     pub fn completion_skill(&self) -> Option<&L3SkillCandidate> {
         if self.is_terminal() && !self.is_refused() {
@@ -360,8 +360,8 @@ impl Plan {
 
     /// Returns `Some(candidate)` iff this plan would produce
     /// `Outcome::Completed` AND carries a `python_skill`. The inner loop
-    /// ANDs in the `dispatch_count >= 1` grounding gate at the call site.
-    /// Mirrors [`Plan::completion_skill`].
+    /// ANDs in the grounding gate (`ExecState::may_crystallise`) at the
+    /// call site. Mirrors [`Plan::completion_skill`].
     pub fn completion_python_skill(&self) -> Option<&PythonSkillCandidate> {
         if self.is_terminal() && !self.is_refused() {
             self.python_skill.as_ref()

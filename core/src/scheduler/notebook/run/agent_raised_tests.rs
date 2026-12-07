@@ -308,6 +308,43 @@ pub(super) async fn an_invoked_skills_tick_carries_its_steps_class(pool: &sqlx::
     assert_eq!(ticks[0]["classification"], "ClinicalConfidential", "{ticks:?}");
 }
 
+/// #1011: an invoke review blocks ran nothing, so it does not cost the
+/// answer its skill: the call after it is what grounds the skill.
+pub(super) async fn a_blocked_invoke_leaves_the_answers_skill(pool: &sqlx::PgPool) {
+    seed_pinned_skill_on(pool, "fetch_forbidden", "forbidden").await;
+    let script = Script::new(&[
+        // The block fails step 1, so the call that grounds the skill is step 2's.
+        json!({"steps": steps(&[1, 2]), "call": invoke_call("fetch_forbidden", "invoices")}),
+        json!({"call": call(2, "a")}),
+        json!({"tick": tick(2, "invoice A"), "answer": {"body": "A", "l3_skill": skill()}}),
+    ]);
+    let r = run(pool, &script, new_task(pool, 3).await).await;
+    assert_eq!(body(&r.result), "A");
+    assert_eq!(r.review.plans.lock().unwrap()[0], ["a", "b"], "the skill expanded, then review blocked it");
+    assert_eq!(*r.tools.dispatched.lock().unwrap(), ["a"], "the blocked invoke ran nothing");
+    let next = &script.messages()[1];
+    assert!(next.contains("forbidden tool"), "the block is shown back: {next}");
+    assert_eq!(r.result.terminal_l3_skill.map(|s| s.name).as_deref(), Some("list_invoices"));
+}
+
+/// Issue 1006: a run resumed after an ask that answers on its first turn
+/// has its skills (templated and Python) grounded by the calls made before
+/// the pause; a skill invoked before the pause still bars them (#1011).
+pub(super) async fn a_resumed_answers_skill_counts_the_calls_before_the_pause(pool: &sqlx::PgPool) {
+    use crate::scheduler::inner_loop::execute::tests::restored;
+    for (invoked, kept, kept_py) in [(false, Some("list_invoices"), Some("sum_ints")), (true, None, None)] {
+        let mut ctx = new_task(pool, 3).await;
+        ctx.plans = vec![restored("mail", invoked)];
+        let answer = json!({"body": "A", "l3_skill": skill(), "python_skill": python_skill()});
+        let script = Script::new(&[json!({"steps": steps(&[1]), "answer": answer})]);
+        let r = run(pool, &script, ctx).await;
+        assert_eq!(body(&r.result), "A", "invoked: {invoked}");
+        assert!(r.tools.dispatched.lock().unwrap().is_empty(), "this run made no call");
+        assert_eq!(r.result.terminal_l3_skill.map(|s| s.name).as_deref(), kept, "invoked: {invoked}");
+        assert_eq!(r.result.terminal_python_skill.map(|s| s.name).as_deref(), kept_py, "invoked: {invoked}");
+    }
+}
+
 /// A call's `invoke_skill` runs the pinned skill's steps (the notebook twin
 /// of the classic `agent_invoke_pinned_skill_expands_and_dispatches`): the
 /// reviewer sees the concrete steps, the next turn sees every step's result,

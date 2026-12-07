@@ -43,6 +43,12 @@ pub const SIFT_METHOD: &str = "sift.run";
 /// which becomes its plan's `decision`, may not begin with it).
 pub(crate) const SIFT_READS_DECISION: &str = "sift reads: ";
 
+/// Is `plan` the record of a sift itself (its one step is [`SIFT_TOOL`]),
+/// which holds the sift's summary rather than a call that ran?
+pub(crate) fn is_sift_summary(plan: &crate::cassandra::types::Plan) -> bool {
+    plan.steps.first().is_some_and(|s| s.tool == SIFT_TOOL)
+}
+
 /// Is `plan` a sift's reads ([`SIFT_READS_DECISION`]) or the record of a
 /// sift itself (its one step is [`SIFT_TOOL`])? A sift over a step skips
 /// both: the reads were never shown to the planner, and a sift's record
@@ -50,7 +56,7 @@ pub(crate) const SIFT_READS_DECISION: &str = "sift reads: ";
 /// an identical second sift is still a repeat.) The prefix is code-written:
 /// `reply::validate` refuses a call whose `returns` begins with it.
 pub(crate) fn is_sift_plan(plan: &crate::cassandra::types::Plan) -> bool {
-    plan.decision.starts_with(SIFT_READS_DECISION) || plan.steps.first().is_some_and(|s| s.tool == SIFT_TOOL)
+    plan.decision.starts_with(SIFT_READS_DECISION) || is_sift_summary(plan)
 }
 
 /// May `ctx`'s task read scrapbook `r` (K11)? Its own, or one from a turn

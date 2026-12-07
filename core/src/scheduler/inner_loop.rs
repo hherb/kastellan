@@ -185,13 +185,14 @@ pub struct InnerLoopResult {
     pub terminal_l1_insight: Option<String>,
     /// `l3_skill` from the terminal plan, captured only when the inner
     /// loop reaches `Outcome::Completed` AND the task executed >= 1 tool
-    /// step (`dispatch_count >= 1`). The lane runner reads this in
-    /// `drain_lane` and writes one `actor='scheduler'
+    /// step, this run or before a resume
+    /// (`execute::ExecState::may_crystallise`). The lane runner reads
+    /// this in `drain_lane` and writes one `actor='scheduler'
     /// action='l3.crystallised'` audit row if `Some`. `None` otherwise.
     pub terminal_l3_skill: Option<crate::cassandra::types::L3SkillCandidate>,
     /// `python_skill` from the terminal plan, captured only when the inner
-    /// loop reaches `Outcome::Completed` AND `dispatch_count >= 1` (the same
-    /// grounding gate as `terminal_l3_skill`). The lane runner writes one
+    /// loop reaches `Outcome::Completed` and passes the same grounding
+    /// gate as `terminal_l3_skill`. The lane runner writes one
     /// `action='l3.crystallised'` (`kind: "python"`) audit row if `Some`.
     pub terminal_python_skill: Option<crate::cassandra::types::PythonSkillCandidate>,
     /// The conversational-continuity record for a channel task (#701), for the

@@ -24,15 +24,44 @@ pub(crate) struct ExecState {
     /// or failure). Reported back in `InnerLoopResult` for the spec §7
     /// `task.finalize` summary row.
     pub dispatch_count: u32,
-    /// Set once any iteration expands an `invoke_skill` directive. ANDed
-    /// into the terminal `l3_skill` capture so an invoke-driven task never
+    /// Set once an invoked skill's steps are dispatched (not when it is
+    /// expanded: an invoke that review blocks ran nothing, #1011). ANDed
+    /// into the terminal skill capture so an invoke-driven task never
     /// re-crystallises the skill it just ran (forecloses a crystallise →
     /// pin → invoke → re-crystallise cycle).
     pub invoke_used: bool,
+    /// Whether a resumed run made ≥ 1 call before its pause (issue 1006):
+    /// those calls ground a skill as this run's own `dispatch_count` does,
+    /// which restarts at 0.
+    pub dispatched_before: bool,
     /// Set once the agent gathers ≥1 successful tool observation. Gates the
     /// forced-synthesis fallback: with nothing gathered there is nothing to
     /// synthesize, so the cap fails hard.
     pub gathered: bool,
+}
+
+impl ExecState {
+    /// A resumed run's state, from the plans it brings back (C3): each
+    /// record is a plan whose steps ran before the pause, except a sift's own
+    /// record, which holds its summary (its reads have their own record).
+    /// Pure; empty `plans` (a fresh run) gives the default.
+    pub(crate) fn resumed(plans: &[PlanRecord]) -> Self {
+        let ran = |r: &&PlanRecord| !crate::scheduler::notebook::sift::is_sift_summary(&r.plan);
+        ExecState {
+            gathered: plans.iter().any(|r| r.outcomes().iter().any(|o| matches!(o, StepOutcome::Ok(_)))),
+            dispatched_before: plans.iter().filter(ran).any(|r| !r.outcomes().is_empty()),
+            invoke_used: plans.iter().any(|r| r.plan.invoke_skill.is_some()),
+            ..ExecState::default()
+        }
+    }
+
+    /// The grounding gate on a completed answer's `l3_skill` / `python_skill`:
+    /// kept only when the task ran ≥ 1 tool call (a pure-text answer teaches
+    /// no procedure), invoked no skill, and the answer is not the forced
+    /// one (a best-effort wrap-up under the cap is no demonstrated procedure).
+    pub(crate) fn may_crystallise(&self, synth_turn: bool) -> bool {
+        (self.dispatch_count >= 1 || self.dispatched_before) && !self.invoke_used && !synth_turn
+    }
 }
 
 /// How a plan's steps are dispatched.
@@ -171,7 +200,6 @@ pub(crate) async fn review_and_dispatch(
             }
             InvokeExpansion::Expanded { steps, memory_id, name } => {
                 plan.steps = steps;
-                st.invoke_used = true;
                 current_invoke = Some((memory_id, name));
             }
         }
@@ -235,101 +263,8 @@ pub(crate) async fn review_and_dispatch(
             // task — unless the operator already approved *this exact
             // plan*, in which case it proceeds.
             if plan.refused.is_none() {
-                // Digest the plan as it stands — after the floor raise,
-                // the `data_ceiling` resolution, invoke expansion and
-                // namespace completion — because that is what would
-                // execute, and the replan runs the same normalisations
-                // so the two digests are comparable.
-                let digest = crate::cassandra::plan_digest::plan_digest(&plan);
-                // ANY resolved ask may carry the approval, not just the
-                // newest: a task that escalated at an earlier plan and
-                // then at a later one holds two approvals, and this plan
-                // is covered by whichever one names its digest.
-                let approved = ctx.resolved_asks.iter().find(|a| {
-                    matches!(asks::decide(a, &digest), asks::AskDecision::Approved)
-                });
-                if let Some(approval) = approved {
-                    tracing::info!(
-                        task_id = ctx.task_id,
-                        ask_id = approval.id,
-                        plan_count = ctx.plan_count,
-                        severity = ?sev,
-                        "Verdict::Escalate covered by a resolved operator approval for this \
-                         exact plan; proceeding"
-                    );
-                    // The audit trail otherwise reads
-                    // `cassandra.verdict{kind=escalate}` → step dispatch
-                    // with nothing in between, and the digest of the plan
-                    // that RAN appears only in the much earlier
-                    // `ask.raised` row. This row is what lets a reader
-                    // show that the plan which executed is the plan that
-                    // was approved — the single property the digest
-                    // binding exists to provide.
-                    asks::emit_approval_applied(
-                        pool, approval.id, ctx.task_id, &digest,
-                    ).await;
-                    // Falls through to the refusal check below and then
-                    // to the terminal check / step execution, exactly as
-                    // an `Approve` verdict does.
-                } else {
-                    // The run's history travels with the suspension
-                    // (spec D11). Without it the resumed task rebuilds
-                    // an EMPTY context and re-formulates every
-                    // iteration it already ran — re-executing their
-                    // steps, so an escalation the operator APPROVED
-                    // would send the same email twice.
-                    let resume_state = asks::resume_state_from(
-                        &ctx.plans, &ctx.advisories, &ctx.blocks,
-                    );
-                    match asks::raise_and_suspend(
-                        pool, ctx.task_id, &plan, reason, *sev, Some(&resume_state),
-                        outbox, ctx.origin.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok(ask_id) => {
-                            tracing::info!(
-                                task_id = ctx.task_id,
-                                ask_id,
-                                plan_count = ctx.plan_count,
-                                severity = ?sev,
-                                reason = %reason,
-                                "Verdict::Escalate raised an operator ask; task suspended"
-                            );
-                            return Ok(Executed::finished(Outcome::AwaitingOperator { ask_id }));
-                        }
-                        // Fail the task; do NOT fall back to Block.
-                        // Degrading silently is the behaviour this slice
-                        // deletes, and doing it on the one path where the
-                        // reviewer said a human must decide is the worst
-                        // place to keep it. If the ask row really was
-                        // cancelled underneath us, `finalize` is a no-op
-                        // for it anyway.
-                        //
-                        // COVERAGE, stated plainly so nobody assumes more
-                        // than there is: the *precondition* that makes this
-                        // arm fire is pinned by
-                        // `scheduler_asks_e2e::raising_against_a_task_that_is_not_running_is_an_error`
-                        // — `raise_and_suspend` really does return `Err`
-                        // rather than orphaning an ask. **This arm itself is
-                        // not exercised end-to-end**, because reaching it
-                        // through the lane runner needs the task to stop
-                        // being `running` between the claim and the review,
-                        // which no test stages. So a regression that swapped
-                        // these two lines back to `ctx.blocks.push(...);
-                        // continue` — the exact degrade #564 slice 1b deletes
-                        // — would go green. Keep the `Failed` return.
-                        Err(e) => {
-                            tracing::error!(
-                                task_id = ctx.task_id,
-                                error = %e,
-                                "Verdict::Escalate could not raise an operator ask"
-                            );
-                            return Ok(Executed::finished(Outcome::Failed(format!(
-                                "escalation could not be raised: {e}"
-                            ))));
-                        }
-                    }
+                if let Some(end) = escalate::escalate(pool, ctx, &plan, reason, *sev, outbox).await {
+                    return Ok(end);
                 }
             } else {
                 // Escalate on a refusal plan: refusal stands and no
@@ -382,26 +317,9 @@ pub(crate) async fn review_and_dispatch(
         // Outcome::Completed will fire. We use plan.completion_insight()
         // which encapsulates the gate (is_terminal && l1_insight.is_some()).
         let captured_l1_insight: Option<String> = plan.completion_insight().map(|s| s.to_string());
-        // Grounding gate: only crystallise a skill if the task
-        // actually executed >= 1 tool step (dispatch_count is the
-        // running per-task counter). A pure-text-answer task
-        // (terminal on plan 1, zero dispatches) emits no skill.
-        // Also never crystallise off the forced-synthesis turn: that
-        // answer is a best-effort wrap-up produced under the plan cap,
-        // not a demonstrated-good procedure, so it must not seed a
-        // reusable skill even if the model volunteers one.
-        let captured_l3_skill: Option<crate::cassandra::types::L3SkillCandidate> =
-            if st.dispatch_count >= 1 && !st.invoke_used && !synth_turn {
-                plan.completion_skill().cloned()
-            } else {
-                None
-            };
-        let captured_python_skill: Option<crate::cassandra::types::PythonSkillCandidate> =
-            if st.dispatch_count >= 1 && !st.invoke_used && !synth_turn {
-                plan.completion_python_skill().cloned()
-            } else {
-                None
-            };
+        let keep = st.may_crystallise(synth_turn);
+        let captured_l3_skill = plan.completion_skill().filter(|_| keep).cloned();
+        let captured_python_skill = plan.completion_python_skill().filter(|_| keep).cloned();
         return Ok(Executed::Finished(Box::new(Finished {
             outcome: Outcome::Completed(result),
             insight: captured_l1_insight,
@@ -446,6 +364,11 @@ pub(crate) async fn review_and_dispatch(
         ))));
     }
 
+    // Only now is an invoked skill about to run (#1011): any return above
+    // (a block, an ask, a refusal, a forced answer, the step cap) ran nothing.
+    if current_invoke.is_some() {
+        st.invoke_used = true;
+    }
     let mut outcomes: Vec<StepOutcome> = Vec::with_capacity(plan.steps.len());
     for step in &plan.steps {
         if tasks::observe_state(pool, ctx.task_id).await? == "cancelled" {
@@ -494,5 +417,7 @@ pub(crate) async fn review_and_dispatch(
     Ok(Executed::Dispatched)
 }
 
+mod escalate;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

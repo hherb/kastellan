@@ -110,10 +110,11 @@ pub(crate) struct AnswerSpec {
     pub l1_insight: Option<String>,
     /// An agent-raised L3 skill (#996): the task's calls abstracted into a
     /// reusable template, stored untrusted for the operator to review. Kept
-    /// only by `execute`'s grounding gate (completed, ≥ 1 call dispatched, no
-    /// skill invoked, not the forced answer); the runner validates and
-    /// dedups it on write. A mis-shaped one is dropped with a WARN rather
-    /// than failing the reply: it must not cost the answer it rides on.
+    /// only by `execute`'s grounding gate (`ExecState::may_crystallise`:
+    /// completed, ≥ 1 call dispatched, no invoked skill ran, not the forced
+    /// answer); the runner validates and dedups it on write. A mis-shaped
+    /// one is dropped with a WARN rather than failing the reply: it must not
+    /// cost the answer it rides on.
     #[serde(default, deserialize_with = "skill_or_drop")]
     pub l3_skill: Option<L3SkillCandidate>,
     /// An agent-raised Python skill (#996): the code of a `python-exec` call
