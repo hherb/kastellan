@@ -336,6 +336,36 @@ async fn a_notebook_turn_threads_extracted_seeds_into_recall_and_meta() {
     assert!(served.body.contains(PLANNER_PROMPT_CONTENT), "system prompt missing from wire: {}", served.body);
     // #941: every planner call caps its reply.
     assert!(served.body.contains("\"max_tokens\":16384"), "max_tokens missing from wire: {}", served.body);
+    // Sampling is the model's, set on the backend (vendor's values).
+    assert!(!served.body.contains("\"temperature\""), "temperature on the wire: {}", served.body);
+}
+
+/// The sorter's request: its prompt and the item, thinking off, a capped
+/// reply, and no `temperature` of its own (the model's sampling applies).
+#[tokio::test]
+async fn a_sorter_call_leaves_sampling_to_the_model() {
+    use kastellan_core::scheduler::notebook::sift::router_sorter::SORTER_PROMPT;
+    use kastellan_core::scheduler::notebook::sift::sorter::Sorter;
+    let (base_url, served_rx, _mock_join) =
+        spawn_one_shot_mock(CannedResponse::ok_json(envelope_for(r#"{"keep": false}"#))).await;
+    let prompts = Arc::new(PromptCache::new_for_test(vec![(
+        SORTER_PROMPT.into(),
+        PromptEntry { sha256: PLANNER_PROMPT_SHA.into(), content: "sort this".into() },
+    )]));
+    let agent = RouterAgent::new(
+        router_pointing_at(&base_url),
+        prompts,
+        Arc::new(StaticSystemPromptBuilder::empty()),
+        Arc::new(StaticRecallBuilder::empty()),
+        Arc::new(kastellan_core::entity_extraction::NoOpEntityExtractor::new()),
+    );
+    agent.sort(&ctx(), "the item".into()).await.expect("sorted");
+
+    let served = served_rx.await.expect("mock served the request");
+    let body: serde_json::Value = serde_json::from_str(&served.body).expect("request is JSON");
+    assert_eq!(body["max_tokens"], 4096, "{}", served.body);
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false, "thinking off: {}", served.body);
+    assert!(body.get("temperature").is_none(), "temperature on the wire: {}", served.body);
 }
 
 /// The #945 re-ask on the wire: after the turn, the model's refused reply as

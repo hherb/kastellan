@@ -16,8 +16,10 @@ pub const SORTER_PROMPT: &str = "sift_sorter";
 
 /// A reply is `{"keep": false}` or up to [`super::params::MAX_FIELDS`]
 /// short fields: room for all of them, since a reply cut off mid-object
-/// does not parse and its item is lost as undecided.
-pub(crate) const SORTER_MAX_TOKENS: u32 = 1024;
+/// does not parse and its item is lost as undecided. Room for hidden
+/// thinking too: asked not to think, inkling-2-mini still spends 650–850
+/// tokens it never returns (DGX 2026-12-08), and 1024 cut 11 items off.
+pub(crate) const SORTER_MAX_TOKENS: u32 = 4096;
 
 #[async_trait]
 impl Sorter for RouterAgent {
@@ -27,7 +29,8 @@ impl Sorter for RouterAgent {
             model: self.router.config().local_model.clone(),
             messages: vec![ChatMessage::system(prompt.content.clone()), ChatMessage::user(user_msg)],
             max_tokens: Some(SORTER_MAX_TOKENS),
-            temperature: Some(0.0),
+            // None: the model's own sampling, as the planner's (`agent.rs`).
+            temperature: None,
             // The router writes the switch in its configured dialect (#773).
             chat_template_kwargs: None,
             reasoning_effort: None,
