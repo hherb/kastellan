@@ -1,7 +1,8 @@
 //! `Verdict::Escalate` on a plan that is not a refusal: proceed when the
 //! operator already approved this exact plan, otherwise raise an operator ask
-//! and suspend the task. Moved verbatim out of
-//! [`super::review_and_dispatch`] to keep that function readable.
+//! and suspend the task. Moved out of [`super::review_and_dispatch`] to keep
+//! that function readable; the body is unchanged except that a task end is
+//! returned as `Some` instead of `Ok`.
 
 use sqlx::PgPool;
 
