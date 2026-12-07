@@ -215,6 +215,34 @@ pub(super) async fn a_repeated_calls_floor_request_still_raises_the_floor(pool: 
     assert_eq!(last_ceiling(pool, r.task_id).await, "ClinicalConfidential");
 }
 
+/// A pinned Python skill sent `args` (a templated skill's input) is refused
+/// through the real invoke path, with the reason shown back, instead of
+/// running with the `args` dropped (issue 1010).
+pub(super) async fn a_python_skill_sent_args_is_refused(pool: &sqlx::PgPool) {
+    use kastellan_db::memories::{insert_memory_at_layer, set_skill_trust, MemoryLayer};
+    let python = crate::cassandra::types::PythonSkillCandidate {
+        name: "py_with_args".into(),
+        description: "d".into(),
+        code: "print('hi')\n".into(),
+    };
+    let sha = crate::memory::l3py_crystallise::compute_python_sha256(&python);
+    let metadata = json!({"kind": "python", "python": python, "trust": "pinned", "body_sha256": sha});
+    let memory_id = insert_memory_at_layer(pool, "d", &metadata, None, MemoryLayer::Skill).await.unwrap();
+    set_skill_trust(pool, memory_id, "pinned").await.unwrap();
+    let script = Script::new(&[
+        json!({"steps": steps(&[1]), "call": invoke_call("py_with_args", "invoices")}),
+        json!({"answer": {"body": "replanned"}}),
+    ]);
+    let r = run(pool, &script, new_task(pool, 3).await).await;
+    assert_eq!(body(&r.result), "replanned");
+    assert!(r.tools.dispatched.lock().unwrap().is_empty(), "a refused invoke runs nothing");
+    let rejected = invoke_rows(pool, "l3.invoke_rejected", "py_with_args").await;
+    assert_eq!(rejected.len(), 1, "{rejected:#?}");
+    assert_eq!(rejected[0]["memory_id"], memory_id, "the refusal names the loaded row");
+    let next = &script.messages()[1];
+    assert!(next.contains("is a Python skill and takes no `args` (sent: q)"), "the reason is shown back: {next}");
+}
+
 /// Pin a two-step skill over the harness's `mail` calls — `"a"`, then a read
 /// of `{"id": q}` (which fails for `q` = `"bad"`) — as an operator would; its
 /// id.
@@ -366,4 +394,25 @@ pub(super) async fn an_unknown_skill_is_refused_and_the_next_turn_replans(pool: 
     let rejected = invoke_rows(pool, "l3.invoke_rejected", "fetch_elsewhere").await;
     assert_eq!(rejected.len(), 1, "{rejected:#?}");
     assert_eq!(rejected[0]["memory_id"], memory_id, "the gate refusal names the loaded row");
+}
+
+/// A pinned templated skill sent `params` (a Python skill's input) is refused
+/// with the reason shown back, instead of running with the `params` dropped
+/// (#1010). Its `args` alone would have expanded.
+pub(super) async fn a_templated_skill_sent_params_is_refused(pool: &sqlx::PgPool) {
+    let memory_id = seed_pinned_skill(pool, "fetch_with_params").await;
+    let mut call = invoke_call("fetch_with_params", "invoices");
+    call["invoke_skill"]["params"] = json!({"q": "invoices"});
+    let script = Script::new(&[
+        json!({"steps": steps(&[1]), "call": call}),
+        json!({"answer": {"body": "replanned"}}),
+    ]);
+    let r = run(pool, &script, new_task(pool, 3).await).await;
+    assert_eq!(body(&r.result), "replanned");
+    assert!(r.tools.dispatched.lock().unwrap().is_empty(), "a refused invoke runs nothing");
+    let rejected = invoke_rows(pool, "l3.invoke_rejected", "fetch_with_params").await;
+    assert_eq!(rejected.len(), 1, "{rejected:#?}");
+    assert_eq!(rejected[0]["memory_id"], memory_id, "the refusal names the loaded row");
+    let next = &script.messages()[1];
+    assert!(next.contains("takes its values in `args`, not `params`"), "the reason is shown back: {next}");
 }

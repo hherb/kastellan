@@ -230,6 +230,16 @@ fn a_call_names_a_tool_or_a_skill() {
     assert!(check(json!({"call": no_params}), &two_steps()).unwrap_err().contains("`parameters`"));
 }
 
+/// A misspelt key inside `invoke_skill` fails the reply's parse, which the
+/// notebook re-asks with, instead of vanishing (issue 1010).
+#[test]
+fn an_invokes_unknown_key_fails_the_parse() {
+    let mut c = invoke_call(1);
+    c["invoke_skill"] = json!({"name": "list_invoices", "arguments": {"q": "x"}});
+    let err = check(json!({"call": c}), &two_steps()).unwrap_err();
+    assert!(err.contains("unknown field `arguments`"), "{err}");
+}
+
 /// An invoke written without the `call` wrapper is pointed at `call`, by name.
 #[test]
 fn an_unwrapped_invoke_is_told_to_use_call() {
