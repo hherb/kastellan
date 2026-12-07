@@ -94,10 +94,7 @@ pub(crate) async fn run_notebook_to_terminal(
 
     ctx.max_plans = turn_cap(ctx.plan_count, ctx.max_plans);
     // A resumed run brings its plans back (C3); what they gathered counts.
-    let mut st = ExecState {
-        gathered: ctx.plans.iter().any(|r| r.outcomes().iter().any(|o| matches!(o, StepOutcome::Ok(_)))),
-        ..ExecState::default()
-    };
+    let mut st = ExecState::resumed(&ctx.plans);
     let mut failed_llm_calls: u32 = 0;
     let mut force_answer = false;
     let mut answer_attempted = false;

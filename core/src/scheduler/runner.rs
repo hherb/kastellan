@@ -445,15 +445,15 @@ async fn drain_lane(
 
         // Agent-raised L3 skill crystallisation. Best-effort, same
         // posture as the L1 hook. terminal_l3_skill is Some only on
-        // Outcome::Completed + dispatch_count >= 1 + no skill invoked + not
-        // the forced answer (the grounding gate, `execute.rs`);
+        // Outcome::Completed + a tool call ran + no skill invoked + not
+        // the forced answer (`ExecState::may_crystallise`);
         // all other outcomes leave it None, so this is a no-op for them.
         if let Some(skill) = result.terminal_l3_skill.as_ref() {
             write_l3_crystallised_row(pool, claimed.id, skill).await;
         }
 
         // Agent-raised Python-skill crystallisation. Same best-effort posture
-        // as the L1/L3 hooks; Some only on Outcome::Completed + dispatch_count>=1.
+        // as the L1/L3 hooks; Some only past the same gate.
         if let Some(skill) = result.terminal_python_skill.as_ref() {
             write_python_skill_crystallised_row(pool, claimed.id, skill).await;
         }

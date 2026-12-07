@@ -2,7 +2,7 @@
 //! [`crate::memory::l3_crystallise`] one payload over: where the templated
 //! writer stores a parameterised tool-call template, this stores a *verbatim*
 //! Python snippet the agent ran. One caller: `runner::drain_lane` on
-//! `Outcome::Completed` with `dispatch_count >= 1` (the grounding gate).
+//! `Outcome::Completed` past the grounding gate (`ExecState::may_crystallise`).
 //!
 //! Crystallised Python skills land `trust:"untrusted"` and are inert until an
 //! operator approves them. There is NO invocation path in this slice.

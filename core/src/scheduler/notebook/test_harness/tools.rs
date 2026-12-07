@@ -70,9 +70,10 @@ pub(crate) struct Tools {
 
 #[async_trait]
 impl StepDispatcher for Tools {
-    /// The tools a pinned skill may name (the invoke path's live re-check).
+    /// The tools a pinned skill may name (the invoke path's live re-check);
+    /// `forbidden` too, so a skill over it expands and review then blocks it.
     fn known_tools(&self) -> std::collections::BTreeSet<String> {
-        ["mail".to_string()].into()
+        ["mail".to_string(), "forbidden".to_string()].into()
     }
 
     /// `<m>-bare` stands for a method written without its namespace: it

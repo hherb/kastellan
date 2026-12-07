@@ -42,9 +42,10 @@ pub(super) enum InvokeExpansion {
     /// loops back so the agent replans.
     Refused(Vec<String>),
     /// The directive resolved to executable steps, already audited via
-    /// `l3.invoked`. The caller installs `steps` into the plan, flips
-    /// `invoke_used`, and remembers `(memory_id, name)` for the later
-    /// `l3.invoke.outcome` row.
+    /// `l3.invoked`. The caller installs `steps` into the plan and remembers
+    /// `(memory_id, name)` for the later `l3.invoke.outcome` row, flipping
+    /// `invoke_used` only when the steps are dispatched (#1011). An invoke
+    /// review blocks therefore has an `l3.invoked` row and no outcome row.
     Expanded {
         steps: Vec<PlannedStep>,
         memory_id: i64,

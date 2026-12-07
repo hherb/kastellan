@@ -24,15 +24,43 @@ pub(crate) struct ExecState {
     /// or failure). Reported back in `InnerLoopResult` for the spec §7
     /// `task.finalize` summary row.
     pub dispatch_count: u32,
-    /// Set once any iteration expands an `invoke_skill` directive. ANDed
-    /// into the terminal `l3_skill` capture so an invoke-driven task never
-    /// re-crystallises the skill it just ran (forecloses a crystallise →
-    /// pin → invoke → re-crystallise cycle).
+    /// Set once an invoked skill's steps are dispatched (not when it is
+    /// expanded: an invoke review blocks ran nothing, #1011). ANDed into the
+    /// terminal skill capture so an invoke-driven task never re-crystallises
+    /// the skill it just ran (forecloses a crystallise → pin → invoke →
+    /// re-crystallise cycle).
     pub invoke_used: bool,
+    /// A resumed run's calls made before its pause (issue 1006): they ground
+    /// a skill as this run's own `dispatch_count` does, which starts at 0.
+    pub dispatched_before: bool,
     /// Set once the agent gathers ≥1 successful tool observation. Gates the
     /// forced-synthesis fallback: with nothing gathered there is nothing to
     /// synthesize, so the cap fails hard.
     pub gathered: bool,
+}
+
+impl ExecState {
+    /// A resumed run's state, from the plans it brings back (C3): each
+    /// record is a plan whose steps ran before the pause, except a sift's own
+    /// record, which holds its summary (its reads have their own record).
+    /// Pure; empty `plans` (a fresh run) gives the default.
+    pub(crate) fn resumed(plans: &[PlanRecord]) -> Self {
+        let ran = |r: &&PlanRecord| !crate::scheduler::notebook::sift::is_sift_summary(&r.plan);
+        ExecState {
+            gathered: plans.iter().any(|r| r.outcomes().iter().any(|o| matches!(o, StepOutcome::Ok(_)))),
+            dispatched_before: plans.iter().filter(ran).any(|r| !r.outcomes().is_empty()),
+            invoke_used: plans.iter().any(|r| r.plan.invoke_skill.is_some()),
+            ..ExecState::default()
+        }
+    }
+
+    /// The grounding gate on a completed answer's `l3_skill` / `python_skill`:
+    /// kept only when the task ran ≥ 1 tool call (a pure-text answer teaches
+    /// no procedure), invoked no skill, and the answer is not the forced
+    /// one (a best-effort wrap-up under the cap is no demonstrated procedure).
+    pub(crate) fn may_crystallise(&self, synth_turn: bool) -> bool {
+        (self.dispatch_count >= 1 || self.dispatched_before) && !self.invoke_used && !synth_turn
+    }
 }
 
 /// How a plan's steps are dispatched.
@@ -171,7 +199,6 @@ pub(crate) async fn review_and_dispatch(
             }
             InvokeExpansion::Expanded { steps, memory_id, name } => {
                 plan.steps = steps;
-                st.invoke_used = true;
                 current_invoke = Some((memory_id, name));
             }
         }
@@ -289,26 +316,9 @@ pub(crate) async fn review_and_dispatch(
         // Outcome::Completed will fire. We use plan.completion_insight()
         // which encapsulates the gate (is_terminal && l1_insight.is_some()).
         let captured_l1_insight: Option<String> = plan.completion_insight().map(|s| s.to_string());
-        // Grounding gate: only crystallise a skill if the task
-        // actually executed >= 1 tool step (dispatch_count is the
-        // running per-task counter). A pure-text-answer task
-        // (terminal on plan 1, zero dispatches) emits no skill.
-        // Also never crystallise off the forced-synthesis turn: that
-        // answer is a best-effort wrap-up produced under the plan cap,
-        // not a demonstrated-good procedure, so it must not seed a
-        // reusable skill even if the model volunteers one.
-        let captured_l3_skill: Option<crate::cassandra::types::L3SkillCandidate> =
-            if st.dispatch_count >= 1 && !st.invoke_used && !synth_turn {
-                plan.completion_skill().cloned()
-            } else {
-                None
-            };
-        let captured_python_skill: Option<crate::cassandra::types::PythonSkillCandidate> =
-            if st.dispatch_count >= 1 && !st.invoke_used && !synth_turn {
-                plan.completion_python_skill().cloned()
-            } else {
-                None
-            };
+        let keep = st.may_crystallise(synth_turn);
+        let captured_l3_skill = plan.completion_skill().filter(|_| keep).cloned();
+        let captured_python_skill = plan.completion_python_skill().filter(|_| keep).cloned();
         return Ok(Executed::Finished(Box::new(Finished {
             outcome: Outcome::Completed(result),
             insight: captured_l1_insight,
@@ -353,6 +363,11 @@ pub(crate) async fn review_and_dispatch(
         ))));
     }
 
+    // Only now does an invoked skill run (#1011): one review blocked, or a
+    // forced answer refused to run, invoked nothing.
+    if current_invoke.is_some() {
+        st.invoke_used = true;
+    }
     let mut outcomes: Vec<StepOutcome> = Vec::with_capacity(plan.steps.len());
     for step in &plan.steps {
         if tasks::observe_state(pool, ctx.task_id).await? == "cancelled" {
@@ -404,4 +419,4 @@ pub(crate) async fn review_and_dispatch(
 mod escalate;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
