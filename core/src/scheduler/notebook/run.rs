@@ -93,7 +93,8 @@ pub(crate) async fn run_notebook_to_terminal(
     use kastellan_db::tasks;
 
     ctx.max_plans = turn_cap(ctx.plan_count, ctx.max_plans);
-    // A resumed run brings its plans back (C3); what they gathered counts.
+    // A resumed run brings its plans back (C3); what they gathered, called
+    // and invoked counts.
     let mut st = ExecState::resumed(&ctx.plans);
     let mut failed_llm_calls: u32 = 0;
     let mut force_answer = false;

@@ -360,8 +360,8 @@ impl Plan {
 
     /// Returns `Some(candidate)` iff this plan would produce
     /// `Outcome::Completed` AND carries a `python_skill`. The inner loop
-    /// ANDs in the grounding gate (`ExecState::may_crystallise`) at the call site.
-    /// Mirrors [`Plan::completion_skill`].
+    /// ANDs in the grounding gate (`ExecState::may_crystallise`) at the
+    /// call site. Mirrors [`Plan::completion_skill`].
     pub fn completion_python_skill(&self) -> Option<&PythonSkillCandidate> {
         if self.is_terminal() && !self.is_refused() {
             self.python_skill.as_ref()

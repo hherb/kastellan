@@ -63,12 +63,13 @@ Live: thinking **ON** (`reasoning_effort`, `TIMEOUT_MS=600000`). DGX rootfs imag
 - **Issue 1006**: `ExecState::resumed(&ctx.plans)` (pure) seeds `dispatched_before` (restored records with outcomes,
   **not** a sift's own summary record, `sift::is_sift_summary`) and `invoke_used` (a restored `invoke_skill`); the gate is
   one `ExecState::may_crystallise`. ⚠️ `dispatch_count` is unchanged (it feeds `task.finalize`).
-- Tests: 4 unit tests in `execute/tests.rs`, PG legs `a_blocked_invoke_leaves_the_answers_skill` and
+- Tests: 5 unit tests in `execute/tests.rs` (one sends an invoke through the real `resume_state_from` /
+  `restore_resume_state` round trip), PG legs `a_blocked_invoke_leaves_the_answers_skill` and
   `a_resumed_answers_skill_counts_the_calls_before_the_pause`; 4 mutants each killed at the intended assertion. The
   harness's `known_tools` now includes `forbidden` (a skill over it expands, then `RecordingReview` blocks it). ⚠️ A
   blocked call **fails its step**: a follow-up call in a test goes on another step.
 - **Split, movement only, checked by script** (byte-identical after dedent + 4 mechanical rewrites, negative control):
-  the Escalate arm → `execute/escalate.rs` (119); `execute.rs` 498 → **422**.
+  the Escalate arm → `execute/escalate.rs` (122 after the review round's comment fixes); `execute.rs` 498 → **423**.
 - **Deploy (owed):** code only, no prompt change — `~/deploy-branch.sh`.
 
 ### Previous (2026-12-07, earlier): issues 1000 + 1010 (PR #1064, merged, deployed DGX 2026-12-07) — the prompt's `l1_insight` limit is `L1_PROMPT_MAX_CHARS` (128), which always fits the 512-byte cap (⚠️ a rejected insight is still only a `warn!`); `stray_input` refuses `args` to a Python skill and `params` to a templated one (`l3.invoke_rejected`), `InvokeDirective` is `deny_unknown_fields`. ⚠️ Python skills are surfaced without params ([issue 1065](https://github.com/hherb/kastellan/issues/1065)). `l1_promote.rs` split to **393**. Full section: this file at #1064 in git history.
@@ -246,7 +247,8 @@ the launcher has no env [[microvm-launcher-knobs-must-be-argv]]; release is `pan
 > Only *open* work is listed. Shipped items move to [Recently merged](#recently-merged) or the ROADMAP.
 
 1. **Merge this session's PR, then deploy it on the DGX** (`~/deploy-branch.sh`, code only). Then #940 (item 3,
-   or close: operator). Small, clear issues left from #996: #1004, #999, #1001 (a design call), #1065; #1035 needs a design call. Still unseen live:
+   or close: operator). Small, clear issues left from #996: #1004, #999, #1001 (a design call); from #1064: #1065;
+   #1035 needs a design call. Still unseen live:
    `forced_answer_failed_partial_used`; owed from #1028: a forced multi-sift answer's one `kept` per item and stop
    lines. Model-side, not code: Q1's empty price/GST cells, self-sent invoices counted as received or due, Q7's stale items. If
    the ~400 s runaway cost matters, #1047's option 1 (cap or budget the reasoning) is the open lever. **Owed:** a
@@ -328,7 +330,7 @@ unblocked its favoured option), with [#639](https://github.com/hherb/kastellan/i
 **before** the change that grows a file, in a movement-only commit, and **prove the movement rather
 than asserting it** — #730's split checked every moved region was **byte-identical** to its range on
 `main` and that the `fn`-name set matched (which a diff cannot show), and #750's added a **negative
-control** proving the checker can fail. `inner_loop/execute.rs` **422** after the Escalate arm moved to `execute/escalate.rs` (`memory/l1_promote.rs` **393** after its tests moved to `l1_promote/tests.rs`; `sift/run.rs` **424** after its audit rows moved to `run/rows.rs`; `notebook/run.rs` 492; `notebook/test_harness.rs` **405** after `test_harness/tools.rs`). Over cap today, biggest first: `core/tests/guard_tier_e2e.rs`
+control** proving the checker can fail. `inner_loop/execute.rs` **423** after the Escalate arm moved to `execute/escalate.rs` (`memory/l1_promote.rs` **393** after its tests moved to `l1_promote/tests.rs`; `sift/run.rs` **424** after its audit rows moved to `run/rows.rs`; `notebook/run.rs` 492; `notebook/test_harness.rs` **405** after `test_harness/tools.rs`). Over cap today, biggest first: `core/tests/guard_tier_e2e.rs`
 1558+ (#639), `core/src/workers/gliner_relex/tests.rs`, `db/src/asks.rs`,
 `sandbox/src/linux_firecracker/plan.rs` (DGX-gated), `core/src/channel/ask_message.rs`, `db/graph.rs`,
 `core/src/scheduler/asks.rs`, `core/src/tool_host.rs`,

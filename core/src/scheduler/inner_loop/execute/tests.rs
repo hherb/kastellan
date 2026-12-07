@@ -58,3 +58,13 @@ fn this_runs_calls_ground_the_skill_and_an_invoke_bars_it() {
     st.invoke_used = true;
     assert!(!st.may_crystallise(false));
 }
+
+/// The resume state an ask stores carries `invoke_skill`, so a skill invoked
+/// before the pause still bars the answer's skill after the real round trip.
+#[test]
+fn an_invoke_survives_the_stored_resume_state() {
+    use crate::scheduler::asks::pure::{restore_resume_state, resume_state_from};
+    let stored = resume_state_from(&[restored("mail", true)], &[], &[]);
+    let st = ExecState::resumed(&restore_resume_state(Some(&stored)).plans);
+    assert!(st.invoke_used && st.dispatched_before, "{st:?}");
+}

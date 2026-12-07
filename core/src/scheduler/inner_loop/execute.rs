@@ -25,13 +25,14 @@ pub(crate) struct ExecState {
     /// `task.finalize` summary row.
     pub dispatch_count: u32,
     /// Set once an invoked skill's steps are dispatched (not when it is
-    /// expanded: an invoke review blocks ran nothing, #1011). ANDed into the
-    /// terminal skill capture so an invoke-driven task never re-crystallises
-    /// the skill it just ran (forecloses a crystallise → pin → invoke →
-    /// re-crystallise cycle).
+    /// expanded: an invoke that review blocks ran nothing, #1011). ANDed
+    /// into the terminal skill capture so an invoke-driven task never
+    /// re-crystallises the skill it just ran (forecloses a crystallise →
+    /// pin → invoke → re-crystallise cycle).
     pub invoke_used: bool,
-    /// A resumed run's calls made before its pause (issue 1006): they ground
-    /// a skill as this run's own `dispatch_count` does, which starts at 0.
+    /// Whether a resumed run made ≥ 1 call before its pause (issue 1006):
+    /// those calls ground a skill as this run's own `dispatch_count` does,
+    /// which restarts at 0.
     pub dispatched_before: bool,
     /// Set once the agent gathers ≥1 successful tool observation. Gates the
     /// forced-synthesis fallback: with nothing gathered there is nothing to
@@ -363,8 +364,8 @@ pub(crate) async fn review_and_dispatch(
         ))));
     }
 
-    // Only now does an invoked skill run (#1011): one review blocked, or a
-    // forced answer refused to run, invoked nothing.
+    // Only now is an invoked skill about to run (#1011): any return above
+    // (a block, an ask, a refusal, a forced answer, the step cap) ran nothing.
     if current_invoke.is_some() {
         st.invoke_used = true;
     }

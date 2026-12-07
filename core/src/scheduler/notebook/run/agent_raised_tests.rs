@@ -320,6 +320,7 @@ pub(super) async fn a_blocked_invoke_leaves_the_answers_skill(pool: &sqlx::PgPoo
     ]);
     let r = run(pool, &script, new_task(pool, 3).await).await;
     assert_eq!(body(&r.result), "A");
+    assert_eq!(r.review.plans.lock().unwrap()[0], ["a", "b"], "the skill expanded, then review blocked it");
     assert_eq!(*r.tools.dispatched.lock().unwrap(), ["a"], "the blocked invoke ran nothing");
     let next = &script.messages()[1];
     assert!(next.contains("forbidden tool"), "the block is shown back: {next}");
@@ -327,18 +328,20 @@ pub(super) async fn a_blocked_invoke_leaves_the_answers_skill(pool: &sqlx::PgPoo
 }
 
 /// Issue 1006: a run resumed after an ask that answers on its first turn
-/// has its skill grounded by the calls made before the pause; a skill
-/// invoked before the pause still bars it (#1011).
+/// has its skills (templated and Python) grounded by the calls made before
+/// the pause; a skill invoked before the pause still bars them (#1011).
 pub(super) async fn a_resumed_answers_skill_counts_the_calls_before_the_pause(pool: &sqlx::PgPool) {
     use crate::scheduler::inner_loop::execute::tests::restored;
-    for (invoked, kept) in [(false, Some("list_invoices")), (true, None)] {
+    for (invoked, kept, kept_py) in [(false, Some("list_invoices"), Some("sum_ints")), (true, None, None)] {
         let mut ctx = new_task(pool, 3).await;
         ctx.plans = vec![restored("mail", invoked)];
-        let script = Script::new(&[json!({"steps": steps(&[1]), "answer": {"body": "A", "l3_skill": skill()}})]);
+        let answer = json!({"body": "A", "l3_skill": skill(), "python_skill": python_skill()});
+        let script = Script::new(&[json!({"steps": steps(&[1]), "answer": answer})]);
         let r = run(pool, &script, ctx).await;
         assert_eq!(body(&r.result), "A", "invoked: {invoked}");
         assert!(r.tools.dispatched.lock().unwrap().is_empty(), "this run made no call");
         assert_eq!(r.result.terminal_l3_skill.map(|s| s.name).as_deref(), kept, "invoked: {invoked}");
+        assert_eq!(r.result.terminal_python_skill.map(|s| s.name).as_deref(), kept_py, "invoked: {invoked}");
     }
 }
 

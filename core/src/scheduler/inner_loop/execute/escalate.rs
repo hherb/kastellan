@@ -1,8 +1,9 @@
 //! `Verdict::Escalate` on a plan that is not a refusal: proceed when the
 //! operator already approved this exact plan, otherwise raise an operator ask
 //! and suspend the task. Moved out of [`super::review_and_dispatch`] to keep
-//! that function readable; the body is unchanged except that a task end is
-//! returned as `Some` instead of `Ok`.
+//! that function readable; the body moved verbatim apart from de-indentation,
+//! `plan`/`sev` taken by value, and a task end returned as `Some` (the caller
+//! wraps it in `Ok`).
 
 use sqlx::PgPool;
 
@@ -53,9 +54,9 @@ pub(super) async fn escalate(
         asks::emit_approval_applied(
             pool, approval.id, ctx.task_id, &digest,
         ).await;
-        // Falls through to the refusal check below and then
-        // to the terminal check / step execution, exactly as
-        // an `Approve` verdict does.
+        // Returns `None`: the caller goes on to the terminal
+        // check and step dispatch, exactly as for an
+        // `Approve` verdict.
     } else {
         // The run's history travels with the suspension
         // (spec D11). Without it the resumed task rebuilds
@@ -100,10 +101,11 @@ pub(super) async fn escalate(
             // not exercised end-to-end**, because reaching it
             // through the lane runner needs the task to stop
             // being `running` between the claim and the review,
-            // which no test stages. So a regression that swapped
-            // these two lines back to `ctx.blocks.push(...);
-            // continue` — the exact degrade #564 slice 1b deletes
-            // — would go green. Keep the `Failed` return.
+            // which no test stages. So a regression that returned
+            // `None` here (the caller would then DISPATCH the
+            // unapproved plan) or degraded to a Block — the
+            // degrade #564 slice 1b deletes — would go green.
+            // Keep the `Failed` return.
             Err(e) => {
                 tracing::error!(
                     task_id = ctx.task_id,

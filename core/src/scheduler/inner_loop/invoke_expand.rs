@@ -45,7 +45,8 @@ pub(super) enum InvokeExpansion {
     /// `l3.invoked`. The caller installs `steps` into the plan and remembers
     /// `(memory_id, name)` for the later `l3.invoke.outcome` row, flipping
     /// `invoke_used` only when the steps are dispatched (#1011). An invoke
-    /// review blocks therefore has an `l3.invoked` row and no outcome row.
+    /// that review blocks therefore has an `l3.invoked` row and no outcome
+    /// row.
     Expanded {
         steps: Vec<PlannedStep>,
         memory_id: i64,
