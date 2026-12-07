@@ -43,9 +43,10 @@ use crate::memory::layers::load_l1_default;
 pub const L1_MAX_BODY_BYTES: usize = 512;
 
 /// The `l1_insight` limit the notebook prompt states, in **characters**
-/// (#1000). A UTF-8 character is at most 4 bytes, so a body that obeys the
-/// prompt always fits [`L1_MAX_BODY_BYTES`], whatever its script; a
-/// formulator test checks the prompt names this number.
+/// (#1000). A code point is at most 4 UTF-8 bytes, so a body that obeys the
+/// prompt always fits [`L1_MAX_BODY_BYTES`], whatever its script, counted in
+/// code points; a grapheme built of several (a ZWJ emoji) can still overrun.
+/// A formulator test checks the prompt names this number.
 pub const L1_PROMPT_MAX_CHARS: usize = L1_MAX_BODY_BYTES / 4;
 
 /// Reserved substring that would close the `<l1_insights>` block

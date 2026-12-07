@@ -9,10 +9,9 @@
 //! refusal on loop-local state the helper has no business owning (`ctx.blocks`,
 //! the `continue` back to replanning).
 //!
-//! Covered end-to-end by the PG-gated invoke e2e suites
-//! (`cli_memory_l3_e2e`, `cli_memory_l3py_run_daemon_e2e`) and the notebook's
-//! `agent_raised_tests`. A directive carrying input its skill's kind cannot
-//! take is refused ([`stray_input`], issue 1010).
+//! Covered end-to-end by the notebook's PG-gated `agent_raised_tests`, for
+//! both skill kinds. A directive carrying input its skill's kind cannot take
+//! is refused ([`stray_input`], issue 1010).
 
 use std::collections::BTreeMap;
 
@@ -222,14 +221,16 @@ pub(super) async fn expand_invoke_skill(
 /// templated skill reads only `args`; a Python skill (`python`) reads only
 /// `params`. The other field used to be dropped without a word, so the skill
 /// ran without what the model sent; now the invoke is refused and the reason
-/// shown back. A `params` of `null` or `{}` counts as none.
+/// shown back. A `params` of `null`, `{}` or `[]` counts as none.
 fn stray_input(
     name: &str,
     args: &BTreeMap<String, String>,
     params: &serde_json::Value,
     python: bool,
 ) -> Option<String> {
-    let params_sent = !(params.is_null() || params.as_object().is_some_and(|o| o.is_empty()));
+    let params_sent = !(params.is_null()
+        || params.as_object().is_some_and(|o| o.is_empty())
+        || params.as_array().is_some_and(|a| a.is_empty()));
     if python && !args.is_empty() {
         let names: Vec<&str> = args.keys().map(String::as_str).collect();
         Some(format!("{name} is a Python skill and takes no `args` (sent: {})", names.join(", ")))
@@ -263,6 +264,8 @@ mod tests {
         assert_eq!(why, "t takes its values in `args`, not `params`");
         assert_eq!(stray_input("t", &args(&[("q", "x")]), &json!(null), false), None);
         assert_eq!(stray_input("t", &args(&[]), &json!({}), false), None, "an empty object is no params");
+        assert_eq!(stray_input("t", &args(&[]), &json!([]), false), None, "nor an empty array");
+        assert!(stray_input("t", &args(&[]), &json!(["x"]), false).is_some(), "a filled array is params");
     }
 
     /// A misspelt key (`arguments`) fails the reply's decode, which the

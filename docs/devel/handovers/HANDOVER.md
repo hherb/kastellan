@@ -62,11 +62,12 @@ Live: thinking **ON** (`reasoning_effort`, `TIMEOUT_MS=600000`). DGX rootfs imag
   formulator test `the_notebook_prompt_states_the_limits_the_code_enforces` binds the number. ⚠️ A rejected insight is
   still only a `warn!` (no audit row, the model never told): not in scope.
 - **Issue 1010** (`inner_loop/invoke_expand.rs`): the pure `stray_input` refuses `args` to a Python skill and
-  `params` (non-null, non-`{}`) to a templated one (`l3.invoke_rejected`, reason shown back); `InvokeDirective` is
+  `params` (not null, `{}` or `[]`) to a templated one (`l3.invoke_rejected`, reason shown back); `InvokeDirective` is
   `deny_unknown_fields`, so `arguments` fails the decode the notebook re-asks with. Prompt: "a skill whose line shows no
   `params:` takes no `args`". ⚠️ Python skills are surfaced **without** params, so the model cannot know a Python
-  skill's `params`; the prompt does not invite guessing. PG leg `a_templated_skill_sent_params_is_refused` (mutation
-  checked); the Python arm's wiring has no PG leg.
+  skill's `params`; the prompt does not invite guessing ([issue 1065](https://github.com/hherb/kastellan/issues/1065)).
+  PG legs `a_templated_skill_sent_params_is_refused` and (review) `a_python_skill_sent_args_is_refused`, both mutation
+  checked; `reply::tests::an_invokes_unknown_key_fails_the_parse` pins the re-ask path.
 - **Split, movement only, checked by script:** `l1_promote.rs` 586 → 387 (tests to `l1_promote/tests.rs`), now **393**.
 - **Deploy (owed):** code + prompt change — `~/deploy-branch.sh` (rebuild) and check the installed
   `agent_notebook.md` sha256 equals the PR's.
@@ -343,7 +344,7 @@ Also over: `core/src/memory/l3_surface.rs` 539 (+5 in #785, a doc paragraph), `c
 its new leg in `mail_live_shape_e2e/hit_fields.rs` (a `#[path]` module); move the next one there too, or split. ⚠️ `audit/truncate/tests.rs` is 833.
 Recent splits (the pattern to keep; list in the `867` snapshot): #905 `supervisor/src/lib.rs` 624 → 431, #869 `pg_events/{test_support,
 lost_rows/tests}.rs` and `audit_sink_thinning_tests.rs`, #849, #835, #806 — each proved byte-identical.
-`core/src/scheduler/notebook/run/tests.rs` **560** (#1049 replaced the runaway leg with `run/runaway_tests.rs`, 159; the next leg goes in its own file): #1023's review moved the selective-thinking case to `run/rewrite_tests.rs` (91). `sift/tests.rs` **153** after its first cases moved to `sift/tests/loop_cases.rs` (355); the next PG leg goes in a `sift/tests/*_findings.rs` file. ⚠️ `sift/table/tests.rs` **494**, near the cap (+73 in #958 with its review; its date reader `table/dates.rs` 262, tests inline; split before the next change grows it) after PR #1030 split its distinct/grouping cases into `table/tests/distinct.rs` (125).
+`core/src/scheduler/notebook/run/tests.rs` **562** (#1049 replaced the runaway leg with `run/runaway_tests.rs`, 159; the next leg goes in its own file): #1023's review moved the selective-thinking case to `run/rewrite_tests.rs` (91). `sift/tests.rs` **153** after its first cases moved to `sift/tests/loop_cases.rs` (355); the next PG leg goes in a `sift/tests/*_findings.rs` file. ⚠️ `sift/table/tests.rs` **494**, near the cap (+73 in #958 with its review; its date reader `table/dates.rs` 262, tests inline; split before the next change grows it) after PR #1030 split its distinct/grouping cases into `table/tests/distinct.rs` (125).
 ⚠️ **At or near the cap:** `main/audit_sink.rs` **500**, `worker_stderr/report/delivery/tests.rs` **500**,
 `polled_driver.rs` **498**, `polled_driver/replies.rs` **478** — split before the next change grows them.
 Per-PR growth history: the [`785` snapshot](archive/handover_20260929_785_pre-prune.md).
@@ -380,7 +381,7 @@ Per-PR growth history: the [`785` snapshot](archive/handover_20260929_785_pre-pr
 | Host | Commit | Result | clippy `-D warnings` | `[SKIP]` |
 | --- | --- | --- | --- | --- |
 | **DGX** (#909) | #909's PR on `f59e6cb2` | **5366 / 0 / 84**, **196** summaries, `TEST_EXIT=0`, worktree `~/src/kastellan-wt-896` (detached at `origin/main` + the 4 changed files, sha256-checked), `KASTELLAN_PG_BIN_DIR` set, `--test-threads=4`, `--no-fail-fast`, `--nocapture`; `[WARN]` 0; log `~/sweep-909.log`. Per-suite vs `~/sweep-609.log`: `kastellan_db` lib 251 → 258 (+7 `boot_wait`), new `boot_waits_for_postgres_e2e` 1, core lib 2576 → 2584 (+8: #908's review round, which the #609 sweep predated — the same +8 on the Mac) | not re-run (Mac cold clippy covers the change; nothing Linux-only) | **7** (as before) |
-| **Mac** (issues 1000 + 1010) | `fix/1000-1010-l1-limit-invoke-args`, primary checkout | **5582 / 0 / 51**, **201** summaries, `TEST_EXIT=0`, no flakes; `KASTELLAN_PG_BIN_DIR` set, `--no-fail-fast`, `--test-threads=4`, `--nocapture`; log `~/sweep-logs/sweep-1000.log`. vs 5577: +5 core lib, 2836 → 2841 (three `invoke_expand::tests`, `l1_promote::tests::a_body_at_the_prompts_character_limit_always_fits`, `formulator::tests::the_notebook_prompt_states_the_limits_the_code_enforces`; the new PG leg runs inside `the_notebook_loop`) | cold `cargo clippy --workspace --all-targets -D warnings` (`~/.cargo-clippy-1000`, removed after; 27 `Checking`, 0 warnings) | **23** (the Apple `container` service was not running; 5 with it) |
+| **Mac** (issues 1000 + 1010) | `fix/1000-1010-l1-limit-invoke-args`, primary checkout | **5583 / 0 / 51**, **201** summaries, `TEST_EXIT=0`, no flakes; `KASTELLAN_PG_BIN_DIR` set, `--no-fail-fast`, `--test-threads=4`, `--nocapture`; log `~/sweep-logs/sweep-1064.log`. vs 5577: +6 core lib, 2836 → 2842 (three `invoke_expand::tests`, `l1_promote::tests::a_body_at_the_prompts_character_limit_always_fits`, `formulator::tests::the_notebook_prompt_states_the_limits_the_code_enforces`, review's `reply::tests::an_invokes_unknown_key_fails_the_parse`; the two new PG legs run inside `the_notebook_loop`) | cold `cargo clippy --workspace --all-targets -D warnings` (`~/.cargo-clippy-1000`, removed after; 27 `Checking`, 0 warnings) | **23** (the Apple `container` service was not running; 5 with it) |
 
 The DGX row predates #910's review round (+4 db lib), #906 (+4 core lib, +2 binaries),
 #913/#911 (+6 core lib, +1 e2e), #915 (+1 db lib), #920 (+13 core lib), #924 … #949, #945, #951, #955, #957, #961, #962, #963 and #966; all are platform-neutral and were not swept on the DGX. Older Mac rows (incl. #945, #922 nb, sift, sift-fix, chain totals) are in the `909deploy`/`921`/`922a`/`945`/`922nb`/`sift`/`960code` snapshots.

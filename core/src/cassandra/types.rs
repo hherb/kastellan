@@ -159,8 +159,9 @@ pub struct InvokeDirective {
     #[serde(default)]
     pub args: BTreeMap<String, String>,
     /// Agent-supplied runtime params for a PYTHON skill (arbitrary JSON
-    /// object). Ignored by the templated path. Defaults to JSON null when the
-    /// agent emits no params; the inner loop treats null/empty as "no params".
+    /// object). The templated path refuses any (`invoke_expand::stray_input`).
+    /// Defaults to JSON null when the agent emits no params; null or an empty
+    /// object or array counts as "no params".
     #[serde(default)]
     pub params: serde_json::Value,
 }
