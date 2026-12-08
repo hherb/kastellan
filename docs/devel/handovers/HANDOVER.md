@@ -37,8 +37,19 @@ Live: thinking **ON** (`reasoning_effort`, `TIMEOUT_MS=600000`). DGX rootfs imag
 2026-10-19. Deploy detail: this session's section and the `909` snapshot (#609).
 **Model trial 2026-12-07/08** ([log](../notes/notebook-experiments.md) #39–#45, same build, two runs each): of 14,
 `inkling-2-mini:26b-a5b` 9 right + 1 partial (5 thinking runaways), `qwen4:35b-a3b` 6 right with 4 tasks failed
-(Ollama's `qwen4` parser returns HTTP 500 on malformed tool XML; 9 decode failures), gemma 5 right. **gemma is still
-live** (`.local` restored from `.bak-pre-inkling`); switching is the operator's call.
+(Ollama's `qwen4` parser returns HTTP 500 on malformed tool XML; 9 decode failures), gemma 5 right.
+
+**inkling is live on both hosts (2026-12-08), with the vendor's sampling** (#46–#48). Its runaways were greedy
+decoding: the planner and sorter sent `temperature: 0`, and the replayed runaway looped at 0 in 2 of 2 runs and
+stopped at the model's own sampling in 3 of 3. `fix/model-vendor-sampling` sends no `temperature` (the guard keeps 0)
+and raises the sorter cap to 4096, because inkling still reasons hidden when asked not to. The vendor's values live
+on the backend, not in code: on the DGX the Ollama tag (`~/inkling-2-mini-ctx64k.Modelfile`: temperature 1.0,
+top_p 1.0, top_k 0, min_p 0); on the Mac oMLX's model settings (`Inkling-2-Mini-oQ4e-mtp`, `.local` sets
+`KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort`, `KASTELLAN_LLM_DISABLE_THINKING=0`). Measured on the DGX: 0
+runaways in 93 turns (was 5 in 77) and 0 sorter cut-offs, same correctness (7 right of 12 excluding Q5), not faster
+(Q1/Q2/Q7 still use their whole budgets). Q5 now misses the newest bill 3 of 3. **Expected noise:** on the Mac,
+inkling reasons in every mode, so the router's reasoning-leak warning logs once per process. Rollback: the
+`.bak-pre-inkling` env backups on each host.
 
 > **Header convention (since 2026-09-11, after three recurrences).** This header names **PRs and
 > issues only — never a branch name, a HEAD sha, or the word OPEN.** A merge falsifies those with no
@@ -59,23 +70,25 @@ live** (`.local` restored from `.bak-pre-inkling`); switching is the operator's 
 
 ## Current state
 
-### This session (2026-12-07, later): issues 1011 + 1006 — a blocked invoke keeps the answer's skill; a resumed run's calls ground it
+### This session (2026-12-08): inkling live on both hosts; the model's own sampling (`fix/model-vendor-sampling`)
 
-- **#1011** (`inner_loop/execute.rs`): `invoke_used` is set just before an invoke's steps are dispatched, not at
-  expansion, so an invoke review blocked (or a forced turn refused) leaves the answer's `l3_skill`. ⚠️ Such an invoke
-  keeps its `l3.invoked` row and has **no** `l3.invoke.outcome` row (documented on `InvokeExpansion::Expanded`).
-- **Issue 1006**: `ExecState::resumed(&ctx.plans)` (pure) seeds `dispatched_before` (restored records with outcomes,
-  **not** a sift's own summary record, `sift::is_sift_summary`) and `invoke_used` (a restored `invoke_skill`); the gate is
-  one `ExecState::may_crystallise`. ⚠️ `dispatch_count` is unchanged (it feeds `task.finalize`).
-- Tests: 5 unit tests in `execute/tests.rs` (one sends an invoke through the real `resume_state_from` /
-  `restore_resume_state` round trip), PG legs `a_blocked_invoke_leaves_the_answers_skill` and
-  `a_resumed_answers_skill_counts_the_calls_before_the_pause`; 4 mutants each killed at the intended assertion. The
-  harness's `known_tools` now includes `forbidden` (a skill over it expands, then `RecordingReview` blocks it). ⚠️ A
-  blocked call **fails its step**: a follow-up call in a test goes on another step.
-- **Split, movement only, checked by script** (byte-identical after dedent + 4 mechanical rewrites, negative control):
-  the Escalate arm → `execute/escalate.rs` (122 after the review round's comment fixes); `execute.rs` 498 → **423**.
-- **Deployed** on the DGX 2026-12-07 (PR #1066 merged as bcc5dbdf; code only, no prompt change). ⚠️ Every boot logs
-  an ERROR that `~/.local/lib/kastellan` is group-writable (0775): not new (162 earlier boots), tracked in #935.
+- **Cause of inkling's runaways** (experiment #46, a recording proxy in front of Ollama): the planner's reasoning is a
+  greedy repetition loop. One captured runaway sent again loops at `temperature: 0` 2 of 2 times and stops, with a
+  valid reply, 3 of 3 times at the model's own sampling. The sorter, asked not to think, still reasons 650–850
+  hidden tokens, which its 1024 cap cut off.
+- **Fix:** `agent.rs` (planner) and `sift/router_sorter.rs` send `temperature: None`; `SORTER_MAX_TOKENS` 1024 →
+  **4096**. The guard keeps `Some(0.0)` (a logprob classifier). Tests in `core/tests/router_agent_mock_e2e.rs`: the
+  planner's body has no `temperature`; `a_sorter_call_leaves_sampling_to_the_model` pins 4096, thinking off, no
+  `temperature`. Restoring `Some(0.0)` fails 2 of the 4.
+- **Policy (operator, 2026-12-08): run each model on its vendor's recommended sampling, set on the backend**: the
+  Ollama tag's Modelfile on the DGX, oMLX's model settings on the Mac. Code sends no sampling parameters except
+  where a call needs determinism (the guard).
+- **Deployed** on the DGX (branch at b2e63d07, before merge) and measured, #47/#48: 0 runaways in 93 turns, 0 sorter
+  cut-offs, correctness unchanged, 7255 s. The proxy is removed (`.local` backup `.bak-pre-unproxy`); `~/llmtap.py`
+  and `~/planner_runaways.py` stay on the DGX for the next capture. **The Mac** runs `Inkling-2-Mini-oQ4e-mtp` on
+  oMLX, thinking on (backups `*.bak-pre-inkling`); the plist was regenerated by `install`.
+
+### Previous (2026-12-07, later): issues 1011 + 1006 (PR #1066, merged, deployed DGX 2026-12-07) — `invoke_used` is set when an invoke's steps are dispatched, so a blocked invoke leaves the answer's `l3_skill` (⚠️ no `l3.invoke.outcome` row for it); `ExecState::resumed` seeds `dispatched_before` and `invoke_used` from restored records; `execute.rs` → **423** (`execute/escalate.rs`). Full section: this file at #1066 in git history.
 
 ### Previous (2026-12-07, earlier): issues 1000 + 1010 (PR #1064, merged, deployed DGX 2026-12-07) — the prompt's `l1_insight` limit is `L1_PROMPT_MAX_CHARS` (128), which always fits the 512-byte cap (⚠️ a rejected insight is still only a `warn!`); `stray_input` refuses `args` to a Python skill and `params` to a templated one (`l3.invoke_rejected`), `InvokeDirective` is `deny_unknown_fields`. ⚠️ Python skills are surfaced without params ([issue 1065](https://github.com/hherb/kastellan/issues/1065)). `l1_promote.rs` split to **393**. Full section: this file at #1064 in git history.
 
