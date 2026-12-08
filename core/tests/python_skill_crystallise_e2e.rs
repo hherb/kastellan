@@ -124,18 +124,20 @@ async fn crystallise_python_skill_inserts_dedups_and_stores_verbatim() {
     pool.close().await;
 }
 
-/// Dispatcher that answers every step `Ok`.
+/// Dispatcher that answers every step as a clean `python-exec` run (exit 0).
 struct OkDispatcher;
 
 #[async_trait]
 impl StepDispatcher for OkDispatcher {
     async fn dispatch_step(&self, _task_id: i64, _step: &PlannedStep) -> StepOutcome {
-        StepOutcome::Ok(serde_json::json!("ok"))
+        StepOutcome::Ok(serde_json::json!({"exit_code": 0, "stdout": "3\n", "stderr": ""}))
     }
 }
 
-/// Run one notebook task through the scheduler: one `python-exec` call (of
-/// [`cand`]'s code, whatever `skill` is), then an answer carrying `skill`.
+/// Run one notebook task through the scheduler: one `python-exec` call of
+/// `skill`'s code, then an answer carrying `skill`. The call runs the very
+/// code the answer keeps, or the loop drops the skill before the runner
+/// sees it (#1004).
 /// The task must complete with that answer whatever the skill is
 /// (`tasks_completed` fires on a failed task too, hence the state check).
 async fn run_notebook_answering(pool: &sqlx::PgPool, skill: PythonSkillCandidate) {
@@ -155,7 +157,7 @@ async fn run_notebook_answering(pool: &sqlx::PgPool, skill: PythonSkillCandidate
             let step = PlannedStep {
                 tool: "python-exec".into(),
                 method: "python.exec".into(),
-                parameters: serde_json::json!({"code": cand().code}),
+                parameters: serde_json::json!({"code": skill.code}),
                 returns: "the sum".into(),
                 done_when: "printed".into(),
                 classification: DataClass::Public,

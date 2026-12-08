@@ -68,3 +68,29 @@ fn an_invoke_survives_the_stored_resume_state() {
     let st = ExecState::resumed(&restore_resume_state(Some(&stored)).plans);
     assert!(st.invoke_used && st.dispatched_before, "{st:?}");
 }
+
+/// A record of one `python-exec` call of `code` that ended with `outcome`.
+pub(crate) fn python_ran(code: &str, outcome: StepOutcome) -> PlanRecord {
+    let mut plan = restored(PY_EXEC_TOOL, false).plan;
+    plan.steps[0].parameters = serde_json::json!({"code": code});
+    PlanRecord::new(plan, vec![outcome])
+}
+
+/// #1004: a Python skill is grounded only by a `python-exec` call that ran
+/// exactly its code and exited 0. Code written on the spot, a call that
+/// raised, a refused call or another tool's call ground nothing.
+#[test]
+fn only_a_clean_python_exec_run_of_the_same_code_grounds_a_python_skill() {
+    use serde_json::json;
+    let code = "print(sum([1, 2]))\n";
+    let exited = |c: i64| StepOutcome::Ok(json!({"exit_code": c, "stdout": "3\n"}));
+    assert!(ran_by_python_exec(&[restored("mail", false), python_ran(code, exited(0))], code));
+    assert!(!ran_by_python_exec(&[], code), "nothing ran");
+    assert!(!ran_by_python_exec(&[python_ran("print(3)\n", exited(0))], code), "other code");
+    assert!(!ran_by_python_exec(&[python_ran(code, exited(1))], code), "it raised");
+    let refused = StepOutcome::Err { code: "POLICY_DENIED".into(), detail: "no".into() };
+    assert!(!ran_by_python_exec(&[python_ran(code, refused)], code), "it never ran");
+    let mut other = python_ran(code, exited(0));
+    other.plan.steps[0].tool = "shell-exec".into();
+    assert!(!ran_by_python_exec(&[other], code), "not python-exec");
+}
