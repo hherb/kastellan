@@ -52,8 +52,8 @@ impl AgentError {
     /// The model returned no content, and not because it ran out of room
     /// (#923 saw `stop` with thinking off). Unlike a non-JSON answer this
     /// may be transient, so it is worth one plain retry. A blank `length`
-    /// answer is excluded: the same request at temperature 0 runs out the
-    /// same way.
+    /// answer is excluded: it ran out of room, which a plain retry does not
+    /// give it (on a thinking turn, #1047 asks it again without thinking).
     pub fn is_empty_completion(&self) -> bool {
         matches!(self, AgentError::Decode { raw, usage, .. }
             if raw.trim().is_empty() && usage.finish_reason.as_deref() != Some("length"))
@@ -214,7 +214,10 @@ impl RouterAgent {
             // and one call cannot outlive the fast lane's ceiling by more
             // than the floor.
             max_tokens: Some(ceiling::PLANNER_MAX_TOKENS),
-            temperature: Some(0.0),
+            // None: sampling is the model's, set on the backend to its
+            // vendor's recommended values. A forced 0 is greedy decoding,
+            // which vendors of reasoning models warn sends thinking into loops.
+            temperature: None,
             // Left None so the router writes the thinking switch in its
             // configured dialect (#773). Whether to suppress is `thinking`,
             // chosen per turn by the notebook (`notebook::thinking`).

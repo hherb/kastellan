@@ -1065,3 +1065,90 @@ Cell format: `turns / seconds`, then the outcome.
   answer in six runs) and Q7 (none) remain the hard questions for all three.
 - **Reproduce:** as #41 with `gemma`; `bash ~/q1049.sh 564 577` (→ `~/q-gemma1066.txt`); logs
   `~/requery7.log.gemma{a,b}`.
+
+## 2026-12-08 #46 — the cause of inkling's runaways: a recorded pass on #1066's build (tasks 578–584)
+
+- **Build:** as #39 (`main` at bcc5dbdf, planner and sorter send `temperature: 0`).
+- **Knobs:** as #40, with `KASTELLAN_LLM_LOCAL_URL=http://127.0.0.1:11435/v1` in `.local`: a recording proxy
+  (`~/llmtap.py`) that forwards to Ollama on :11434 and saves every chat request and response to
+  `~/llmtap/NNNNN.json`.
+- **Hypothesis:** the operator asked for inkling to go live once the cause of its runaways was found and fixed. A
+  runaway is `finish_reason` `length` at the planner's 16 384 tokens with nothing returned, so only the request and
+  raw response can show what the model was doing.
+- **Results** (turns / seconds):
+  - Q1 4 / 775: partial. Q2 8 / 931: wrong (the body says it is incomplete). Q3 2 / 97: right. Q4 6 / 395: right.
+  - Q5 4 / 928: **wrong**: names an Anthropic invoice, not the newer bill #45 found.
+  - Q6 11 / 892: right by the newest-booking reading. Q7 5 / 926: wrong.
+  - Total 4944 s. **3 planner runaways in 40 turns; 9 sorter replies cut off at `length`.**
+- **What the captures show:**
+  - **Planner:** the reasoning of a runaway is a repetition loop. In capture 00140, 235 lines hold only 28 distinct
+    ones, and one line repeats 53 times. Sending the same request again gives the same result:
+
+    | capture 00140 sent again | stops | completion tokens | seconds |
+    | --- | --- | --- | --- |
+    | `temperature: 0` (as sent), twice | 0 / 2 | 16 384 (cap) | 255–296 |
+    | no `temperature`, the model's own sampling, three times | 3 / 3 | 2 874–4 002 | 104–143 |
+
+    All three stopped replies are valid notebook replies. `temperature: 0` is greedy decoding, which vendors of
+    reasoning models warn sends thinking into loops. inkling's vendor configuration sets temperature 1.0 and
+    constrains nothing else.
+  - **Sorter:** asked not to think (`reasoning_effort: "none"`), inkling still reasons 650–850 tokens, which Ollama
+    strips from the reply. The sorter's 1024-token cap cut some of these off before any JSON. The router's
+    reasoning-leak check cannot see reasoning that Ollama already stripped.
+- **The fix (branch `fix/model-vendor-sampling`):**
+  - The planner and sorter send no `temperature`, so sampling is the model's.
+  - The sorter's cap goes from 1024 to 4096 tokens.
+  - The Ollama tag carries the vendor's sampling: `temperature 1.0`, `top_p 1.0`, `top_k 0`, `min_p 0`.
+  - The guard model keeps `temperature: 0`: it is a logprob classifier, not a reasoner.
+- **Reproduce:** `python3 ~/llmtap.py &`; set the URL above in `.local` and restart `kastellan-core`; `bash ~/bench2.sh
+  tap` (one run kept, `~/requery7.log.tap`); `python3 ~/planner_runaways.py` lists the runaway captures;
+  `~/replay.py` sends a capture again (→ `~/replay140.txt`).
+
+## 2026-12-08 #47 — vendor sampling deployed, first run (tasks 585–591)
+
+- **Build:** `fix/model-vendor-sampling` at b2e63d07.
+- **Knobs:** as #46, the proxy still recording. The tag is rebuilt from `~/inkling-2-mini-ctx64k.Modelfile` with the
+  vendor's sampling (backup `.bak-pre-vendor`).
+- **Results:**
+  - Q1 6 / 1021: **wrong**: no answer. Two planner calls hit the task-ceiling clamp at 120 s (transport errors with
+    `request_timeout: true`, pc 5), the forced answer failed, and the task ended with its findings: a list of
+    bookings with duplicates.
+  - Q2 7 / 939: **wrong**: the body says it is incomplete (one sift page of 200 messages, stopped on time).
+  - Q3 2 / 217: right, though one row's date is a day early (14:32 UTC given as 12-02 01:32 AEDT).
+  - Q4 5 / 120: right: fee items, "no grand total stated", conditions.
+  - Q5 6 / 128: **wrong**: the Anthropic invoice of 2026-12-02 again. One decode failure (`tick` on a done step),
+    asked again.
+  - Q6 13 / 516: right by the newest-booking reading (FJGPFY). Two `plan.discarded` `repeated_call`.
+  - Q7 6 / 932: **wrong**: Dynamic Hydro and Mega Watt are found, but beside 2016–2021 items and a hotel booking.
+  - Total 3873 s.
+
+## 2026-12-08 #48 — vendor sampling, second run (tasks 592–598)
+
+- **Build, knobs:** as #47, run straight after it.
+- **Results:**
+  - Q1 12 / 937: **right**: the five newest domestic bookings, each with price, GST, booking reference and the
+    correct final destination of its multi-leg itinerary; the international booking excluded and duplicates merged.
+    The table was lost (`sb:none` is not a scrapbook ref); the body carries every value.
+  - Q2 8 / 972: **wrong**: says no amount could be read before the turn budget ran out. One transport error at
+    150 s with `request_timeout: true` (pc 7).
+  - Q3 2 / 78: right.
+  - Q4 6 / 308: right, and says outright that the extractor's "total" of 9943 is the document length (#45's error).
+  - Q5 6 / 155: **wrong**: the Anthropic invoice again.
+  - Q6 4 / 93: right by the newest-booking reading. One decode failure (missing `summary`), asked again.
+  - Q7 10 / 839: **partial**: separates what the user owes (Mega Watt, Dynamic Hydro) from a receivable owed to
+    them (Bamaga) and a fee already paid (CFT-994474). The first Q7 in this log to do so. But 2021 Breakwater
+    invoices are still listed as due, and nothing is checked against a later payment.
+  - Total 3382 s.
+- **Learned:**
+  - **0 planner runaways in 93 turns, and 0 sorter cut-offs in 8 sifts** (`undecided_reasons` empty in every one),
+    across 337 recorded calls. Before the fix there were 5 in 77 turns (#40/#41) and 3 in 40 (#46), and 11 items
+    were cut off. The fix removes the runaways; #1049's re-ask was never needed.
+  - **Correctness is unchanged:** 7 right, 1 partial and 6 wrong of 14. #40/#41 had 9 right and 1 partial, but
+    their two right Q5s came before the bill #45 found arrived. Without Q5, both pairs have 7 right of 12.
+  - **Not faster:** 7255 s, against 6746 in #40/#41. Q1, Q2 and Q7 still use their whole 900 s budgets, now by
+    working more turns instead of by running away. Three planner calls still hit the task-ceiling clamp.
+  - **Q5 is wrong in 3 of 3 runs since the new bill arrived:** every run finds the Anthropic invoice first and stops
+    there. Q4 is right in both pairs (#40/#41 and #47/#48).
+- **Reproduce:** as #46 with `bash ~/bench2.sh vendor` (→ `~/requery7.log.vendor{a,b}`); `bash ~/q1049.sh 585 598`
+  (→ `~/q-vendor.txt`); `python3 ~/planner_runaways.py` (captures after 00272). The proxy was then removed
+  (`.local` backup `.bak-pre-unproxy`) and inkling stays live.
