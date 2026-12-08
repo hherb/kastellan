@@ -916,3 +916,152 @@ Cell format: `turns / seconds`, then the outcome.
   SELECT payload->>'task_id', payload->>'undecided', payload->'undecided_reasons' FROM audit_log
   WHERE action = 'sift.finished' AND (payload->>'task_id')::bigint BETWEEN 521 AND 534;
   ```
+
+## 2026-12-07 #39 — model trial: `inkling-2-mini:26b-a5b` as planner and sorter, smoke (task 535)
+
+- **Build:** `main` at bcc5dbdf (#1066), deployed the same day. Ollama 0.40.21.
+- **Knobs:** as #21, except `KASTELLAN_LLM_LOCAL_MODEL=inkling-2-mini:26b-a5b-ctx64k` in `kastellan.env.local`
+  (backup `.bak-pre-inkling`). The tag is a layered Modelfile, `FROM inkling-2-mini:26b-a5b` plus `PARAMETER num_ctx
+  65536` and nothing else, so the model keeps its own sampling defaults (Ollama renderer and parser `inkling2`).
+  Planner and sorter both run on it; thinking on, switched by `reasoning_effort`.
+- **Hypothesis:** the operator asked whether either of two new MoE models beats gemma on the seven questions.
+  Correctness over speed; judged over two runs.
+- **Results:** Q6 only, 7 / 364: a well-formed answer naming the newest *booking* (emailed 2026-11-03, flying in
+  2027), where gemma's key names the most recent trip on record. Both readings of "most recent flight booking" are
+  defensible; Q6 is scored both ways below.
+
+## 2026-12-07 #40 — `inkling-2-mini`, first run (tasks 536–542)
+
+- **Build, knobs:** as #39.
+- **Results** (turns / seconds):
+  - Q1 5 / 738: **partial**: 5 rows, all with price and GST, but multi-leg trips get the wrong final destination.
+  - Q2 7 / 929: **wrong**: a sample list; the body says it is incomplete.
+  - Q3 2 / 61: right.
+  - Q4 8 / 496: right. One `plan.discarded` `repeated_call`; one thinking runaway (pc 6).
+  - Q5 5 / 99: right.
+  - Q6 7 / 675: right by gemma's key. Two thinking runaways (pc 5, pc 6).
+  - Q7 5 / 929: **wrong**: stale 2020–2021 items, as gemma's.
+  - Total 3927 s.
+
+## 2026-12-07 #41 — `inkling-2-mini`, second run (tasks 543–549)
+
+- **Build, knobs:** as #39, run straight after #40.
+- **Results:**
+  - Q1 8 / 223: **right**: five distinct bookings with price, GST, booking references and the correct final
+    destination of each multi-leg itinerary. The first right Q1 of any model in this log.
+  - Q2 10 / 933: **wrong**: a candidate list without amounts. One thinking runaway (pc 6) and one transport error
+    at 229 s with `request_timeout: true` (pc 9, the task-ceiling clamp).
+  - Q3 2 / 55: right.
+  - Q4 5 / 189: right.
+  - Q5 4 / 74: right.
+  - Q6 5 / 429: right by gemma's key. One thinking runaway (pc 4).
+  - Q7 4 / 916: **wrong**, but the body says it cannot answer reliably rather than presenting a list.
+  - Total 2819 s.
+- **Learned:** **14 of 14 completed; 9 right and 1 partial**, against gemma's 8 right in #37/#38. Better than gemma:
+  Q1, and it says when an answer is incomplete instead of presenting a partial list as complete. Worse: **5 thinking
+  runaways in 77 turns** (`finish_reason` `length` at 16 384 completion tokens, 255–285 s each), every one re-asked
+  without thinking (#1049) and recovered, but together about 1 300 s; gemma had 0 in 65 turns (#37/#38) and 3 in 59
+  (#36). The sorter also ran away: **`undecided_reasons` non-empty for the first time live: `length` on 4 sifts, 11
+  items** (536: 1; 537: 1 and 3; 542: 6). Answers are longer and cite their sources.
+- **Reproduce:** `~/inkling-2-mini-ctx64k.Modelfile` → `ollama create inkling-2-mini:26b-a5b-ctx64k`; set the model
+  in `.local`, restart `kastellan-core`; `bash ~/bench2.sh inkling` (two `~/requery7.sh` runs →
+  `~/requery7.log.inkling{a,b}`); `bash ~/q1049.sh 536 549` (→ `~/q-inkling.txt`).
+
+## 2026-12-07 #42 — model trial: `qwen4:35b-a3b`, first run (tasks 550–556)
+
+- **Build:** as #39.
+- **Knobs:** as #39, with `KASTELLAN_LLM_LOCAL_MODEL=qwen4:35b-a3b-ctx64k` (same layering, `~/qwen4-ctx64k.Modelfile`).
+  Ollama reports architecture `qwen4exp`, 56.4 B parameters, Q4_K_M, renderer and parser `qwen4`; its defaults
+  include temperature 1, top_k 20.
+- **Results:**
+  - Q1 7 / 886: **wrong**: 6 rows covering 3 distinct bookings (one received twice, another three times), though
+    each row's price and GST are right.
+  - Q2 4 / 175: **failed**: HTTP 500 from Ollama (see #43).
+  - Q3 0 / 3: **failed**: the same HTTP 500, on the first call.
+  - Q4 9 / 111: right. Four `plan.discarded` `repeated_call`.
+  - Q5 6 / 140: right.
+  - Q6 7 / 153: right by #39's newest-booking reading, not gemma's key. Two decode failures, re-asked.
+  - Q7 8 / 737: **failed**: three decode failures; the last (`tick.step` on a pending step that is not the current
+    one) ended the task after 6 sifts.
+  - Total 2205 s.
+
+## 2026-12-07 #43 — `qwen4:35b-a3b`, second run (tasks 557–563)
+
+- **Build, knobs:** as #42, run straight after it.
+- **Results:**
+  - Q1 8 / 533: **wrong**: 5 rows covering 3 distinct bookings (one three times under the same ticket number, which
+    the body points out); an empty table header above the rendered table.
+  - Q2 9 / 713: **wrong** by #38's rule: a table with amounts from six sifts, but self-sent and `$0.00` remittance
+    rows among them. The body says honestly that only mail from 2026-07-29 on was judged (a paging cursor
+    remained); one of its sifts was stopped by the HTTP 500 below. One decode failure, re-asked.
+  - Q3 2 / 49: right.
+  - Q4 0 / 5: **failed**: HTTP 500 on the first call.
+  - Q5 4 / 86: right.
+  - Q6 12 / 257: right by gemma's key. One decode failure, re-asked.
+  - Q7 11 / 477: **partial**: 34 rows of 2026 payables with amounts and due dates, with self-issued invoices and a
+    paid receipt explicitly excluded: the first Q7 in this log without stale or self-sent items. But one invoice
+    appears up to 7 times (once per reminder email) and no row is checked against a later payment receipt. Two
+    decode failures, re-asked.
+  - Total 2120 s.
+- **Learned:** **10 of 14 completed; 6 right** (5 by gemma's Q6 key), **1 partial, 3 wrong, 4 failed.** No thinking
+  runaway in 87 turns, so the #1047 re-ask with `reasoning_effort: "none"` (qwen4's levels are `false, low, medium,
+  high, xhigh, max`, without `none`) was never exercised. Two new failure kinds:
+  - **Ollama's `qwen4` output parser fails the request**: HTTP 500 "XML syntax error on line 4: element
+    `<function>` closed by `</parameter>`". Kastellan sends no `tools`, yet the parser still reads tool-call XML in
+    the model's text, and an ill-formed one fails the whole completion. 4 times: 3 planner calls (551 pc 4, 552 pc
+    0, 560 pc 0), each failing its task outright since the router does not re-ask on a 500, and 1 sorter call
+    (558: "the sorter failed; stopping the sift"). Each is logged twice in the Ollama journal.
+  - **9 schema decode failures in 5 tasks** (gemma: 2 in #37, 0 in #38): unknown top-level fields (`notebook`,
+    `scrapbooks`, `note`), a `tick` on an unlisted, done or non-current step, a reply with neither `call`, `answer`
+    nor `infeasible`, and malformed JSON. One was fatal (556).
+  - `undecided_reasons`: one `unparsed` (550). Fastest per completed task (about 340 s, against inkling's 480 and
+    gemma's 440 in #37/#38), but 4 of 14 tasks gave no answer at all.
+- **Reproduce:** as #41 with `qwen4`; `bash ~/q1049.sh 550 563` (→ `~/q-qwen4.txt`); Ollama errors:
+  `journalctl -u ollama --since "2026-12-07 22:00" | grep -a "XML syntax"`.
+
+## 2026-12-08 #44 — control: gemma on #1066's build, first run (tasks 564–570)
+
+- **Build:** as #39. **Knobs:** as #21 (`gemma4:26b-a4b-it-q8_0-ctx64k`, `.local` restored from `.bak-pre-inkling`,
+  confirmed in the running daemon's environ). The baseline for #40–#43, since #37/#38 ran before #1064's prompt change.
+- **Results:**
+  - Q1 7 / 938: **wrong**: 3 bookings, no price or GST. One transport error at 121 s with `request_timeout: true`.
+  - Q2 8 / 944: **wrong**: says 29 invoices, shows 3. One transport timeout and one decode failure (`table` field).
+  - Q3 2 / 285: right.
+  - Q4 41 / 769: **wrong**: says the PDF could not be read in full. After a first read, the model asked for
+    `offset: 8000` and then repeated that same call; **37 `plan.discarded` `repeated_call` in a row**, until the
+    turn cap. Not seen in this log before.
+  - Q5 3 / 196: right.
+  - Q6 3 / 541: right by gemma's key.
+  - Q7 4 / 573: **wrong**: 15 items reaching back to 2016, as #37.
+  - Total 4246 s.
+
+## 2026-12-08 #45 — control: gemma on #1066's build, second run (tasks 571–577)
+
+- **Build, knobs:** as #44, run straight after it.
+- **Results:**
+  - Q1 5 / 998: **wrong**: finds no domestic booking.
+  - Q2 9 / 728: **wrong** by #38's rule: 29 rows with amounts, self-sent and `$0.00` rows among them.
+  - Q3 2 / 269: right.
+  - Q4 4 / 206: **wrong**: fee items and conditions right, but a "total" of $9,943, which is the PDF's
+    character count, not an amount in it.
+  - Q5 3 / 187: right on new data: a bill dated 01:00 AEDT 2026-12-08, after #40–#43 ran (and possibly not yet
+    synced when #44's Q5 ran at 01:09).
+  - Q6 4 / 910: **wrong**: finds no booking confirmation. One thinking runaway (pc 2, 407 s).
+  - Q7 3 / 518: **wrong**: 43 items including booking confirmations, left for the user to sort.
+  - Total 3816 s.
+- **Learned:** **14 of 14 completed, 5 right** (Q3 ×2, Q5 ×2, Q6 once), against 8 in #37/#38. Two runs are noise
+  for any single question, but Q4 (right four times in #35–#38) failed twice. 1 runaway in 98 turns.
+- **The model trial, #40–#45, same build, same questions, two runs each:**
+
+  | model | completed | right | partial | wrong | failed | runaways / turns | seconds |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `inkling-2-mini:26b-a5b` | 14 | 9 | 1 | 4 | 0 | 5 / 77 | 6746 |
+  | `qwen4:35b-a3b` | 10 | 6 (5) | 1 | 3 | 4 | 0 / 87 | 4325 |
+  | `gemma4:26b-a4b` (default) | 14 | 5 | 0 | 9 | 0 | 1 / 98 | 8062 |
+
+  (Q6 counted right under either reading; qwen4's figure in brackets is by gemma's key.) **inkling is the most
+  correct and never failed a task; its cost is thinking runaways, about 1 300 s of its 6746.** qwen4 is fastest
+  and has the best Q2/Q7 answers, but four tasks died on Ollama's `qwen4` parser or a decode failure. Q1 (one right
+  answer in six runs) and Q7 (none) remain the hard questions for all three.
+- **Reproduce:** as #41 with `gemma`; `bash ~/q1049.sh 564 577` (→ `~/q-gemma1066.txt`); logs
+  `~/requery7.log.gemma{a,b}`.
