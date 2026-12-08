@@ -378,7 +378,7 @@
     }
 
     fn surfaced(name: &str, desc: &str) -> SurfacedSkill {
-        SurfacedSkill { name: name.into(), description: desc.into(), params: vec![], invocable: false }
+        SurfacedSkill { name: name.into(), description: desc.into(), params: vec![], invocable: false, python: false }
     }
 
     #[test]

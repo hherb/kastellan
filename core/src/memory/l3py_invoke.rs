@@ -1,7 +1,8 @@
 //! Python-skill invocation — the execution "DOOR" for agent-authored Python
 //! skills, mirroring [`crate::memory::l3_invoke`] one payload over. A Python
-//! skill runs as exactly one `python.exec` step (verbatim code, no params),
-//! SHA-256-bound so the approved bytes are the executed bytes.
+//! skill runs as exactly one `python.exec` step (verbatim code, plus the
+//! runtime `params` it declares), SHA-256-bound so the approved bytes are the
+//! executed bytes.
 //!
 //! - [`pure`] — the [`prepare_python_invocation`] decision gate (trust →
 //!   re-validate → re-hash vs `stored_sha256`) and the one-step builder.

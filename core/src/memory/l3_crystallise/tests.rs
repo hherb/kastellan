@@ -246,3 +246,19 @@ fn list_remove_signature_compile_pins() {
         -> impl std::future::Future<Output = Result<bool, DbError>> + 'a { remove_l3(p, id) }
     let _ = (_list, _remove);
 }
+
+/// `validate_params`' caps, shared by templated and Python skills (#1065):
+/// at most [`L3_MAX_PARAMS`], a non-blank description of at most
+/// [`L3_MAX_PARAM_DESC_BYTES`] bytes.
+#[test]
+fn validate_params_enforces_its_caps() {
+    let p = |name: String, description: &str| L3Param { name, description: description.into() };
+    let n = |k: usize| (0..k).map(|i| p(format!("p{i}"), "d")).collect::<Vec<_>>();
+    assert!(validate_params(&n(L3_MAX_PARAMS)).is_ok());
+    assert!(validate_params(&n(L3_MAX_PARAMS + 1)).unwrap_err().contains("too many parameters"));
+    assert!(validate_params(&[p("a".into(), "  ")]).unwrap_err().contains("empty description"));
+    let at_cap = "x".repeat(L3_MAX_PARAM_DESC_BYTES);
+    assert!(validate_params(&[p("a".into(), &at_cap)]).is_ok());
+    let over = "x".repeat(L3_MAX_PARAM_DESC_BYTES + 1);
+    assert!(validate_params(&[p("a".into(), &over)]).unwrap_err().contains("exceeds"));
+}

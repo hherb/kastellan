@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use sqlx::PgPool;
 
-use crate::cassandra::types::{DataClass, Plan, PlannedStep};
+use crate::cassandra::types::{DataClass, L3Param, Plan, PlannedStep};
 use crate::memory::l3_approval::SkillTrust;
 use crate::memory::l3_invoke::{expand_for_agent, load_pinned_skill_by_name};
 use crate::memory::l3py_invoke::{
@@ -114,7 +114,7 @@ pub(super) async fn expand_invoke_skill(
         Ok((name, args, params)) => match load_pinned_skill_by_name(pool, &name).await? {
             Some(pinned) => {
                 let live_tools = dispatcher.known_tools();
-                let expanded = match stray_input(&name, &args, &params, false) {
+                let expanded = match stray_input(&name, &args, &params, None) {
                     Some(why) => Err(vec![why]),
                     None => expand_for_agent(
                         &pinned.template,
@@ -166,7 +166,7 @@ pub(super) async fn expand_invoke_skill(
                     vec![format!("unknown or non-pinned skill: {name}")]
                 ),
                 Some(py) => {
-                    let expanded = match stray_input(&name, &args, &params, true) {
+                    let expanded = match stray_input(&name, &args, &params, Some(&py.candidate.parameters)) {
                         Some(why) => Err(vec![why]),
                         None => expand_python_for_agent(
                             &py.candidate,
@@ -220,27 +220,57 @@ pub(super) async fn expand_invoke_skill(
 }
 
 /// Why a directive sent input its skill cannot take, if it did (#1010). A
-/// templated skill reads only `args`; a Python skill (`python`) reads only
-/// `params`. The other field used to be dropped without a word, so the skill
-/// ran without what the model sent; now the invoke is refused and the reason
-/// shown back. A `params` of `null`, `{}` or `[]` counts as none.
+/// templated skill (`python` is `None`) reads only `args`; a Python skill
+/// (`Some(declared)`) reads only `params`, which must hold exactly its
+/// declared names (#1065; any JSON values). The wrong field used to be
+/// dropped without a word, so the skill ran without what the model sent; now
+/// the invoke is refused and the reason shown back. A `params` of `null`,
+/// `{}` or `[]` counts as none. Pure.
 fn stray_input(
     name: &str,
     args: &BTreeMap<String, String>,
     params: &serde_json::Value,
-    python: bool,
+    python: Option<&[L3Param]>,
 ) -> Option<String> {
     let params_sent = !(params.is_null()
         || params.as_object().is_some_and(|o| o.is_empty())
         || params.as_array().is_some_and(|a| a.is_empty()));
-    if python && !args.is_empty() {
+    let Some(declared) = python else {
+        return params_sent.then(|| format!("{name} takes its values in `args`, not `params`"));
+    };
+    let wanted: Vec<&str> = declared.iter().map(|p| p.name.as_str()).collect();
+    if !args.is_empty() {
         let names: Vec<&str> = args.keys().map(String::as_str).collect();
-        Some(format!("{name} is a Python skill and takes no `args` (sent: {})", names.join(", ")))
-    } else if !python && params_sent {
-        Some(format!("{name} takes its values in `args`, not `params`"))
-    } else {
-        None
+        return Some(format!("{name} is a Python skill: send its values in `params`, not `args` (sent: {})", names.join(", ")));
     }
+    let none = serde_json::Map::new();
+    let sent = match params.as_object() {
+        _ if !params_sent => &none,
+        Some(sent) => sent,
+        None if wanted.is_empty() => return Some(format!("{name} declares no `params`")),
+        None => return Some(format!("{name} takes `params` as an object of {}", sorted(wanted).join(", "))),
+    };
+    let sent_names: Vec<&str> = sent.keys().map(String::as_str).collect();
+    if wanted.is_empty() && !sent_names.is_empty() {
+        return Some(format!("{name} declares no `params` (sent: {})", sorted(sent_names).join(", ")));
+    }
+    let missing: Vec<&str> = wanted.iter().copied().filter(|w| !sent.contains_key(*w)).collect();
+    let extra: Vec<&str> = sent_names.into_iter().filter(|k| !wanted.contains(k)).collect();
+    let why: Vec<String> = [("missing", missing), ("not declared", extra)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(what, names)| format!("{what}: {}", sorted(names).join(", ")))
+        .collect();
+    if why.is_empty() {
+        return None;
+    }
+    Some(format!("{name} takes exactly these `params`: {} ({})", sorted(wanted).join(", "), why.join("; ")))
+}
+
+/// `v`, sorted, so a refusal reads the same whatever order the names came in.
+fn sorted(mut v: Vec<&str>) -> Vec<&str> {
+    v.sort_unstable();
+    v
 }
 
 #[cfg(test)]
@@ -253,21 +283,51 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    fn declared(names: &[&str]) -> Vec<L3Param> {
+        names.iter().map(|n| L3Param { name: n.to_string(), description: "d".into() }).collect()
+    }
+
     #[test]
     fn a_python_skill_refuses_args_and_names_them() {
-        let why = stray_input("py", &args(&[("q", "x"), ("n", "2")]), &json!(null), true).unwrap();
-        assert_eq!(why, "py is a Python skill and takes no `args` (sent: n, q)");
-        assert_eq!(stray_input("py", &args(&[]), &json!({"q": "x"}), true), None, "params is its input");
+        let why = stray_input("py", &args(&[("q", "x"), ("n", "2")]), &json!(null), Some(&declared(&["q"]))).unwrap();
+        assert_eq!(why, "py is a Python skill: send its values in `params`, not `args` (sent: n, q)");
+    }
+
+    /// #1065: a Python skill's `params` holds exactly its declared names, as
+    /// a templated skill's `args` does; values are any JSON.
+    #[test]
+    fn a_python_skills_params_are_exactly_its_declared_ones() {
+        // Declared out of order: a refusal lists the names sorted.
+        let qn = declared(&["q", "n"]);
+        assert_eq!(stray_input("py", &args(&[]), &json!({"q": ["x"], "n": 2}), Some(&qn)), None);
+        let why = stray_input("py", &args(&[]), &json!({"q": "x"}), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes exactly these `params`: n, q (missing: n)");
+        let why = stray_input("py", &args(&[]), &json!({"q": "x", "n": 1, "m": 0}), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes exactly these `params`: n, q (not declared: m)");
+        let why = stray_input("py", &args(&[]), &json!(["x"]), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes `params` as an object of n, q");
+        // A skill declaring none (every one stored before #1065) takes none.
+        assert_eq!(stray_input("py", &args(&[]), &json!(null), Some(&[])), None);
+        assert_eq!(stray_input("py", &args(&[]), &json!({}), Some(&[])), None);
+        let why = stray_input("py", &args(&[]), &json!(null), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes exactly these `params`: n, q (missing: n, q)");
+        let why = stray_input("py", &args(&[]), &json!({"q": "x"}), Some(&[])).unwrap();
+        assert_eq!(why, "py declares no `params` (sent: q)");
+        let why = stray_input("py", &args(&[]), &json!(["x"]), Some(&[])).unwrap();
+        assert_eq!(why, "py declares no `params`");
+        // A misspelt name is both: the declared one missing, the sent one not declared.
+        let why = stray_input("py", &args(&[]), &json!({"q": "x", "m": 1}), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes exactly these `params`: n, q (missing: n; not declared: m)");
     }
 
     #[test]
     fn a_templated_skill_refuses_params() {
-        let why = stray_input("t", &args(&[("q", "x")]), &json!({"q": "x"}), false).unwrap();
+        let why = stray_input("t", &args(&[("q", "x")]), &json!({"q": "x"}), None).unwrap();
         assert_eq!(why, "t takes its values in `args`, not `params`");
-        assert_eq!(stray_input("t", &args(&[("q", "x")]), &json!(null), false), None);
-        assert_eq!(stray_input("t", &args(&[]), &json!({}), false), None, "an empty object is no params");
-        assert_eq!(stray_input("t", &args(&[]), &json!([]), false), None, "nor an empty array");
-        assert!(stray_input("t", &args(&[]), &json!(["x"]), false).is_some(), "a filled array is params");
+        assert_eq!(stray_input("t", &args(&[("q", "x")]), &json!(null), None), None);
+        assert_eq!(stray_input("t", &args(&[]), &json!({}), None), None, "an empty object is no params");
+        assert_eq!(stray_input("t", &args(&[]), &json!([]), None), None, "nor an empty array");
+        assert!(stray_input("t", &args(&[]), &json!(["x"]), None).is_some(), "a filled array is params");
     }
 
     /// A misspelt key (`arguments`) fails the reply's decode, which the

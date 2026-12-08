@@ -169,7 +169,12 @@ impl WorkerManifest for PythonExecManifest {
                 ToolParam { name: "code", description: "the Python source to run", required: true },
                 ToolParam {
                     name: "params",
-                    description: "optional JSON object exposed to the program",
+                    // The worker's `exec::{PARAMS_ENV, PARAMS_FILE_ENV}`
+                    // (workers/python-exec): past `INLINE_PARAMS_MAX` (64 KiB)
+                    // the env var holds `{}` and the object is in the file.
+                    description: "optional JSON object; the program reads it as \
+                                  json.loads(os.environ.get(\"KASTELLAN_PYTHON_PARAMS\", \"{}\")), \
+                                  or, past 64 KiB, from the file KASTELLAN_PYTHON_PARAMS_FILE names",
                     required: false,
                 },
             ],

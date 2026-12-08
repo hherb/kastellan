@@ -307,7 +307,7 @@ fn completion_helpers_return_none_on_a_refused_plan() {
             steps: vec![],
         }),
         invoke_skill: None,
-        python_skill: Some(PythonSkillCandidate { name: "p".into(), description: "d".into(), code: "pass\n".into() }),
+        python_skill: Some(PythonSkillCandidate { name: "p".into(), description: "d".into(), code: "pass\n".into(), parameters: Vec::new() }),
     };
     assert!(plan.is_terminal() && plan.completion_insight().is_some() && plan.completion_skill().is_some());
     assert!(plan.completion_python_skill().is_some());
@@ -643,6 +643,7 @@ fn python_skill_candidate_serde_roundtrips() {
         name: "sum_csv_column".into(),
         description: "Sum a numeric column of a CSV on stdin".into(),
         code: "import sys\nprint(sum(int(x) for x in sys.stdin))\n".into(),
+        parameters: Vec::new(),
     };
     let json = serde_json::to_string(&c).unwrap();
     let back: PythonSkillCandidate = serde_json::from_str(&json).unwrap();
@@ -655,6 +656,7 @@ fn completion_python_skill_some_only_on_terminal_with_candidate() {
         name: "noop".into(),
         description: "d".into(),
         code: "pass\n".into(),
+        parameters: Vec::new(),
     };
     // Terminal plan carrying a python_skill → Some.
     let mut p = Plan {

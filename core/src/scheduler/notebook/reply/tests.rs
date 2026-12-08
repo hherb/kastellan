@@ -305,7 +305,8 @@ fn a_malformed_l3_skill_drops_the_skill_not_the_answer() {
 
 /// `answer.python_skill` (#996) parses as the classic plan's candidate, and
 /// the terminal plan built from it keeps it for `execute`'s grounding gate.
-/// A mis-shaped one (no `code`, a bare string) is dropped, not the answer.
+/// A mis-shaped one (no `code`, a bare string, or the invoke key `params`
+/// where `parameters` is meant, #1065) is dropped, not the answer.
 #[test]
 fn an_answer_may_carry_a_python_skill() {
     let skill = json!({"name": "sum_ints", "description": "Sum the integers", "code": "print(1)\n"});
@@ -316,7 +317,8 @@ fn an_answer_may_carry_a_python_skill() {
     let p = Plan { python_skill: a.python_skill, ..answer_plan(&a.body, DataClass::Public, None) };
     assert_eq!(p.completion_python_skill(), Some(&s));
 
-    for bad in [json!({"name": "x", "description": "d"}), json!("sum_ints")] {
+    let misnamed = json!({"name": "x", "description": "d", "code": "print(1)\n", "params": [{"name": "n", "description": "d"}]});
+    for bad in [json!({"name": "x", "description": "d"}), json!("sum_ints"), misnamed] {
         let r = check(json!({"answer": {"body": "b", "python_skill": bad}}), &two_steps()).unwrap();
         let a = r.answer.unwrap();
         assert_eq!((a.body.as_str(), a.python_skill), ("b", None), "{bad}");

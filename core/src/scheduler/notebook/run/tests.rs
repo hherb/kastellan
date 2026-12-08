@@ -107,7 +107,8 @@ async fn the_notebook_loop() {
     super::agent_raised_tests::an_invoked_skills_tick_carries_its_steps_class(&pool).await;
     super::agent_raised_tests::an_unknown_skill_is_refused_and_the_next_turn_replans(&pool).await;
     super::agent_raised_tests::a_templated_skill_sent_params_is_refused(&pool).await;
-    super::agent_raised_tests::a_python_skill_sent_args_is_refused(&pool).await;
+    super::python_skill_tests::a_python_skill_sent_args_is_refused(&pool).await;
+    super::python_skill_tests::a_python_skills_declared_params_reach_its_run(&pool).await;
     super::agent_raised_tests::a_blocked_invoke_leaves_the_answers_skill(&pool).await;
     super::agent_raised_tests::a_resumed_answers_skill_counts_the_calls_before_the_pause(&pool).await;
     super::timeout_tests::a_timeout_after_gathering_answers_from_what_was_gathered(&pool).await;

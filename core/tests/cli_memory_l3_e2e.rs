@@ -781,6 +781,7 @@ async fn cli_memory_l3_approve_python_skill_without_registry() {
         name: "sum_stdin".into(),
         description: "Sum integers from stdin".into(),
         code: "import sys\nprint(sum(int(x) for x in sys.stdin))\n".into(),
+        parameters: Vec::new(),
     };
     let outcome = crystallise_python_skill(&pool, &cand, L3Source::AgentRaised { task_id: 1 })
         .await.expect("crystallise_python_skill");
@@ -821,8 +822,9 @@ async fn cli_memory_l3_approve_python_skill_without_registry() {
 
 /// `memory l3 show <id>` is the operator's review surface — the human read IS
 /// the approval gate — so it must print the stored skill's verbatim source.
-/// Pins: exit 0, the `kind=python` header, the description, and every code
-/// line surfaced byte-for-byte (including a tab-indented body line).
+/// Pins: exit 0, the `kind=python` header, the description, the declared
+/// params, and every code line surfaced byte-for-byte (including a
+/// tab-indented body line).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_memory_l3_show_python_prints_verbatim_code() {
     if skip_if_no_supervisor() { return; }
@@ -843,6 +845,10 @@ async fn cli_memory_l3_show_python_prints_verbatim_code() {
         name: "double_stdin".into(),
         description: "Double each integer line from stdin".into(),
         code: "import sys\nfor line in sys.stdin:\n\tprint(int(line) * 2)\n".into(),
+        parameters: vec![kastellan_core::cassandra::types::L3Param {
+            name: "factor".into(),
+            description: "what to multiply by".into(),
+        }],
     };
     let id = crystallise_python_skill(&pool, &cand, L3Source::AgentRaised { task_id: 1 })
         .await.expect("crystallise_python_skill").memory_id();
@@ -860,6 +866,8 @@ async fn cli_memory_l3_show_python_prints_verbatim_code() {
 
     assert!(so.contains("kind=python"), "header must mark kind=python; got {so}");
     assert!(so.contains(&cand.description), "must surface the description; got {so}");
+    // The declared params are part of what the operator approves (#1065).
+    assert!(so.contains("# param: factor (what to multiply by)"), "must surface the params; got {so}");
     // Verbatim code: every line present, tab indentation preserved.
     assert!(so.contains("import sys"), "code line 1 missing; got {so}");
     assert!(so.contains("for line in sys.stdin:"), "code line 2 missing; got {so}");

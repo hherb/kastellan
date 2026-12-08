@@ -62,7 +62,8 @@ impl ReviewStage for FixedVerdict {
 /// other `id` returns `text of <id>` (stashed, past 2 KiB of filler, when it
 /// also says `"stash": true`; `"stash": "gone"` then drops the task's stash,
 /// as an eviction does); a `python-exec` call exits 0, as a clean run of
-/// its `code` would; every other call returns its own name.
+/// its `code` would, printing the `params` it was given; every other call
+/// returns its own name.
 #[derive(Default)]
 pub(crate) struct Tools {
     pub(crate) dispatched: Mutex<Vec<String>>,
@@ -114,7 +115,8 @@ impl StepDispatcher for Tools {
             }
             StepOutcome::Ok(placeholder)
         } else if step.tool == crate::memory::l3py_invoke::PY_EXEC_TOOL {
-            StepOutcome::Ok(json!({"exit_code": 0, "stdout": "3\n", "stderr": ""}))
+            let stdout = step.parameters.get("params").map_or(String::new(), |p| format!("{p}\n"));
+            StepOutcome::Ok(json!({"exit_code": 0, "stdout": stdout, "stderr": ""}))
         } else {
             StepOutcome::Ok(json!({"result": format!("output of {}", step.method)}))
         }

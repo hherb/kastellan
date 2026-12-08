@@ -104,14 +104,16 @@ const PY_CODE: &str = "print(sum([1, 2]))\n";
 /// A Python skill over [`PY_CODE`]. It is kept only when a `python-exec`
 /// call ran that code and exited 0 (#1004): [`python_call`] does.
 fn python_skill() -> serde_json::Value {
-    json!({"name": "sum_ints", "description": "Sum the integers", "code": PY_CODE})
+    let parameters = json!([{"name": "n", "description": "how many"}]);
+    json!({"name": "sum_ints", "description": "Sum the integers", "code": PY_CODE, "parameters": parameters})
 }
 
-/// Step `step`'s `python-exec` call of `code`.
+/// Step `step`'s `python-exec` call of `code`, sending the `params`
+/// [`python_skill`] declares (#1065).
 fn python_call(step: u32, code: &str) -> serde_json::Value {
     let mut c = call(step, "python.exec");
     c["tool"] = json!("python-exec");
-    c["parameters"] = json!({"code": code});
+    c["parameters"] = json!({"code": code, "params": {"n": 3}});
     c
 }
 
@@ -126,7 +128,8 @@ pub(super) async fn an_answers_python_skill_reaches_the_runner(pool: &sqlx::PgPo
     ]);
     let r = run(pool, &script, new_task(pool, 3).await).await;
     assert_eq!(body(&r.result), "A");
-    assert_eq!(r.result.terminal_python_skill.map(|s| s.name).as_deref(), Some("sum_ints"));
+    let kept = r.result.terminal_python_skill.expect("kept");
+    assert_eq!((kept.name.as_str(), kept.parameters[0].name.as_str()), ("sum_ints", "n"), "with its declared params (#1065)");
     let formulated = rows(pool, r.task_id, "agent", "plan.formulate").await;
     // No compact top-level key as `l3_skill` has: the row's whole `plan` carries it.
     assert_eq!(formulated.last().unwrap()["plan"]["python_skill"]["name"], "sum_ints", "{formulated:#?}");
@@ -239,34 +242,6 @@ pub(super) async fn a_repeated_calls_floor_request_still_raises_the_floor(pool: 
     assert_eq!(last_ceiling(pool, r.task_id).await, "ClinicalConfidential");
 }
 
-/// A pinned Python skill sent `args` (a templated skill's input) is refused
-/// through the real invoke path, with the reason shown back, instead of
-/// running with the `args` dropped (issue 1010).
-pub(super) async fn a_python_skill_sent_args_is_refused(pool: &sqlx::PgPool) {
-    use kastellan_db::memories::{insert_memory_at_layer, set_skill_trust, MemoryLayer};
-    let python = crate::cassandra::types::PythonSkillCandidate {
-        name: "py_with_args".into(),
-        description: "d".into(),
-        code: "print('hi')\n".into(),
-    };
-    let sha = crate::memory::l3py_crystallise::compute_python_sha256(&python);
-    let metadata = json!({"kind": "python", "python": python, "trust": "pinned", "body_sha256": sha});
-    let memory_id = insert_memory_at_layer(pool, "d", &metadata, None, MemoryLayer::Skill).await.unwrap();
-    set_skill_trust(pool, memory_id, "pinned").await.unwrap();
-    let script = Script::new(&[
-        json!({"steps": steps(&[1]), "call": invoke_call("py_with_args", "invoices")}),
-        json!({"answer": {"body": "replanned"}}),
-    ]);
-    let r = run(pool, &script, new_task(pool, 3).await).await;
-    assert_eq!(body(&r.result), "replanned");
-    assert!(r.tools.dispatched.lock().unwrap().is_empty(), "a refused invoke runs nothing");
-    let rejected = invoke_rows(pool, "l3.invoke_rejected", "py_with_args").await;
-    assert_eq!(rejected.len(), 1, "{rejected:#?}");
-    assert_eq!(rejected[0]["memory_id"], memory_id, "the refusal names the loaded row");
-    let next = &script.messages()[1];
-    assert!(next.contains("is a Python skill and takes no `args` (sent: q)"), "the reason is shown back: {next}");
-}
-
 /// Pin a two-step skill over the harness's `mail` calls — `"a"`, then a read
 /// of `{"id": q}` (which fails for `q` = `"bad"`) — as an operator would; its
 /// id.
@@ -297,7 +272,7 @@ fn invoke_call(name: &str, q: &str) -> serde_json::Value {
 }
 
 /// The `scheduler / <action>` rows naming skill `name` (they carry no task id).
-async fn invoke_rows(pool: &sqlx::PgPool, action: &str, name: &str) -> Vec<serde_json::Value> {
+pub(super) async fn invoke_rows(pool: &sqlx::PgPool, action: &str, name: &str) -> Vec<serde_json::Value> {
     sqlx::query_scalar(
         "SELECT payload FROM audit_log WHERE actor = 'scheduler' AND action = $1 \
          AND payload->>'skill_name' = $2 ORDER BY id",
@@ -360,7 +335,7 @@ pub(super) async fn a_resumed_answers_skill_counts_the_calls_before_the_pause(po
     use crate::scheduler::inner_loop::StepOutcome;
     for (invoked, kept, kept_py) in [(false, Some("list_invoices"), Some("sum_ints")), (true, None, None)] {
         let mut ctx = new_task(pool, 3).await;
-        let ran = python_ran(PY_CODE, StepOutcome::Ok(json!({"exit_code": 0})));
+        let ran = python_ran(PY_CODE, json!({"n": 3}), StepOutcome::Ok(json!({"exit_code": 0})));
         ctx.plans = vec![restored("mail", invoked), ran];
         let answer = json!({"body": "A", "l3_skill": skill(), "python_skill": python_skill()});
         let script = Script::new(&[json!({"steps": steps(&[1]), "answer": answer})]);

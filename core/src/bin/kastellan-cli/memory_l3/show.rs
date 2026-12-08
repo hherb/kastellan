@@ -45,6 +45,12 @@ pub(super) async fn memory_l3_show(args: &[String]) -> ExitCode {
     match kind {
         "python" => match row.metadata.get("python").and_then(|p| p.get("code")).and_then(|v| v.as_str()) {
             Some(code) => {
+                // The `params` keys it declares are approved with the code (#1065).
+                let params = row.metadata["python"].get("parameters").and_then(|v| v.as_array());
+                for p in params.into_iter().flatten() {
+                    let field = |k: &str| sanitize_for_terminal(p.get(k).and_then(|v| v.as_str()).unwrap_or(""), &[]);
+                    println!("# param: {} ({})", field("name"), field("description"));
+                }
                 // Keep newline + tab (legitimate Python source layout); escape
                 // every other control char so the operator reads the true code.
                 let safe = sanitize_for_terminal(code, &['\n', '\t']);
