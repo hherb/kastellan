@@ -98,19 +98,30 @@ pub(super) async fn a_forced_answers_l3_skill_is_dropped(pool: &sqlx::PgPool) {
     assert_eq!(r.result.terminal_l3_skill, None);
 }
 
-/// A Python skill. These scripts' calls are `mail` ones: the grounding gate
-/// needs a dispatched call, not a `python-exec` call of this code.
+/// A Python skill's code.
+const PY_CODE: &str = "print(sum([1, 2]))\n";
+
+/// A Python skill over [`PY_CODE`]. It is kept only when a `python-exec`
+/// call ran that code and exited 0 (#1004): [`python_call`] does.
 fn python_skill() -> serde_json::Value {
-    json!({"name": "sum_ints", "description": "Sum the integers", "code": "print(sum([1, 2]))\n"})
+    json!({"name": "sum_ints", "description": "Sum the integers", "code": PY_CODE})
 }
 
-/// A completed answer's `python_skill`, after a call was dispatched, reaches
-/// `terminal_python_skill`, which the runner crystallises from, and its
-/// `plan.formulate` row. The notebook twin of the classic
+/// Step `step`'s `python-exec` call of `code`.
+fn python_call(step: u32, code: &str) -> serde_json::Value {
+    let mut c = call(step, "python.exec");
+    c["tool"] = json!("python-exec");
+    c["parameters"] = json!({"code": code});
+    c
+}
+
+/// A completed answer's `python_skill`, after `python-exec` ran its code,
+/// reaches `terminal_python_skill`, which the runner crystallises from, and
+/// its `plan.formulate` row. The notebook twin of the classic
 /// `inner_loop/tests.rs::terminal_python_skill_captured_under_grounding_gate`.
 pub(super) async fn an_answers_python_skill_reaches_the_runner(pool: &sqlx::PgPool) {
     let script = Script::new(&[
-        json!({"steps": steps(&[1]), "call": call(1, "a")}),
+        json!({"steps": steps(&[1]), "call": python_call(1, PY_CODE)}),
         json!({"tick": tick(1, "invoice A"), "answer": {"body": "A", "python_skill": python_skill()}}),
     ]);
     let r = run(pool, &script, new_task(pool, 3).await).await;
@@ -122,12 +133,25 @@ pub(super) async fn an_answers_python_skill_reaches_the_runner(pool: &sqlx::PgPo
 }
 
 /// The grounding gate: an answer on the first turn made no call, so its
-/// Python skill is dropped; so is a forced answer's (`synth_turn`).
+/// Python skill is dropped; so is one whose code no call ran (#1004: a
+/// `mail` call, or `python-exec` running other code), and a forced
+/// answer's (`synth_turn`).
 pub(super) async fn an_ungrounded_or_forced_python_skill_is_dropped(pool: &sqlx::PgPool) {
     let script = Script::new(&[json!({"steps": steps(&[1]), "answer": {"body": "A", "python_skill": python_skill()}})]);
     let r = run(pool, &script, new_task(pool, 3).await).await;
     assert_eq!(body(&r.result), "A");
     assert_eq!(r.result.terminal_python_skill, None);
+
+    for first in [call(1, "a"), python_call(1, "print(3)\n")] {
+        let script = Script::new(&[
+            json!({"steps": steps(&[1]), "call": first}),
+            json!({"tick": tick(1, "3"), "answer": {"body": "A", "python_skill": python_skill()}}),
+        ]);
+        let r = run(pool, &script, new_task(pool, 3).await).await;
+        assert_eq!(body(&r.result), "A");
+        assert_eq!(r.tools.dispatched.lock().unwrap().len(), 1, "the call ran");
+        assert_eq!(r.result.terminal_python_skill, None, "its code never ran");
+    }
 
     let script = Script::new(&[
         json!({"steps": steps(&[1, 2, 3]), "call": call(1, "a")}),
@@ -329,12 +353,15 @@ pub(super) async fn a_blocked_invoke_leaves_the_answers_skill(pool: &sqlx::PgPoo
 
 /// Issue 1006: a run resumed after an ask that answers on its first turn
 /// has its skills (templated and Python) grounded by the calls made before
-/// the pause; a skill invoked before the pause still bars them (#1011).
+/// the pause (the Python one by its `python-exec` run, #1004); a skill
+/// invoked before the pause still bars them (#1011).
 pub(super) async fn a_resumed_answers_skill_counts_the_calls_before_the_pause(pool: &sqlx::PgPool) {
-    use crate::scheduler::inner_loop::execute::tests::restored;
+    use crate::scheduler::inner_loop::execute::tests::{python_ran, restored};
+    use crate::scheduler::inner_loop::StepOutcome;
     for (invoked, kept, kept_py) in [(false, Some("list_invoices"), Some("sum_ints")), (true, None, None)] {
         let mut ctx = new_task(pool, 3).await;
-        ctx.plans = vec![restored("mail", invoked)];
+        let ran = python_ran(PY_CODE, StepOutcome::Ok(json!({"exit_code": 0})));
+        ctx.plans = vec![restored("mail", invoked), ran];
         let answer = json!({"body": "A", "l3_skill": skill(), "python_skill": python_skill()});
         let script = Script::new(&[json!({"steps": steps(&[1]), "answer": answer})]);
         let r = run(pool, &script, ctx).await;

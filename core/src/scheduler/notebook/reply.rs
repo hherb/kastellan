@@ -119,7 +119,9 @@ pub(crate) struct AnswerSpec {
     pub l3_skill: Option<L3SkillCandidate>,
     /// An agent-raised Python skill (#996): the code of a `python-exec` call
     /// kept verbatim, stored untrusted for the operator to read and approve.
-    /// The same grounding gate and the same lenient parse as `l3_skill`.
+    /// The same grounding gate and the same lenient parse as `l3_skill`, and
+    /// kept only when a `python-exec` call of the task ran exactly this code
+    /// and exited 0 (`execute::ran_by_python_exec`, #1004).
     #[serde(default, deserialize_with = "skill_or_drop")]
     pub python_skill: Option<PythonSkillCandidate>,
 }

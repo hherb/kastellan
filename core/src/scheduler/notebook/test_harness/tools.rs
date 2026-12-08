@@ -61,7 +61,8 @@ impl ReviewStage for FixedVerdict {
 /// stash, as a suspend does; a read of `{"id": "bad"}` fails, a read of any
 /// other `id` returns `text of <id>` (stashed, past 2 KiB of filler, when it
 /// also says `"stash": true`; `"stash": "gone"` then drops the task's stash,
-/// as an eviction does); every other call returns its own name.
+/// as an eviction does); a `python-exec` call exits 0, as a clean run of
+/// its `code` would; every other call returns its own name.
 #[derive(Default)]
 pub(crate) struct Tools {
     pub(crate) dispatched: Mutex<Vec<String>>,
@@ -112,6 +113,8 @@ impl StepDispatcher for Tools {
                 self.handoff.purge_task(task_id);
             }
             StepOutcome::Ok(placeholder)
+        } else if step.tool == crate::memory::l3py_invoke::PY_EXEC_TOOL {
+            StepOutcome::Ok(json!({"exit_code": 0, "stdout": "3\n", "stderr": ""}))
         } else {
             StepOutcome::Ok(json!({"result": format!("output of {}", step.method)}))
         }

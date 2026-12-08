@@ -302,23 +302,8 @@ pub(super) async fn write_python_skill_crystallised_row(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn write_l1_promoted_row_signature_compile_pin() {
-        // Compile-only: the function exists with the widened signature
-        // (pool, extractor, embedder, task_id, insight). `promote_l1` itself is
-        // DB-tested in core/tests/memory_l1_promote_e2e.rs; this wrapper's
-        // runner call site is not (https://github.com/hherb/kastellan/issues/999).
-        fn _signature_pin<'a>(
-            pool: &'a sqlx::PgPool,
-            extractor: &'a crate::entity_extraction::NoOpEntityExtractor,
-            embedder: &'a crate::memory::embedder::NoOpEmbedder,
-            task_id: i64,
-            insight: &'a str,
-        ) -> impl std::future::Future<Output = ()> + 'a {
-            super::write_l1_promoted_row(pool, extractor, embedder, task_id, insight)
-        }
-        let _ = _signature_pin;
-    }
+    // `write_l1_promoted_row` and its runner call site are tested through the
+    // scheduler in core/tests/agent_raised_l1_e2e.rs (issue 999).
 
     #[test]
     fn total_llm_calls_counts_the_calls_that_produced_no_plan() {

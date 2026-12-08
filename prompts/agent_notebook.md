@@ -192,8 +192,10 @@ The keys:
     Likewise, rarely, when Python you ran with `python-exec` is worth
     keeping, add `"python_skill"`: `{"name", "description", "code"}` —
     `name` snake_case (≤ 64 characters), `description` one line, `code` the
-    Python verbatim (no `secret://` reference). It is stored for the
-    operator to read and approve, never run by itself.
+    Python verbatim, character for character as a `python-exec` call of
+    this task ran it with exit code 0 (no `secret://` reference); any other
+    code is dropped. It is stored for the operator to read and approve,
+    never run by itself.
   - `infeasible` — `{"reason": "<why the task cannot be done>"}`, when no
     listed tool can do it or a step failed in a way no replan can fix. The
     user gets the reason as the answer.
