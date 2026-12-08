@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use kastellan_core::cassandra::review::{ChainReviewStage, NoopReviewStage};
-use kastellan_core::cassandra::types::{DataClass, PlannedStep, PythonSkillCandidate};
+use kastellan_core::cassandra::types::{DataClass, L3Param, PlannedStep, PythonSkillCandidate};
 use kastellan_core::entity_extraction::NoOpEntityExtractor;
 use kastellan_core::memory::embedder::NoOpEmbedder;
 use kastellan_core::memory::l3_crystallise::L3Source;
@@ -71,6 +71,7 @@ fn cand() -> PythonSkillCandidate {
         name: "sum_stdin".into(),
         description: "Sum integers from stdin".into(),
         code: "import sys\nprint(sum(int(x) for x in sys.stdin))\n".into(),
+        parameters: vec![L3Param { name: "limit".into(), description: "the most lines to read".into() }],
     }
 }
 
@@ -219,6 +220,7 @@ async fn a_notebook_answers_python_skill_is_crystallised_by_the_runner() {
     assert_eq!(rows[0]["kind"], "python");
     assert_eq!(rows[0]["trust"], "untrusted");
     assert_eq!(rows[0]["python"]["code"], cand().code.as_str());
+    assert_eq!(rows[0]["python"]["parameters"][0]["name"], "limit", "its declared params are kept (#1065)");
 
     let crystallised = crystallised_rows(&pool).await;
     assert_eq!(crystallised.len(), 1, "one l3.crystallised row");

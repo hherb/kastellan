@@ -93,6 +93,7 @@ fn hello_python_skill() -> PythonSkillCandidate {
         name: "say_hi_py".into(),
         description: "Print a greeting from a python skill".into(),
         code: format!("print('{SNIPPET_MARKER}')\n"),
+        parameters: Vec::new(),
     }
 }
 
@@ -103,6 +104,7 @@ fn param_echo_skill() -> PythonSkillCandidate {
         name: "param_echo_py".into(),
         description: "Echo the greeting runtime param".into(),
         code: "import os, json\np = json.loads(os.environ['KASTELLAN_PYTHON_PARAMS'])\nprint('GOT:' + p['greeting'])\n".into(),
+        parameters: Vec::new(),
     }
 }
 
@@ -115,6 +117,7 @@ fn large_param_echo_skill() -> PythonSkillCandidate {
         name: "large_param_echo_py".into(),
         description: "Echo the length of the greeting runtime param (file channel)".into(),
         code: "import os, json\np = os.environ.get('KASTELLAN_PYTHON_PARAMS_FILE')\nif p:\n    with open(p) as f:\n        params = json.load(f)\nelse:\n    params = json.loads(os.environ.get('KASTELLAN_PYTHON_PARAMS', '{}'))\nprint('GOT:' + str(len(params['greeting'])))\n".into(),
+        parameters: Vec::new(),
     }
 }
 
@@ -127,6 +130,7 @@ fn secret_param_echo_skill() -> PythonSkillCandidate {
         name: "secret_param_echo_py".into(),
         description: "Echo the token runtime param".into(),
         code: "import os, json\np = json.loads(os.environ['KASTELLAN_PYTHON_PARAMS'])\nprint('TOKEN:' + p['token'])\n".into(),
+        parameters: Vec::new(),
     }
 }
 
@@ -140,6 +144,7 @@ fn env_keys_skill() -> PythonSkillCandidate {
         name: "env_keys_py".into(),
         description: "Print the python-exec child's environment keys".into(),
         code: "import os\nprint('ENVKEYS:' + ','.join(sorted(os.environ.keys())))\n".into(),
+        parameters: Vec::new(),
     }
 }
 

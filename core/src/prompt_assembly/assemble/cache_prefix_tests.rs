@@ -25,7 +25,7 @@ fn mem(id: i64, body: &str, layer: MemoryLayer) -> Memory {
 fn prompt(recalled: &[&str]) -> String {
     let l0 = vec![mem(1, "L0 RULE", MemoryLayer::Meta)];
     let l1 = vec![mem(2, "L1 INSIGHT", MemoryLayer::Index)];
-    let skills = vec![SurfacedSkill { name: "foo".into(), description: "does foo.".into(), params: vec![], invocable: false }];
+    let skills = vec![SurfacedSkill { name: "foo".into(), description: "does foo.".into(), params: vec![], invocable: false, python: false }];
     let tools = [AdvertisedTool::without_allowlist(ToolDoc {
         name: "web-search",
         method: "web.search",

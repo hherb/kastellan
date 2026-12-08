@@ -128,10 +128,9 @@ pub struct L3SkillCandidate {
 
 /// Agent-emitted candidate for a Python *skill* (L3, `kind = "python"`).
 /// Unlike [`L3SkillCandidate`] (a parameterised tool-call template), this
-/// is a **verbatim** Python snippet the agent ran this task. It carries no
-/// parameters and is stored + later executed byte-for-byte unchanged — the
-/// SHA-256 of the canonical `{name, description, code}` JSON is both the
-/// dedup key and the approval binding.
+/// is a **verbatim** Python snippet the agent ran this task, stored + later
+/// executed byte-for-byte unchanged — the SHA-256 of its canonical JSON is
+/// both the dedup key and the approval binding.
 ///
 /// Validation rules + caps live in [`crate::memory::l3py_crystallise`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -139,6 +138,13 @@ pub struct PythonSkillCandidate {
     pub name: String,
     pub description: String,
     pub code: String,
+    /// The keys of the runtime `params` object the code reads (#1065), shown
+    /// in `<skills>` so the planner knows what to send. Empty for a skill that
+    /// takes none, and for every skill stored before #1065: it is left out of
+    /// the stored JSON and of the hash when empty, so those keep their hash and
+    /// with it their approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<L3Param>,
 }
 
 /// Agent-emitted directive to autonomously invoke a pinned L3 skill.

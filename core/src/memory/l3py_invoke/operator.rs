@@ -132,6 +132,7 @@ mod tests {
             name: "say_hi".to_string(),
             description: "prints hi".to_string(),
             code: "print('hi')\n".to_string(),
+            parameters: Vec::new(),
         }
     }
 

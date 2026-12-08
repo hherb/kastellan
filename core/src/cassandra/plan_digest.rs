@@ -412,6 +412,7 @@ mod tests {
             description: "python snippet that finds and prints the newest flight confirmation"
                 .into(),
             code: "print('newest flight confirmation')".into(),
+            parameters: Vec::new(),
         });
         assert_ne!(plan_digest(&p), before);
     }
@@ -491,6 +492,7 @@ mod tests {
                 name: "flight_confirmation_python_skill".into(),
                 description: "python snippet that finds the newest flight confirmation".into(),
                 code: code.into(),
+                parameters: Vec::new(),
             });
             plan_digest(&p)
         };

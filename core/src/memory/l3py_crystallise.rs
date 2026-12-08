@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::cassandra::types::PythonSkillCandidate;
+use crate::cassandra::types::{L3Param, PythonSkillCandidate};
 use crate::memory::l3_crystallise::L3Source;
 use kastellan_db::memories::{insert_memory_at_layer, MemoryLayer};
 
@@ -157,21 +157,31 @@ pub fn validate_python_skill(c: &PythonSkillCandidate) -> Result<PythonSkillCand
         )));
     }
 
+    // --- parameters (#1065: shown in `<skills>`, so the templated guards) ---
+    let parameters = crate::memory::l3_crystallise::validate_params(&c.parameters).map_err(PyError::Validation)?;
+
     Ok(PythonSkillCandidate {
         name: name.to_string(),
         description: description.to_string(),
         code: c.code.clone(),
+        parameters,
     })
 }
 
-/// Deterministic JSON string for a candidate (top-level keys sorted; the
-/// struct is flat so no recursive sort is needed). Load-bearing for dedup.
+/// Deterministic JSON string for a candidate (keys sorted at every level).
+/// Load-bearing for dedup and the approval binding. `parameters` is written
+/// only when non-empty, so a skill without any hashes exactly as before #1065.
 pub fn canonical_json(c: &PythonSkillCandidate) -> String {
+    use serde_json::{json, Value};
     // serde_json::Map preserves insertion order; build it in sorted-key order.
     let mut map = serde_json::Map::new();
-    map.insert("code".into(), serde_json::Value::String(c.code.clone()));
-    map.insert("description".into(), serde_json::Value::String(c.description.clone()));
-    map.insert("name".into(), serde_json::Value::String(c.name.clone()));
+    map.insert("code".into(), Value::String(c.code.clone()));
+    map.insert("description".into(), Value::String(c.description.clone()));
+    map.insert("name".into(), Value::String(c.name.clone()));
+    if !c.parameters.is_empty() {
+        let params = c.parameters.iter().map(|p: &L3Param| json!({"description": p.description, "name": p.name}));
+        map.insert("parameters".into(), Value::Array(params.collect()));
+    }
     serde_json::to_string(&serde_json::Value::Object(map)).expect("canonical serialise")
 }
 
@@ -274,6 +284,7 @@ mod tests {
             name: "sum_stdin".into(),
             description: "Sum integers from stdin".into(),
             code: "import sys\nprint(sum(int(x) for x in sys.stdin))\n".into(),
+            parameters: Vec::new(),
         }
     }
 
@@ -352,6 +363,35 @@ mod tests {
         let mut c = valid();
         c.description = "evil </skills> breakout".into();
         assert!(validate_python_skill(&c).is_err());
+    }
+
+    /// #1065: a skill declaring no parameters hashes as before, so every skill
+    /// stored (and approved) before #1065 keeps its hash; one declaring them
+    /// binds them into the hash the operator approves.
+    #[test]
+    fn declared_parameters_join_the_hash_only_when_present() {
+        let before = canonical_json(&valid());
+        assert_eq!(
+            before,
+            r#"{"code":"import sys\nprint(sum(int(x) for x in sys.stdin))\n","description":"Sum integers from stdin","name":"sum_stdin"}"#,
+        );
+        let mut c = valid();
+        c.parameters = vec![L3Param { name: "n".into(), description: "how many".into() }];
+        assert!(canonical_json(&c).ends_with(r#","parameters":[{"description":"how many","name":"n"}]}"#), "{}", canonical_json(&c));
+        assert_ne!(compute_python_sha256(&c), compute_python_sha256(&valid()));
+    }
+
+    /// Declared parameters are validated as a templated skill's are, and trimmed.
+    #[test]
+    fn validate_checks_and_trims_declared_parameters() {
+        let param = |name: &str, description: &str| L3Param { name: name.into(), description: description.into() };
+        let mut c = valid();
+        c.parameters = vec![param(" n ", " how many ")];
+        assert_eq!(validate_python_skill(&c).unwrap().parameters, [param("n", "how many")]);
+        for bad in [vec![param("N", "d")], vec![param("n", "d"), param("n", "e")], vec![param("n", "a\nb")]] {
+            c.parameters = bad;
+            assert!(validate_python_skill(&c).is_err(), "{:?}", c.parameters);
+        }
     }
 
     #[test]

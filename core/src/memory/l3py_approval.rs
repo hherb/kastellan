@@ -83,6 +83,7 @@ mod tests {
             name: "sum_stdin".into(),
             description: "Sum integers from stdin".into(),
             code: "import sys\nprint(sum(int(x) for x in sys.stdin))\n".into(),
+            parameters: Vec::new(),
         }
     }
 

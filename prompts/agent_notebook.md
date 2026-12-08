@@ -160,7 +160,10 @@ The keys:
     `"invoke_skill": {"name": "<skill>", "args": {"<param>": "<value>"}}`
     in the call **in place of** `tool`, `method` and `parameters`: `args`
     holds exactly the skill's `params`, each a single line; a skill whose
-    line shows no `params:` takes no `args` (any sent are refused). Its
+    line shows no `params:` takes no `args` (any sent are refused). A skill
+    tagged `[python]` takes `"params": {"<param>": <any JSON value>}`
+    instead of `args`, with exactly the names its `params:` line shows
+    (none if it shows none). Its
     steps are reviewed and run, and `last_result` (or `last_failure`) is
     then a list, one per step, for a skill of more than one. A skill
     without the tag is refused. A call this task already made
@@ -194,8 +197,10 @@ The keys:
     `name` snake_case (≤ 64 characters), `description` one line, `code` the
     Python verbatim, character for character as a `python-exec` call of
     this task ran it with exit code 0 (no `secret://` reference); any other
-    code is dropped. It is stored for the operator to read and approve,
-    never run by itself.
+    code is dropped. If the code reads keys of `params`, add
+    `"parameters"`: `[{"name", "description"}]`, one per key it reads
+    (snake_case, ≤ 16), so a later task can send them. It is stored for
+    the operator to read and approve, never run by itself.
   - `infeasible` — `{"reason": "<why the task cannot be done>"}`, when no
     listed tool can do it or a step failed in a way no replan can fix. The
     user gets the reason as the answer.

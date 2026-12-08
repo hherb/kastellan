@@ -164,6 +164,62 @@ fn collect_placeholders(v: &serde_json::Value, out: &mut BTreeSet<String>) -> Re
     }
 }
 
+/// Validate and normalise (trim) a skill's declared parameters: ≤
+/// [`L3_MAX_PARAMS`], snake_case unique names, one-line descriptions without
+/// the reserved `<skills>` tag. Shared by templated and Python skills (#1065),
+/// whose parameters are both surfaced into `<skills>`. Pure; the error is the
+/// reason, which each caller wraps in its own error type.
+pub(crate) fn validate_params(
+    params: &[crate::cassandra::types::L3Param],
+) -> Result<Vec<crate::cassandra::types::L3Param>, String> {
+    if params.len() > L3_MAX_PARAMS {
+        return Err(format!(
+            "too many parameters ({} > {L3_MAX_PARAMS})",
+            params.len()
+        ));
+    }
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    let mut norm_params = Vec::with_capacity(params.len());
+    for p in params {
+        let pn = p.name.trim();
+        if !is_snake_ident(pn) {
+            return Err(format!("parameter name '{pn}' is not snake_case"));
+        }
+        if !declared.insert(pn.to_string()) {
+            return Err(format!("duplicate parameter '{pn}'"));
+        }
+        let pd = p.description.trim();
+        if pd.is_empty() {
+            return Err(format!("parameter '{pn}' has empty description"));
+        }
+        // Param descriptions are surfaced verbatim into the `<skills>`
+        // prompt block (`l3_surface::render_skill_entry`), exactly like the
+        // skill description. They must therefore carry the same anti-breakout
+        // guards: no newline/control chars (would corrupt the bullet layout)
+        // and no reserved `<skills>`/`</skills>` tag substring (would let an
+        // agent-authored param description escape the block into model-trusted
+        // framing). Mirrors the skill `description` guards in both validators and
+        // the L1 `body` guard in `l1_promote`.
+        if pd.contains('\n') || pd.contains('\r') {
+            return Err(format!("parameter '{pn}' description contains newline"));
+        }
+        if pd.bytes().any(|b| b < 0x20) {
+            return Err(format!("parameter '{pn}' description contains control character"));
+        }
+        if pd.contains(RESERVED_TAG_OPEN) || pd.contains(RESERVED_TAG_CLOSE) {
+            return Err(format!("parameter '{pn}' description contains reserved tag substring"));
+        }
+        if pd.len() > L3_MAX_PARAM_DESC_BYTES {
+            return Err(format!("parameter '{pn}' description exceeds {L3_MAX_PARAM_DESC_BYTES} bytes"));
+        }
+        norm_params.push(crate::cassandra::types::L3Param {
+            name: pn.to_string(),
+            description: pd.to_string(),
+        });
+    }
+    Ok(norm_params)
+}
+
 /// Validate an L3 skill candidate. On success returns a normalised
 /// candidate (trimmed string fields) so the writer never stores
 /// leading/trailing whitespace. On failure returns
@@ -208,64 +264,8 @@ pub fn validate_l3_skill(c: &L3SkillCandidate) -> Result<L3SkillCandidate, L3Err
     }
 
     // --- parameters ---
-    if c.parameters.len() > L3_MAX_PARAMS {
-        return Err(L3Error::Validation(format!(
-            "too many parameters ({} > {L3_MAX_PARAMS})",
-            c.parameters.len()
-        )));
-    }
-    let mut declared: BTreeSet<String> = BTreeSet::new();
-    let mut norm_params: Vec<crate::cassandra::types::L3Param> =
-        Vec::with_capacity(c.parameters.len());
-    for p in &c.parameters {
-        let pn = p.name.trim();
-        if !is_snake_ident(pn) {
-            return Err(L3Error::Validation(format!(
-                "parameter name '{pn}' is not snake_case"
-            )));
-        }
-        if !declared.insert(pn.to_string()) {
-            return Err(L3Error::Validation(format!("duplicate parameter '{pn}'")));
-        }
-        let pd = p.description.trim();
-        if pd.is_empty() {
-            return Err(L3Error::Validation(format!(
-                "parameter '{pn}' has empty description"
-            )));
-        }
-        // Param descriptions are surfaced verbatim into the `<skills>`
-        // prompt block (`l3_surface::render_skill_entry`), exactly like the
-        // skill description. They must therefore carry the same anti-breakout
-        // guards: no newline/control chars (would corrupt the bullet layout)
-        // and no reserved `<skills>`/`</skills>` tag substring (would let an
-        // agent-authored param description escape the block into model-trusted
-        // framing). Mirrors the `description` guards above and the L1 `body`
-        // guard in `l1_promote`.
-        if pd.contains('\n') || pd.contains('\r') {
-            return Err(L3Error::Validation(format!(
-                "parameter '{pn}' description contains newline"
-            )));
-        }
-        if pd.bytes().any(|b| b < 0x20) {
-            return Err(L3Error::Validation(format!(
-                "parameter '{pn}' description contains control character"
-            )));
-        }
-        if pd.contains(RESERVED_TAG_OPEN) || pd.contains(RESERVED_TAG_CLOSE) {
-            return Err(L3Error::Validation(format!(
-                "parameter '{pn}' description contains reserved tag substring"
-            )));
-        }
-        if pd.len() > L3_MAX_PARAM_DESC_BYTES {
-            return Err(L3Error::Validation(format!(
-                "parameter '{pn}' description exceeds {L3_MAX_PARAM_DESC_BYTES} bytes"
-            )));
-        }
-        norm_params.push(crate::cassandra::types::L3Param {
-            name: pn.to_string(),
-            description: pd.to_string(),
-        });
-    }
+    let norm_params = validate_params(&c.parameters).map_err(L3Error::Validation)?;
+    let declared: BTreeSet<String> = norm_params.iter().map(|p| p.name.clone()).collect();
 
     // --- steps ---
     if c.steps.is_empty() {
