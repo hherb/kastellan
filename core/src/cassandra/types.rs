@@ -133,7 +133,10 @@ pub struct L3SkillCandidate {
 /// both the dedup key and the approval binding.
 ///
 /// Validation rules + caps live in [`crate::memory::l3py_crystallise`].
+/// Unknown keys are refused: a misspelt `parameters` (the invoke key
+/// `params`, say) would otherwise store a skill declaring none (#1065).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PythonSkillCandidate {
     pub name: String,
     pub description: String,
@@ -164,8 +167,9 @@ pub struct InvokeDirective {
     /// Used by the TEMPLATED skill path only.
     #[serde(default)]
     pub args: BTreeMap<String, String>,
-    /// Agent-supplied runtime params for a PYTHON skill (arbitrary JSON
-    /// object). The templated path refuses any (`invoke_expand::stray_input`).
+    /// Agent-supplied runtime params for a PYTHON skill: a JSON object
+    /// holding exactly the names the skill declares, any JSON values (#1065).
+    /// The templated path refuses any (`invoke_expand::stray_input`).
     /// Defaults to JSON null when the agent emits no params; null or an empty
     /// object or array counts as "no params".
     #[serde(default)]

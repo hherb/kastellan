@@ -65,5 +65,5 @@ pub(super) async fn a_python_skills_declared_params_reach_its_run(pool: &sqlx::P
 
     let (r, next) = run_invoke(pool, invoke("greet", json!({"params": {"whom": "Ann"}}))).await;
     assert!(r.tools.dispatched.lock().unwrap().is_empty(), "a refused invoke runs nothing");
-    assert!(next.contains("greet takes exactly these `params`: who (missing: who)"), "{next}");
+    assert!(next.contains("greet takes exactly these `params`: who (missing: who; not declared: whom)"), "{next}");
 }

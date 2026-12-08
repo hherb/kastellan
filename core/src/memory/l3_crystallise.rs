@@ -165,9 +165,10 @@ fn collect_placeholders(v: &serde_json::Value, out: &mut BTreeSet<String>) -> Re
 }
 
 /// Validate and normalise (trim) a skill's declared parameters: ≤
-/// [`L3_MAX_PARAMS`], snake_case unique names, one-line descriptions without
-/// the reserved `<skills>` tag. Shared by templated and Python skills (#1065),
-/// whose parameters are both surfaced into `<skills>`. Pure; the error is the
+/// [`L3_MAX_PARAMS`], snake_case unique names, non-empty one-line
+/// descriptions of ≤ [`L3_MAX_PARAM_DESC_BYTES`] without the reserved
+/// `<skills>` tag. Shared by templated and Python skills (#1065), whose
+/// parameters are both surfaced into `<skills>`. Pure; the error is the
 /// reason, which each caller wraps in its own error type.
 pub(crate) fn validate_params(
     params: &[crate::cassandra::types::L3Param],

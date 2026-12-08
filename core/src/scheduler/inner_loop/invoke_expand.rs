@@ -256,12 +256,15 @@ fn stray_input(
     }
     let missing: Vec<&str> = wanted.iter().copied().filter(|w| !sent.contains_key(*w)).collect();
     let extra: Vec<&str> = sent_names.into_iter().filter(|k| !wanted.contains(k)).collect();
-    let (what, which) = match (missing.is_empty(), extra.is_empty()) {
-        (true, true) => return None,
-        (false, _) => ("missing", missing),
-        (true, false) => ("not declared", extra),
-    };
-    Some(format!("{name} takes exactly these `params`: {} ({what}: {})", sorted(wanted).join(", "), sorted(which).join(", ")))
+    let why: Vec<String> = [("missing", missing), ("not declared", extra)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(what, names)| format!("{what}: {}", sorted(names).join(", ")))
+        .collect();
+    if why.is_empty() {
+        return None;
+    }
+    Some(format!("{name} takes exactly these `params`: {} ({})", sorted(wanted).join(", "), why.join("; ")))
 }
 
 /// `v`, sorted, so a refusal reads the same whatever order the names came in.
@@ -294,7 +297,8 @@ mod tests {
     /// a templated skill's `args` does; values are any JSON.
     #[test]
     fn a_python_skills_params_are_exactly_its_declared_ones() {
-        let qn = declared(&["n", "q"]);
+        // Declared out of order: a refusal lists the names sorted.
+        let qn = declared(&["q", "n"]);
         assert_eq!(stray_input("py", &args(&[]), &json!({"q": ["x"], "n": 2}), Some(&qn)), None);
         let why = stray_input("py", &args(&[]), &json!({"q": "x"}), Some(&qn)).unwrap();
         assert_eq!(why, "py takes exactly these `params`: n, q (missing: n)");
@@ -309,6 +313,11 @@ mod tests {
         assert_eq!(why, "py takes exactly these `params`: n, q (missing: n, q)");
         let why = stray_input("py", &args(&[]), &json!({"q": "x"}), Some(&[])).unwrap();
         assert_eq!(why, "py declares no `params` (sent: q)");
+        let why = stray_input("py", &args(&[]), &json!(["x"]), Some(&[])).unwrap();
+        assert_eq!(why, "py declares no `params`");
+        // A misspelt name is both: the declared one missing, the sent one not declared.
+        let why = stray_input("py", &args(&[]), &json!({"q": "x", "m": 1}), Some(&qn)).unwrap();
+        assert_eq!(why, "py takes exactly these `params`: n, q (missing: n; not declared: m)");
     }
 
     #[test]

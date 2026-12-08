@@ -81,8 +81,12 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
   `[python]` with its `params:` line (`SurfacedSkill.python`); `stray_input(…, Some(declared))` requires exactly the
   declared names in `params` (any JSON values) on the **agent** path only. ⚠️ A pinned Python skill stored before
   declares none, so the agent can send it no `params` now; re-crystallise and approve to give it inputs. `memory l3
-  show` prints `# param:` lines. Notebook legs in `run/python_skill_tests.rs`; the fake `python-exec` echoes its
-  `params` as stdout. `l3_surface.rs` 565 → **316** (tests → `l3_surface/tests.rs`, move-only).
+  show` prints `# param:` lines. Review round: the grounding gate (`execute::ran_by_python_exec`) also wants the
+  declared names to equal the keys of the `params` the clean run sent; `PythonSkillCandidate` is
+  `deny_unknown_fields` (a `params` key where `parameters` is meant is dropped with the WARN, not stored as none); a
+  refusal names both missing and undeclared names; the `python-exec` tool doc names `KASTELLAN_PYTHON_PARAMS_FILE`.
+  Notebook legs in `run/python_skill_tests.rs`; the fake `python-exec` echoes its `params` as stdout.
+  `l3_surface.rs` 565 → **316** (tests → `l3_surface/tests.rs`, move-only).
 
 - **#1004:** an answer's `python_skill` is kept only when a `python-exec` call in `ctx.plans` (a resumed run's
   restored records included) ran exactly its `code` and returned `exit_code == 0` (`execute::ran_by_python_exec`,
@@ -99,7 +103,7 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
 
 ### Previous (2026-12-07, later): issues 1011 + 1006 (PR #1066, merged, deployed DGX 2026-12-07) — `invoke_used` is set when an invoke's steps are dispatched, so a blocked invoke leaves the answer's `l3_skill` (⚠️ no `l3.invoke.outcome` row for it); `ExecState::resumed` seeds `dispatched_before` and `invoke_used` from restored records; `execute.rs` → **423** (`execute/escalate.rs`). Full section: this file at #1066 in git history.
 
-### Previous (2026-12-07, earlier): issues 1000 + 1010 (PR #1064, merged, deployed DGX 2026-12-07) — the prompt's `l1_insight` limit is `L1_PROMPT_MAX_CHARS` (128), which always fits the 512-byte cap (⚠️ a rejected insight is still only a `warn!`); `stray_input` refuses `args` to a Python skill and `params` to a templated one (`l3.invoke_rejected`), `InvokeDirective` is `deny_unknown_fields`. ⚠️ Python skills are surfaced without params ([issue 1065](https://github.com/hherb/kastellan/issues/1065)). `l1_promote.rs` split to **393**. Full section: this file at #1064 in git history.
+### Previous (2026-12-07, earlier): issues 1000 + 1010 (PR #1064, merged, deployed DGX 2026-12-07) — the prompt's `l1_insight` limit is `L1_PROMPT_MAX_CHARS` (128), which always fits the 512-byte cap (⚠️ a rejected insight is still only a `warn!`); `stray_input` refuses `args` to a Python skill and `params` to a templated one (`l3.invoke_rejected`), `InvokeDirective` is `deny_unknown_fields`. Python skills were surfaced without params (#1065, addressed in #1070). `l1_promote.rs` split to **393**. Full section: this file at #1064 in git history.
 
 ### Previous (2026-12-06, later): issues 1037 + 1039 (PR #1062, merged, deployed DGX 2026-12-06, experiments #37–#38: 14 of 14 completed, 8 right; `undecided_reasons` `{}` on all 17 rows, no reason seen live) — `Sorter::sort` returns a `SorterReply` (`ReplyEnd::{Whole, CutOff, NoChoice}`); `sift.finished` carries `undecided_reasons` (`no_choice` / `length` / `unparsed`); the planner's summary is unchanged. ⚠️ A batch whose every reply is a non-answer still does not stop the sift. `Script::late_turn` / `late_sort` (`reply_late`) replace fixed delays in four deadline tests — ⚠️ a new deadline test uses these hooks, never a fixed `turn_delay` / `sort_delay`. Splits: `sift/run.rs` **424**, `test_harness.rs` **405**. ⚠️ The DGX was off the network some hours 2026-12-06 without rebooting (a link fault). Full section: this file at #1062 in git history.
 

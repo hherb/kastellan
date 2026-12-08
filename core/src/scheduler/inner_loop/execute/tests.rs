@@ -69,11 +69,19 @@ fn an_invoke_survives_the_stored_resume_state() {
     assert!(st.invoke_used && st.dispatched_before, "{st:?}");
 }
 
-/// A record of one `python-exec` call of `code` that ended with `outcome`.
-pub(crate) fn python_ran(code: &str, outcome: StepOutcome) -> PlanRecord {
+/// A record of one `python-exec` call of `code` with `params` that ended
+/// with `outcome`.
+pub(crate) fn python_ran(code: &str, params: serde_json::Value, outcome: StepOutcome) -> PlanRecord {
     let mut plan = restored(PY_EXEC_TOOL, false).plan;
-    plan.steps[0].parameters = serde_json::json!({"code": code});
+    plan.steps[0].parameters = serde_json::json!({"code": code, "params": params});
     PlanRecord::new(plan, vec![outcome])
+}
+
+/// A Python skill over `code` declaring the `params` names `declared`.
+fn py_skill(code: &str, declared: &[&str]) -> PythonSkillCandidate {
+    use crate::cassandra::types::L3Param;
+    let parameters = declared.iter().map(|n| L3Param { name: n.to_string(), description: "d".into() }).collect();
+    PythonSkillCandidate { name: "s".into(), description: "d".into(), code: code.into(), parameters }
 }
 
 /// #1004: a Python skill is grounded only by a `python-exec` call that ran
@@ -83,14 +91,31 @@ pub(crate) fn python_ran(code: &str, outcome: StepOutcome) -> PlanRecord {
 fn only_a_clean_python_exec_run_of_the_same_code_grounds_a_python_skill() {
     use serde_json::json;
     let code = "print(sum([1, 2]))\n";
+    let py = py_skill(code, &[]);
     let exited = |c: i64| StepOutcome::Ok(json!({"exit_code": c, "stdout": "3\n"}));
-    assert!(ran_by_python_exec(&[restored("mail", false), python_ran(code, exited(0))], code));
-    assert!(!ran_by_python_exec(&[], code), "nothing ran");
-    assert!(!ran_by_python_exec(&[python_ran("print(3)\n", exited(0))], code), "other code");
-    assert!(!ran_by_python_exec(&[python_ran(code, exited(1))], code), "it raised");
+    assert!(ran_by_python_exec(&[restored("mail", false), python_ran(code, json!(null), exited(0))], &py));
+    assert!(!ran_by_python_exec(&[], &py), "nothing ran");
+    assert!(!ran_by_python_exec(&[python_ran("print(3)\n", json!(null), exited(0))], &py), "other code");
+    assert!(!ran_by_python_exec(&[python_ran(code, json!(null), exited(1))], &py), "it raised");
     let refused = StepOutcome::Err { code: "POLICY_DENIED".into(), detail: "no".into() };
-    assert!(!ran_by_python_exec(&[python_ran(code, refused)], code), "it never ran");
-    let mut other = python_ran(code, exited(0));
+    assert!(!ran_by_python_exec(&[python_ran(code, json!(null), refused)], &py), "it never ran");
+    let mut other = python_ran(code, json!(null), exited(0));
     other.plan.steps[0].tool = "shell-exec".into();
-    assert!(!ran_by_python_exec(&[other], code), "not python-exec");
+    assert!(!ran_by_python_exec(&[other], &py), "not python-exec");
+}
+
+/// #1065: the declared `parameters` are the names of the `params` the
+/// grounding run sent, no more and no fewer (trimmed, as validation stores
+/// them); a run with none (`null` or `{}`) grounds a skill declaring none.
+#[test]
+fn a_python_skills_declared_params_are_the_ones_its_run_sent() {
+    use serde_json::json;
+    let code = "print(1)\n";
+    let ok = StepOutcome::Ok(json!({"exit_code": 0}));
+    let ran = |params| [python_ran(code, params, ok.clone())];
+    assert!(ran_by_python_exec(&ran(json!({"n": 3, "q": "x"})), &py_skill(code, &["q", " n "])));
+    assert!(ran_by_python_exec(&ran(json!({})), &py_skill(code, &[])));
+    assert!(!ran_by_python_exec(&ran(json!({"n": 3})), &py_skill(code, &[])), "a sent name left undeclared");
+    assert!(!ran_by_python_exec(&ran(json!(null)), &py_skill(code, &["n"])), "a declared name never sent");
+    assert!(!ran_by_python_exec(&ran(json!({"m": 3})), &py_skill(code, &["n"])), "another name");
 }

@@ -8,10 +8,12 @@
 //! what was a `continue` is [`Executed::Again`]; falling off the end (the
 //! record pushed onto `ctx.plans`) is [`Executed::Dispatched`].
 
+use std::collections::BTreeSet;
+
 use sqlx::PgPool;
 
 use super::*;
-use crate::cassandra::types::Plan;
+use crate::cassandra::types::{Plan, PythonSkillCandidate};
 use crate::memory::l3py_invoke::PY_EXEC_TOOL;
 use crate::scheduler::agent::FormulationMeta;
 
@@ -65,24 +67,34 @@ impl ExecState {
     }
 }
 
-/// Did a `python-exec` call in `plans` run exactly `code` and exit 0 (#1004)?
-/// An answer's `python_skill` is kept only then: an operator reads an
+/// Did a `python-exec` call in `plans` run exactly `py.code`, with `params`
+/// holding exactly the names `py` declares, and exit 0 (#1004, #1065)? An
+/// answer's `python_skill` is kept only then: an operator reads an
 /// agent-raised Python skill as code the agent ran, so code written on the
-/// spot, or code that raised (a Python exception is a successful call with a
-/// nonzero `exit_code`), is dropped. `plans` includes a resumed run's
-/// restored records, so a run before the pause counts. Pure.
+/// spot, code that raised (a Python exception is a successful call with a
+/// nonzero `exit_code`), or a declaration other than the inputs it ran with
+/// (which every later invoke would then be held to) is dropped. `plans`
+/// includes a resumed run's restored records, so a run before the pause
+/// counts. Pure.
 ///
 /// shortcut: an output over the handoff cap is stashed and its placeholder
 /// has no `exit_code`, so that run grounds nothing; read the stash if a
 /// skill printing > 64 KiB ever needs keeping.
-pub(crate) fn ran_by_python_exec(plans: &[PlanRecord], code: &str) -> bool {
+pub(crate) fn ran_by_python_exec(plans: &[PlanRecord], py: &PythonSkillCandidate) -> bool {
     let clean = |o: &StepOutcome| {
         matches!(o, StepOutcome::Ok(v) if v.get("exit_code").and_then(serde_json::Value::as_i64) == Some(0))
     };
+    // Trimmed as validation will store them; absent, `null` or `{}` is none.
+    let declared: BTreeSet<&str> = py.parameters.iter().map(|p| p.name.trim()).collect();
+    fn sent(step: &PlannedStep) -> BTreeSet<&str> {
+        let params = step.parameters.get("params").and_then(serde_json::Value::as_object);
+        params.into_iter().flat_map(|o| o.keys().map(String::as_str)).collect()
+    }
     plans.iter().any(|r| {
         r.plan.steps.iter().zip(r.outcomes()).any(|(step, outcome)| {
             step.tool == PY_EXEC_TOOL
-                && step.parameters.get("code").and_then(serde_json::Value::as_str) == Some(code)
+                && step.parameters.get("code").and_then(serde_json::Value::as_str) == Some(py.code.as_str())
+                && sent(step) == declared
                 && clean(outcome)
         })
     })
@@ -345,7 +357,7 @@ pub(crate) async fn review_and_dispatch(
         let captured_l3_skill = plan.completion_skill().filter(|_| keep).cloned();
         let captured_python_skill = plan
             .completion_python_skill()
-            .filter(|py| keep && ran_by_python_exec(&ctx.plans, &py.code))
+            .filter(|py| keep && ran_by_python_exec(&ctx.plans, py))
             .cloned();
         return Ok(Executed::Finished(Box::new(Finished {
             outcome: Outcome::Completed(result),

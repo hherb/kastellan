@@ -108,11 +108,12 @@ fn python_skill() -> serde_json::Value {
     json!({"name": "sum_ints", "description": "Sum the integers", "code": PY_CODE, "parameters": parameters})
 }
 
-/// Step `step`'s `python-exec` call of `code`.
+/// Step `step`'s `python-exec` call of `code`, sending the `params`
+/// [`python_skill`] declares (#1065).
 fn python_call(step: u32, code: &str) -> serde_json::Value {
     let mut c = call(step, "python.exec");
     c["tool"] = json!("python-exec");
-    c["parameters"] = json!({"code": code});
+    c["parameters"] = json!({"code": code, "params": {"n": 3}});
     c
 }
 
@@ -334,7 +335,7 @@ pub(super) async fn a_resumed_answers_skill_counts_the_calls_before_the_pause(po
     use crate::scheduler::inner_loop::StepOutcome;
     for (invoked, kept, kept_py) in [(false, Some("list_invoices"), Some("sum_ints")), (true, None, None)] {
         let mut ctx = new_task(pool, 3).await;
-        let ran = python_ran(PY_CODE, StepOutcome::Ok(json!({"exit_code": 0})));
+        let ran = python_ran(PY_CODE, json!({"n": 3}), StepOutcome::Ok(json!({"exit_code": 0})));
         ctx.plans = vec![restored("mail", invoked), ran];
         let answer = json!({"body": "A", "l3_skill": skill(), "python_skill": python_skill()});
         let script = Script::new(&[json!({"steps": steps(&[1]), "answer": answer})]);

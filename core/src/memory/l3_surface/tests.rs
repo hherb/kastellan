@@ -191,7 +191,7 @@ fn caps_pinned_to_documented_defaults() {
     assert_eq!(L3_SKILLS_CAP_BYTES, 4096);
 }
 
-/// #1065: a Python skill surfaces its declared params, tagged `python` so
+/// #1065: a Python skill surfaces its declared params, tagged `[python]` so
 /// the planner sends them in `params`; one stored before #1065 has none.
 #[test]
 fn surfaces_python_skill_with_its_declared_params() {

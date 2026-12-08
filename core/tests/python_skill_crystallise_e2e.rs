@@ -153,12 +153,15 @@ async fn run_notebook_answering(pool: &sqlx::PgPool, skill: PythonSkillCandidate
     .await
     .expect("insert_pending");
 
+    let params: serde_json::Map<String, serde_json::Value> =
+        skill.parameters.iter().map(|p| (p.name.clone(), serde_json::json!(1))).collect();
     let notebook = ScriptedNotebook::new(move |ctx| {
         if ctx.plans.is_empty() {
             let step = PlannedStep {
                 tool: "python-exec".into(),
                 method: "python.exec".into(),
-                parameters: serde_json::json!({"code": skill.code}),
+                // The `params` it declares, as the grounding gate wants (#1065).
+                parameters: serde_json::json!({"code": skill.code, "params": params}),
                 returns: "the sum".into(),
                 done_when: "printed".into(),
                 classification: DataClass::Public,

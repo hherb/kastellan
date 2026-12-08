@@ -67,10 +67,11 @@ pub fn parse_surfaced_skill(metadata: &serde_json::Value) -> Option<SurfacedSkil
     let invocable = is_autonomously_invocable(SkillTrust::from_metadata_str(trust));
 
     // Python skill (`kind == "python"`): surface name + description + the
-    // params it declares (#1065; none for one stored before), the code NEVER shown — surfacing summarises a capability,
-    // it does not expose the source (that is an operator-review concern, gated
-    // behind `memory l3 show`). A malformed `metadata.python` yields `None` and
-    // is silently skipped, exactly like a malformed templated row.
+    // params it declares (#1065; none for one stored before), the code NEVER
+    // shown — surfacing summarises a capability, it does not expose the
+    // source (that is an operator-review concern, gated behind `memory l3
+    // show`). A malformed `metadata.python` yields `None` and is silently
+    // skipped, exactly like a malformed templated row.
     if metadata.get("kind").and_then(|k| k.as_str()) == Some("python") {
         let py = metadata.get("python")?;
         let cand: PythonSkillCandidate = serde_json::from_value(py.clone()).ok()?;
@@ -132,9 +133,11 @@ pub const L3_SKILLS_CAP_BYTES: usize = 4096;
 /// Render a single skill into its `<skills>`-block lines:
 ///
 /// ```text
-/// - <name>: <description>
+/// - <name>: <description> [invocable] [python]
 ///   params: <p0.name> (<p0.description>), <p1.name> (<p1.description>)
 /// ```
+///
+/// Each tag is present only when it applies (`invocable`, `python`).
 ///
 /// The `params:` line is omitted entirely for a zero-parameter skill.
 /// PURE; the cap accumulator and the assembler both call this so the
