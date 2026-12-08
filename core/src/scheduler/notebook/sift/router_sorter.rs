@@ -1,7 +1,7 @@
 //! The sorter on the local LLM (#922, S3, K5): a fixed system prompt
 //! (`prompts/sift_sorter.md`), the item as the user message, thinking off,
-//! a few output tokens. No recall and no prompt assembly: the sorter sees
-//! the criterion and the item, nothing else.
+//! a short reply (capped with room for hidden thinking). No recall and no
+//! prompt assembly: the sorter sees the criterion and the item, nothing else.
 
 use async_trait::async_trait;
 use kastellan_llm_router::messages::{ChatMessage, ChatRequest};

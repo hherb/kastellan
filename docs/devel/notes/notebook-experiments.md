@@ -1148,7 +1148,7 @@ Cell format: `turns / seconds`, then the outcome.
   - **Not faster:** 7255 s, against 6746 in #40/#41. Q1, Q2 and Q7 still use their whole 900 s budgets, now by
     working more turns instead of by running away. Three planner calls still hit the task-ceiling clamp.
   - **Q5 is wrong in 3 of 3 runs since the new bill arrived:** every run finds the Anthropic invoice first and stops
-    there. Q4 is right 4 of 4.
+    there. Q4 is right in both pairs (#40/#41 and #47/#48).
 - **Reproduce:** as #46 with `bash ~/bench2.sh vendor` (→ `~/requery7.log.vendor{a,b}`); `bash ~/q1049.sh 585 598`
   (→ `~/q-vendor.txt`); `python3 ~/planner_runaways.py` (captures after 00272). The proxy was then removed
   (`.local` backup `.bak-pre-unproxy`) and inkling stays live.

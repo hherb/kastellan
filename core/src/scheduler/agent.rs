@@ -53,7 +53,7 @@ impl AgentError {
     /// (#923 saw `stop` with thinking off). Unlike a non-JSON answer this
     /// may be transient, so it is worth one plain retry. A blank `length`
     /// answer is excluded: it ran out of room, which a plain retry does not
-    /// give it (#1047 asks it again without thinking instead).
+    /// give it (on a thinking turn, #1047 asks it again without thinking).
     pub fn is_empty_completion(&self) -> bool {
         matches!(self, AgentError::Decode { raw, usage, .. }
             if raw.trim().is_empty() && usage.finish_reason.as_deref() != Some("length"))

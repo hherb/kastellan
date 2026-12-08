@@ -352,8 +352,20 @@ async fn a_sorter_call_leaves_sampling_to_the_model() {
         SORTER_PROMPT.into(),
         PromptEntry { sha256: PLANNER_PROMPT_SHA.into(), content: "sort this".into() },
     )]));
+    // Thinking left on in the router, so `enable_thinking: false` on the wire
+    // can only come from the sorter's own suppression.
+    let router = Arc::new(
+        Router::new(RouterConfig {
+            local_url: base_url,
+            local_model: "test-local-model".into(),
+            timeout: Duration::from_secs(2),
+            disable_thinking: false,
+            ..Default::default()
+        })
+        .expect("build router"),
+    );
     let agent = RouterAgent::new(
-        router_pointing_at(&base_url),
+        router,
         prompts,
         Arc::new(StaticSystemPromptBuilder::empty()),
         Arc::new(StaticRecallBuilder::empty()),
@@ -366,6 +378,7 @@ async fn a_sorter_call_leaves_sampling_to_the_model() {
     assert_eq!(body["max_tokens"], 4096, "{}", served.body);
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false, "thinking off: {}", served.body);
     assert!(body.get("temperature").is_none(), "temperature on the wire: {}", served.body);
+    assert!(served.body.contains("sort this") && served.body.contains("the item"), "{}", served.body);
 }
 
 /// The #945 re-ask on the wire: after the turn, the model's refused reply as
