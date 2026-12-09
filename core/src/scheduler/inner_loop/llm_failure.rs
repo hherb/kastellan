@@ -329,24 +329,40 @@ pub(crate) struct CallFacts {
     pub thinking: bool,
 }
 
+/// Which call of its turn a failed call was. A turn makes at most two, so a
+/// retry's own failure is never retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// The turn's first call.
+    First,
+    /// The plain retry of an empty answer (#923): the same request again,
+    /// thinking as it was.
+    Retry,
+    /// A re-ask with thinking suppressed: an unusable reply shown back
+    /// (#945), a missing table shown back (#960/#973), or a thinking runaway
+    /// asked again (#1047).
+    SuppressedRetry,
+}
+
 /// Payload for one `agent/plan.formulate_failed` row. Pure.
 ///
 /// A timed-out call writes no `plan.formulate` row (there is no plan), so
 /// without this the minutes it cost are visible only in the daemon log —
 /// and #774's point is that "why was this task slow?" is a query.
 /// `plan_count` is the count *before* the call (a failed call adds no
-/// plan); `thinking_suppressed_retry` marks a re-ask made with thinking
-/// suppressed — the #945 re-ask of an unusable reply, or a failed table
-/// show-back (#960/#973); the timed-out synthesis retry (#774) that also
-/// set it retired with the classic loop (#993). `call` adds `elapsed_ms` and
-/// `thinking` ([`CallFacts`]) to every row.
+/// plan). `attempt` writes two keys: `retry`, true for the turn's second
+/// call of either kind (#939: a failed plain retry used to be its first
+/// call's twin), and `thinking_suppressed_retry`, true only for
+/// [`Attempt::SuppressedRetry`]. `call` adds `elapsed_ms` and `thinking`
+/// ([`CallFacts`]) to every row.
 ///
 /// `completion` is the cost of the answer that failed to decode, when one
 /// came back ([`AgentError::completion`](crate::scheduler::agent::AgentError::completion)).
 /// It is written under the `plan.formulate` row's own keys (`llm_usage`,
 /// `latency_ms`), so one query reads the cost of every planning call that got
 /// a completion back. Unlike that row, the keys are absent (not null) when
-/// none did: a router failure, timeouts included, records no latency.
+/// none did: a router failure, timeouts included, records no latency, and
+/// `elapsed_ms` is the time its row has.
 /// With it go `raw_head`, the first [`FAILED_ROW_RAW_HEAD_CHARS`] chars of
 /// what the model said, and `raw_chars`, the reply's whole length (#945).
 /// When the error names a position, `raw_at_error` holds the text around it
@@ -357,7 +373,7 @@ pub(super) fn formulate_failed_payload(
     task_id: i64,
     plan_count: u32,
     synth_turn: bool,
-    thinking_suppressed_retry: bool,
+    attempt: Attempt,
     request_timeout: bool,
     call: CallFacts,
     error: &str,
@@ -367,7 +383,8 @@ pub(super) fn formulate_failed_payload(
         "task_id": task_id,
         "plan_count": plan_count,
         "synth_turn": synth_turn,
-        "thinking_suppressed_retry": thinking_suppressed_retry,
+        "retry": attempt != Attempt::First,
+        "thinking_suppressed_retry": attempt == Attempt::SuppressedRetry,
         "request_timeout": request_timeout,
         "elapsed_ms": call.elapsed_ms,
         "thinking": call.thinking,
@@ -379,11 +396,35 @@ pub(super) fn formulate_failed_payload(
         v["latency_ms"] = serde_json::json!(latency_ms);
         v["raw_head"] = serde_json::json!(raw.chars().take(FAILED_ROW_RAW_HEAD_CHARS).collect::<String>());
         v["raw_chars"] = serde_json::json!(raw.chars().count());
-        if let Some(window) = raw_at_error(error, raw) {
+        // An empty reply has no text around the position: no key, not `""`.
+        if let Some(window) = raw_at_error(error, raw).filter(|w| !w.is_empty()) {
             v["raw_at_error"] = serde_json::json!(window);
         }
     }
     v
+}
+
+/// The `agent/plan.formulate_failed` row for `error`: what
+/// [`formulate_failed_payload`] makes of the error's own facts. Pure, so the
+/// row's wiring is tested without Postgres (#926).
+pub(super) fn failed_row(
+    task_id: i64,
+    plan_count: u32,
+    synth_turn: bool,
+    attempt: Attempt,
+    call: CallFacts,
+    error: &crate::scheduler::agent::AgentError,
+) -> serde_json::Value {
+    formulate_failed_payload(
+        task_id,
+        plan_count,
+        synth_turn,
+        attempt,
+        error.is_request_timeout(),
+        call,
+        &error.to_string(),
+        error.completion(),
+    )
 }
 
 /// Write the `agent/plan.formulate_failed` row for one failed formulator
@@ -394,20 +435,11 @@ pub(crate) async fn record_failed_formulation(
     task_id: i64,
     plan_count: u32,
     synth_turn: bool,
-    thinking_suppressed_retry: bool,
+    attempt: Attempt,
     call: CallFacts,
     error: &crate::scheduler::agent::AgentError,
 ) {
-    let payload = formulate_failed_payload(
-        task_id,
-        plan_count,
-        synth_turn,
-        thinking_suppressed_retry,
-        error.is_request_timeout(),
-        call,
-        &error.to_string(),
-        error.completion(),
-    );
+    let payload = failed_row(task_id, plan_count, synth_turn, attempt, call, error);
     if let Err(e) = kastellan_db::audit::insert(pool, "agent", ACTION_FORMULATE_FAILED, payload).await {
         tracing::error!(task_id, error = %e, "plan.formulate_failed audit insert failed");
     }

@@ -79,7 +79,7 @@ fn undefined<'a>(found: &'a [(usize, String)], defined: &[String]) -> Vec<&'a (u
 
 /// Every file under `dir` with extension `ext`, recursively, sorted so a
 /// failure names the same file on every run.
-fn files_with_extension(dir: &Path, ext: &str) -> Vec<PathBuf> {
+pub(super) fn files_with_extension(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
     for entry in entries {

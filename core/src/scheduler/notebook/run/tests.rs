@@ -58,7 +58,7 @@ async fn the_notebook_loop() {
         tokio::task::block_in_place(|| kastellan_tests_common::bring_up_pg_cluster(&bin_dir, "nb-d", "nb-l", &service));
     kastellan_db::probe::run(&cluster.conn_spec, "core", "startup", json!({"purpose": "notebook-loop-unit"}))
         .await
-        .ok();
+        .expect("cluster is up: a failed startup probe is a failure, not a skip (issue 1005)");
     // The cluster is up, so a failed connect is a failure, not a skip.
     let pool = kastellan_db::pool::connect_runtime_pool(&cluster.conn_spec).await.expect("runtime pool");
 
@@ -73,6 +73,7 @@ async fn the_notebook_loop() {
     tasks_correct_adds_to_a_running_task_only(&pool).await;
     super::runaway_tests::a_thinking_runaway_is_asked_again_without_thinking(&pool).await;
     super::runaway_tests::a_runaway_re_ask_that_runs_out_again_is_out_of_room(&pool).await;
+    super::runaway_tests::a_failed_retrys_row_says_it_was_a_retry(&pool).await;
     super::runaway_tests::a_runaway_re_ask_that_is_unusable_still_spends_the_answer_turn(&pool).await;
     super::runaway_tests::a_blank_cut_off_that_did_not_think_is_not_asked_again(&pool).await;
     super::runaway_tests::a_runaway_forced_answer_turn_is_not_asked_again(&pool).await;

@@ -437,6 +437,18 @@ fn the_container_profile_demands_the_container_suites() {
     assert!(p.harness_args.contains("--nocapture"), "the profile must pass --nocapture");
 }
 
+/// `pg-lib` (#926) demands core's unit-test binary. Two of its tests read the
+/// PG knob (the notebook and sift loops) and it has no other `[SKIP]` site, so
+/// a `[SKIP]` under the knob is one added past the knob checks.
+#[test]
+fn the_pg_lib_profile_demands_cores_unit_tests() {
+    let p = profiles().into_iter().find(|p| p.name == "pg-lib").expect("a `pg-lib` profile exists (#926)");
+    assert_eq!(p.cargo_args, "-p kastellan-core --lib", "the whole lib binary, no name filter");
+    assert!(p.knobs.contains("KASTELLAN_PG_REQUIRE_E2E=1"), "both loops answer to the PG knob");
+    assert_eq!(p.max_skip, "0", "under the knob a [SKIP] here can only be a bypass of it");
+    assert!(p.harness_args.contains("--nocapture"), "the profile must pass --nocapture");
+}
+
 /// Every `--test` a profile names is a real integration-test file.
 ///
 /// Cargo errors loudly on a missing target, so this is not about a false
@@ -544,7 +556,11 @@ fn a_profile_of_only_ignored_tests_passes_ignored() {
 /// profile's suites: an inner fixture added or deleted without the table edit
 /// is red here, in CI, instead of on the next manual run of the gate. Not
 /// checked: `--ignored` profiles (0 by construction) and `@…` discovery, whose
-/// suites are known only at run time.
+/// suites are known only at run time. A `--lib` profile (`pg-lib`, #926) is
+/// counted over its packages' library sources: `src/` without `main.rs` and
+/// `bin/`, whose tests `--lib` does not run. ⚠️ The counter cannot see a
+/// `cfg`: an `#[ignore]` in a file one host compiles out is counted here and
+/// not by libtest there, and the gate's exact count then refuses that run.
 #[test]
 fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
     let root = script_path().parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap();
@@ -566,6 +582,18 @@ fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
             );
             ignored += count_ignored_tests(&sources[0]).1;
         }
+        if tokens.contains(&"--lib") {
+            for pkg in &packages {
+                let src = root.join(pkg.strip_prefix("kastellan-").unwrap_or(pkg)).join("src");
+                let bins = [src.join("main.rs"), src.join("bin")];
+                for file in callers::files_with_extension(&src, "rs") {
+                    if bins.iter().any(|b| file.starts_with(b)) {
+                        continue;
+                    }
+                    ignored += count_ignored_tests(&std::fs::read_to_string(&file).expect("a readable source file")).1;
+                }
+            }
+        }
         assert_eq!(
             p.ignored,
             ignored.to_string(),
@@ -576,8 +604,8 @@ fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
         );
         checked += 1;
     }
-    // Positive control: guard-tier, pg, gliner, worker-report and launchd.
-    assert!(checked >= 5, "only {checked} profiles checked — the skip rule swallowed the table");
+    // Positive control: guard-tier, pg, pg-lib, gliner, worker-report and launchd.
+    assert!(checked >= 6, "only {checked} profiles checked — the skip rule swallowed the table");
 }
 
 #[test]

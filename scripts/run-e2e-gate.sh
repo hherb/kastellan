@@ -136,8 +136,11 @@ done
 # `mail-live` is 0: its one precondition, `live_localmail::credentials_or_skip`,
 # is knob-routed, and `scripts/mail/live-shape-gate.sh` refuses to start
 # without the credentials. `launchd` and `container` are 0 for the reasons in
-# their own paragraphs below. `pg`, `gliner` and `microvm` stay `any` while
-# #718's 92 hand-written `[SKIP]` sites exist.
+# their own paragraphs below. `pg-lib` is 0: core's lib binary reads a knob in
+# two tests only (the notebook and sift loops) and has no hand-written `[SKIP]`
+# site, so a `[SKIP]` there is one added after the knob checks, with the loop
+# body unrun. `pg`, `gliner` and `microvm` stay `any` while #718's 92
+# hand-written `[SKIP]` sites exist.
 #
 # ⚠️ Harness args are per profile because the Firecracker suites are `#[ignore]`:
 # WITHOUT `--ignored` the whole tier reports green having booted no VM, every
@@ -162,9 +165,15 @@ done
 # MAX_PANIC is `any` or a number, like MAX_SKIP, and counts `[panic]` lines —
 # the neutralising hook's rendering of a panic (#742). A panicking TEST already
 # fails the run; what this catches is a panic inside a PASSING one (a caught
-# panic, a panic on a non-test thread). No suite any profile selects has a
-# `#[should_panic]`, so 0 is reachable. ⚠️ **Only write a number you MEASURED
-# on a real run of that profile** — an unmeasured 0 is a gate that cries wolf.
+# panic, a panic on a non-test thread). No `--test` suite any profile selects
+# has a `#[should_panic]`, so 0 is reachable. ⚠️ **Only write a number you
+# MEASURED on a real run of that profile** — an unmeasured 0 is a gate that
+# cries wolf. ⚠️ `pg-lib`'s 0 is measured and depends on test ORDER: core's lib
+# binary has two `#[should_panic]` tests (`recall_assembly`) and two
+# `catch_unwind` tests (`channel`), and they print no `[panic]` line only
+# because they run before the binary's first knob read (`scheduler::notebook`)
+# installs the hook. A knob-reading unit test in a module that sorts before
+# them turns them into `[panic]` lines: measure, and write that number.
 #
 # ⚠️ **The cap has no floor and cannot have one.** Zero `[panic]` lines from a
 # binary whose panics went through the DEFAULT hook looks exactly like zero
@@ -182,6 +191,8 @@ done
 # inner fixture left room for one real test to gain an `#[ignore]` with the sum
 # unchanged. Measured, per profile:
 #   * 0 almost everywhere: no suite these profiles select has an `#[ignore]`.
+#   * 1 for `pg-lib`: core's unit-test binary holds one `#[ignore]`d test
+#     (`interpreter_deps`, which runs the real otool/ldd).
 #   * 0 for `microvm` and `mail-live` too, by construction: under `--ignored`
 #     libtest runs ONLY the ignored tests and counts the rest as `filtered out`
 #     — which is why FILTERED_OUT exists.
@@ -199,7 +210,8 @@ done
 # `#[ignore]` to pass unseen. The same count fails the verdict (after the run)
 # when an operator name filter narrows the selection, since every test it drops
 # is counted as filtered out. Measured with libtest, per profile:
-#   * 0 everywhere a profile selects whole `--test` binaries with no filter.
+#   * 0 everywhere a profile selects whole `--test` or `--lib` binaries with
+#     no filter.
 #   * 0 for `mail-live`: its one test is `#[ignore]`d. A plain test added to
 #     `mail_live_shape_e2e.rs` means raising this in the same commit.
 #   * 4 for `microvm`: the pure plan tests in its suites that are deliberately
@@ -209,6 +221,18 @@ done
 #     Adding, deleting or `#[ignore]`ing such a test means changing this in the
 #     same commit. A fail-fast red run reports fewer (its later binaries never
 #     ran), so read the first ❌, not this one.
+#
+# `pg-lib` (#926) demands core's Postgres-backed UNIT tests. The notebook loop
+# and the sift loop are tested inside the crate (`the_notebook_loop`,
+# `the_sift_loop`: they need crate-private types), so no `--test` profile can
+# select them, and in a plain sweep they skip-as-pass like any PG suite. It is
+# the whole `--lib` binary, not a name filter: a filter's FILTERED_OUT would be
+# a census of every other unit test. Its own profile rather than more of `pg`,
+# so `pg` stays the quick one. Measured on the Mac, 2026-12-09, four runs:
+# 2855 passed, 4 `[E2E]` lines, 0 `[SKIP]`, no torn or mid-line marker.
+# The floors stay 1 though two tests announce each tier: a loop that loses its
+# `#[tokio::test]` is dead code (clippy refuses it), and one that gains an
+# `#[ignore]` moves IGNORED.
 #
 # `worker-report` (#748) demands the suites that prove a dying worker's last
 # words reach a failing test. Only the sandbox knob: one suite needs a sandbox,
@@ -249,6 +273,7 @@ done
 PROFILES=(
   "guard-tier|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1 KASTELLAN_GUARD_REQUIRE_E2E=1|supervisor-backed=1,sandboxed=1,Postgres-backed=1,guard-tier=1|1|0|-p kastellan-core --test guard_tier_e2e|--nocapture|any|0|0|0"
   "pg|KASTELLAN_PG_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1|1|any|-p kastellan-core -p kastellan-db --test postgres_e2e --test injection_guard_e2e --test secret_vault_e2e --test conversation_continuity_e2e --test memory_recall_layer_gate_e2e --test audit_nul_e2e --test nul_non_audit_e2e --test reply_claim_e2e --test reply_catch_up_pg_e2e --test audit_exists_within_e2e --test guard_boot_refusal_e2e --test boot_waits_for_postgres_e2e --test notebook_e2e --test cli_inbox_e2e --test cli_session_e2e --test cli_ask_follow_e2e --test cli_submit_audit_e2e --test cli_cancel_audit_e2e|--nocapture|any|0|0|0"
+  "pg-lib|KASTELLAN_PG_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1|1|0|-p kastellan-core --lib|--nocapture|any|0|1|0"
   "gliner|KASTELLAN_GLINER_RELEX_REQUIRE_E2E=1 KASTELLAN_PG_REQUIRE_E2E=1|gliner-relex=1|1|any|-p kastellan-core --test gliner_relex_e2e|--nocapture|any|0|0|0"
   "microvm|KASTELLAN_MICROVM_REQUIRE_E2E=1 KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1|micro-VM=1|1|any|-p kastellan-core @FIRECRACKER_SUITES|--nocapture --ignored|Linux|0|0|4"
   "worker-report|KASTELLAN_SANDBOX_REQUIRE_E2E=1|sandboxed=1|1|0|-p kastellan-core -p kastellan-tests-common --test worker_early_exit_stderr_fallback_e2e --test persistent_worker_death_stderr_fallback_e2e --test panic_hook_gate_safety_e2e --test worker_report_broken_stderr_e2e --test panic_hook_broken_stderr_e2e|--nocapture|any|0|13|0"
@@ -656,7 +681,7 @@ TORN_COUNT="${TORN_COUNT:-0}"
 # (crashed, `process::exit` inside a test, `harness = false`) or one whose
 # summary has stderr in FRONT of it (the `\n` and `test result: ` are separate
 # writes) is invisible to it and to every sum. Every profile selects `--test`
-# targets only, so no `Doc-tests` section adds an unheaded summary.
+# or `--lib` targets only, so no `Doc-tests` section adds an unheaded summary.
 WHOLE_COUNT="$(grep -acE "$WHOLE_RESULT" "$LOG" || true)"
 WHOLE_COUNT="${WHOLE_COUNT:-0}"
 # Counted PER SECTION, not as a total against BINARY_COUNT (#885): one binary

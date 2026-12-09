@@ -175,7 +175,8 @@ bash scripts/run-e2e-gate.sh --list          # the profiles and the knobs each s
 bash scripts/run-e2e-gate.sh guard-tier      # run one profile as evidence
 ```
 
-The profiles today are `guard-tier`, `pg`, `gliner`, `microvm` (Linux),
+The profiles today are `guard-tier`, `pg`, `pg-lib` (core's Postgres-backed
+unit tests, the notebook loop among them), `gliner`, `microvm` (Linux),
 `worker-report`, `mail-live` (run it as `scripts/mail/live-shape-gate.sh`,
 which finds the credentials first), `launchd` (macOS) and `container`
 (macOS). Run the script with `bash`, not `zsh`. It sets the profile's knobs,
