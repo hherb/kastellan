@@ -245,10 +245,15 @@ impl RouterAgent {
         let resp = self.router.send(&req).await?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
-        let raw = resp.choices.first()
-            .map(|c| c.message.content.clone())
-            .unwrap_or_default();
         let usage = kastellan_llm_router::CompletionStats::from_response(&resp);
+        // #926: a response with no choices used to read as one choice that
+        // said nothing. It is still an empty completion (the loop asks again
+        // once), but its `plan.formulate_failed` row now names what came back.
+        let Some(first) = resp.choices.first() else {
+            let detail = "the backend returned no choices".to_string();
+            return Err(AgentError::Decode { detail, raw: String::new(), usage, latency_ms });
+        };
+        let raw = first.message.content.clone();
 
         // recall_count is `usize` → `u32` via `as`; the cap_and_split
         // helper bounds the row count to L_RECALL_CAP_BYTES/min-body

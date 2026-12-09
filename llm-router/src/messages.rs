@@ -52,6 +52,11 @@ pub enum ChatRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: ChatRole,
+    /// The message text. A backend's `"content": null` or missing `content`
+    /// (sent when all output went to reasoning) reads as `""` (#939): it is
+    /// an empty answer, which callers already handle, not a response that
+    /// fails to decode. Always written as a string.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub content: String,
 
     /// The model's reasoning, when a backend returns it beside `content`
@@ -74,6 +79,11 @@ pub struct ChatMessage {
     /// [`ChatMessage::reasoning_text`].
     #[serde(default, skip_serializing)]
     pub reasoning_content: Option<String>,
+}
+
+/// Read a string, taking JSON `null` as `""`. Any other type is still an error.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ChatMessage {

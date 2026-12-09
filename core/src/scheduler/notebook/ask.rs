@@ -9,7 +9,7 @@ use super::sift;
 use super::state::NotebookState;
 use super::thinking::{self, TurnKind};
 use crate::scheduler::agent::{AgentError, FormulationMeta};
-use crate::scheduler::inner_loop::{ceiling::Exhausted, llm_failure, llm_failure::CallFacts, TaskContext};
+use crate::scheduler::inner_loop::{ceiling::Exhausted, llm_failure, llm_failure::{Attempt, CallFacts}, TaskContext};
 
 /// What a notebook turn produced.
 pub(super) enum Asked {
@@ -102,7 +102,7 @@ pub(super) async fn ask(
                     retried = true;
                 }
                 Err(e) => {
-                    record(pool, ctx, guard, failed_llm_calls, call, &e, true).await;
+                    record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::SuppressedRetry).await;
                     tracing::warn!(task_id = ctx.task_id, error = %e, "the table re-ask failed; the first answer is kept");
                 }
             }
@@ -110,7 +110,7 @@ pub(super) async fn ask(
     }
     let result = match first {
         Err(e) if e.is_empty_completion() => {
-            record(pool, ctx, guard, failed_llm_calls, call, &e, false).await;
+            record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
             tracing::warn!(task_id = ctx.task_id, "notebook turn returned an empty completion; asking again once");
             retried = true;
             let (sent, facts) = send(nb, ctx, msg, None, thinking).await;
@@ -120,7 +120,7 @@ pub(super) async fn ask(
         // #1047: the whole budget went to thinking. Without it the same turn
         // has room to reply; asked with thinking on again, it runs out again.
         Err(e) if e.is_blank_cut_off() && call.thinking => {
-            record(pool, ctx, guard, failed_llm_calls, call, &e, false).await;
+            record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
             tracing::warn!(task_id = ctx.task_id, "notebook turn thought until max_tokens and said nothing; asking again once without thinking");
             retried = true;
             reasked = true;
@@ -130,7 +130,7 @@ pub(super) async fn ask(
             check(sent)
         }
         Err(e) if e.non_plan_answer().is_some() => {
-            record(pool, ctx, guard, failed_llm_calls, call, &e, false).await;
+            record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
             let reply = e.non_plan_answer().unwrap_or_default().to_string();
             let (detail, line) = match &e {
                 AgentError::Decode { detail, raw, .. } => (detail.clone(), llm_failure::line_at_error(detail, raw)),
@@ -160,7 +160,13 @@ pub(super) async fn ask(
             Asked::Reply(Box::new((reply, meta)))
         }
         Err(e) => {
-            record(pool, ctx, guard, failed_llm_calls, call, &e, reasked).await;
+            // `first` failed, so the only second call was one of the retries above.
+            let attempt = match (retried, reasked) {
+                (false, _) => Attempt::First,
+                (true, false) => Attempt::Retry,
+                (true, true) => Attempt::SuppressedRetry,
+            };
+            record(pool, ctx, guard, failed_llm_calls, call, &e, attempt).await;
             let timed_out = e.is_request_timeout();
             // A reply cut off by `max_tokens` (#941) ran out of room the way a
             // timeout runs out of time: the same request fails the same way,
@@ -206,7 +212,7 @@ async fn send(
 }
 
 /// Count one failed model call and write its `plan.formulate_failed` row.
-async fn record(pool: &PgPool, ctx: &TaskContext, guard: TurnGuard, failed: &mut u32, call: CallFacts, e: &AgentError, suppressed: bool) {
+async fn record(pool: &PgPool, ctx: &TaskContext, guard: TurnGuard, failed: &mut u32, call: CallFacts, e: &AgentError, attempt: Attempt) {
     *failed = failed.saturating_add(1);
-    llm_failure::record_failed_formulation(pool, ctx.task_id, ctx.plan_count, guard.answer_turn, suppressed, call, e).await;
+    llm_failure::record_failed_formulation(pool, ctx.task_id, ctx.plan_count, guard.answer_turn, attempt, call, e).await;
 }

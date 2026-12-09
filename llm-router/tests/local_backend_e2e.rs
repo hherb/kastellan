@@ -271,6 +271,30 @@ async fn http_error_status_is_surfaced_with_truncated_body() {
     }
 }
 
+/// #939: a backend whose whole output went to reasoning answers
+/// `"content": null` (the OpenAI spec allows it). That is an empty answer,
+/// not an undecodable response: the caller must get the response, with its
+/// `usage` and `finish_reason`, so it can retry or re-ask as it does for `""`.
+#[tokio::test]
+async fn a_null_content_is_an_empty_answer_not_a_decode_error() {
+    let canned_body = serde_json::json!({
+        "choices": [{
+            "message": {"role": "assistant", "content": null, "reasoning": "thought, said nothing"},
+            "finish_reason": "length"
+        }],
+        "usage": {"completion_tokens": 16384}
+    })
+    .to_string();
+    let (base_url, _served_rx) = spawn_one_shot_mock(CannedResponse::ok_json(canned_body)).await;
+
+    let router = router_pointing_at(&base_url);
+    let req = ChatRequest::new("m", vec![ChatMessage::user("hi")]);
+    let resp = router.send(&req).await.expect("a null content is a response, not a decode error");
+    assert_eq!(resp.choices[0].message.content, "");
+    assert_eq!(resp.choices[0].finish_reason.as_deref(), Some("length"));
+    assert_eq!(resp.usage.and_then(|u| u.completion_tokens), Some(16384));
+}
+
 #[tokio::test]
 async fn decode_error_is_surfaced_when_response_is_not_chat_response() {
     // 200 OK but body is JSON that doesn't match the ChatResponse

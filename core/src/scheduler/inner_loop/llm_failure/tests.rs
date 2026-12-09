@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::cassandra::types::{DataClass, Plan, PlannedStep};
+use serde_json::json;
 
 fn step(method: &str) -> PlannedStep {
     PlannedStep {
@@ -189,11 +190,11 @@ fn a_call_on_the_answer_turn_names_why_the_turn_had_to_answer() {
 fn the_failed_call_row_carries_its_facts_and_a_clamped_error() {
     let long = "x".repeat(FAILED_ROW_ERROR_CHARS + 100);
     let call = CallFacts { elapsed_ms: 600_012, thinking: true };
-    let v = formulate_failed_payload(7, 3, true, true, true, call, &long, None);
+    let v = formulate_failed_payload(7, 3, true, Attempt::SuppressedRetry, true, call, &long, None);
     assert_eq!(v["task_id"], 7);
     assert_eq!(v["plan_count"], 3);
     assert_eq!(v["synth_turn"], true);
-    assert_eq!(v["thinking_suppressed_retry"], true);
+    assert_eq!((&v["retry"], &v["thinking_suppressed_retry"]), (&json!(true), &json!(true)));
     assert_eq!(v["request_timeout"], true);
     assert_eq!(v["error"].as_str().unwrap().chars().count(), FAILED_ROW_ERROR_CHARS);
     // #1047: what the call itself cost and asked for, on every row — a
@@ -201,7 +202,44 @@ fn the_failed_call_row_carries_its_facts_and_a_clamped_error() {
     assert_eq!(v["elapsed_ms"], 600_012);
     assert_eq!(v["thinking"], true);
     // No completion came back (a timeout, a refused connection): no usage keys.
-    assert_eq!(v.as_object().unwrap().len(), 8, "{v}");
+    assert_eq!(v.as_object().unwrap().len(), 9, "{v}");
+}
+
+/// #939: a failed plain retry of an empty answer (#923) wrote a row no
+/// different from the first call's, so "how many retries failed" could only be
+/// read off row order. Every row now says whether it was the turn's second
+/// call, and separately whether that call had thinking suppressed.
+#[test]
+fn the_failed_call_row_says_whether_it_was_a_retry() {
+    let flags = |attempt| {
+        let v = formulate_failed_payload(1, 1, false, attempt, false, CallFacts::default(), "e", None);
+        (v["retry"].clone(), v["thinking_suppressed_retry"].clone())
+    };
+    assert_eq!(flags(Attempt::First), (json!(false), json!(false)));
+    assert_eq!(flags(Attempt::Retry), (json!(true), json!(false)));
+    assert_eq!(flags(Attempt::SuppressedRetry), (json!(true), json!(true)));
+}
+
+/// #926: what `record_failed_formulation` writes, built from the error itself
+/// and checked without Postgres — the completion's cost and text reach the row
+/// (a decode failure), and a failure with no completion writes none of them.
+#[test]
+fn the_row_is_built_from_the_error_itself() {
+    use crate::scheduler::agent::AgentError;
+    let usage = kastellan_llm_router::CompletionStats { completion_tokens: Some(48), ..Default::default() };
+    let decode = AgentError::Decode { detail: "EOF".into(), raw: "prose".into(), usage, latency_ms: 18_976 };
+    let call = CallFacts { elapsed_ms: 19_000, thinking: true };
+    let v = failed_row(212, 2, true, Attempt::Retry, call, &decode);
+    assert_eq!((&v["task_id"], &v["plan_count"], &v["synth_turn"]), (&json!(212), &json!(2), &json!(true)));
+    assert_eq!((&v["retry"], &v["request_timeout"]), (&json!(true), &json!(false)));
+    assert_eq!(v["error"], "plan decode failed: EOF");
+    assert_eq!((&v["latency_ms"], &v["elapsed_ms"]), (&json!(18_976), &json!(19_000)));
+    assert_eq!(v["llm_usage"]["completion_tokens"], 48);
+    assert_eq!((&v["raw_head"], &v["raw_chars"]), (&json!("prose"), &json!(5)));
+
+    let v = failed_row(1, 0, false, Attempt::First, call, &AgentError::PromptMissing("notebook".into()));
+    assert_eq!(v["error"], "agent prompt (notebook) not found in cache");
+    assert!(v.get("llm_usage").is_none() && v.get("latency_ms").is_none(), "{v}");
 }
 
 /// A decode failure DID get a completion back. Its cost and whether the
@@ -217,14 +255,14 @@ fn a_decode_failure_row_carries_the_completion_cost_under_the_plan_rows_keys() {
         finish_reason: Some("stop".into()),
         ..Default::default()
     };
-    let v = formulate_failed_payload(212, 2, false, false, false, CallFacts::default(), "plan decode failed: EOF", Some((&stats, 18_976, "")));
+    let v = formulate_failed_payload(212, 2, false, Attempt::First, false, CallFacts::default(), "plan decode failed: EOF", Some((&stats, 18_976, "")));
     assert_eq!(v["latency_ms"], 18_976);
     assert_eq!(v["llm_usage"]["completion_tokens"], 48);
     assert_eq!(v["llm_usage"]["reasoning_chars"], 170);
     assert_eq!(v["llm_usage"]["finish_reason"], "stop");
     assert_eq!(v["raw_head"], "");
     assert_eq!(v["raw_chars"], 0);
-    assert_eq!(v.as_object().unwrap().len(), 12, "{v}");
+    assert_eq!(v.as_object().unwrap().len(), 13, "{v}");
 }
 
 /// #945: three live failures (tasks 234, 245, 252) answered 461–2196 bytes
@@ -236,7 +274,7 @@ fn a_decode_failure_row_carries_the_completion_cost_under_the_plan_rows_keys() {
 fn a_non_json_answer_row_keeps_a_bounded_head_of_what_the_model_said() {
     let stats = kastellan_llm_router::CompletionStats::default();
     let reply = format!("Here are the payments due: {}", "é".repeat(FAILED_ROW_RAW_HEAD_CHARS));
-    let v = formulate_failed_payload(252, 5, false, false, false, CallFacts::default(), "plan decode failed", Some((&stats, 1, &reply)));
+    let v = formulate_failed_payload(252, 5, false, Attempt::First, false, CallFacts::default(), "plan decode failed", Some((&stats, 1, &reply)));
     let head = v["raw_head"].as_str().unwrap();
     assert!(head.starts_with("Here are the payments due: é"), "{head}");
     assert_eq!(head.chars().count(), FAILED_ROW_RAW_HEAD_CHARS);
@@ -267,7 +305,7 @@ fn a_syntax_error_past_the_head_keeps_the_text_around_it() {
     let error = decode_error(&reply);
     assert!(error.contains(" at line 32 column "), "{error}");
     let stats = kastellan_llm_router::CompletionStats::default();
-    let v = formulate_failed_payload(429, 3, false, false, false, CallFacts::default(), &error, Some((&stats, 1, &reply)));
+    let v = formulate_failed_payload(429, 3, false, Attempt::First, false, CallFacts::default(), &error, Some((&stats, 1, &reply)));
     let window = v["raw_at_error"].as_str().unwrap();
     assert!(window.contains("\"bad\" \"MISSING_COLON\""), "{window}");
     assert!(!v["raw_head"].as_str().unwrap().contains("MISSING_COLON"), "the head alone cannot show it");
@@ -279,9 +317,12 @@ fn a_syntax_error_past_the_head_keeps_the_text_around_it() {
 #[test]
 fn an_error_with_no_position_adds_no_window() {
     let stats = kastellan_llm_router::CompletionStats::default();
-    let v = formulate_failed_payload(1, 1, false, false, false, CallFacts::default(), "plan decode failed: a step has no id", Some((&stats, 1, "{}")));
+    let v = formulate_failed_payload(1, 1, false, Attempt::First, false, CallFacts::default(), "plan decode failed: a step has no id", Some((&stats, 1, "{}")));
     assert!(v.get("raw_at_error").is_none(), "{v}");
     assert_eq!(raw_at_error("x at line 0 column 0", "abc"), None);
+    // An empty reply's error names line 1 column 0: there is no text to show.
+    let v = formulate_failed_payload(1, 1, false, Attempt::First, false, CallFacts::default(), &decode_error(""), Some((&stats, 1, "")));
+    assert!(decode_error("").contains(" at line 1 column 0") && v.get("raw_at_error").is_none(), "{v}");
 }
 
 /// serde counts the column in bytes: a multi-byte reply must not panic on a

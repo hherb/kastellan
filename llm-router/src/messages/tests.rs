@@ -374,3 +374,20 @@ fn response_decodes_fingerprint_reasoning_and_reasoning_tokens() {
         Some(42)
     );
 }
+
+/// #939: `"content": null` and a missing `content` both mean "the model said
+/// nothing" (OpenAI-compatible backends send either when all output went to
+/// reasoning). Both read as `""`, so one response does not fail to decode.
+#[test]
+fn a_null_or_missing_content_reads_as_empty() {
+    for wire in [json!({"role": "assistant", "content": null}), json!({"role": "assistant"})] {
+        let m: ChatMessage = serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{wire}: {e}"));
+        assert_eq!(m.content, "", "{wire}");
+    }
+    let m: ChatMessage = serde_json::from_value(json!({"role": "assistant", "content": "hi"})).unwrap();
+    assert_eq!(m.content, "hi");
+    // Only null is forgiven: a wrong type is still a decode error.
+    assert!(serde_json::from_value::<ChatMessage>(json!({"role": "assistant", "content": 7})).is_err());
+    // What we send is unchanged: always a string.
+    assert_eq!(serde_json::to_value(ChatMessage::user("")).unwrap(), json!({"role": "user", "content": ""}));
+}

@@ -260,13 +260,15 @@ cargo test -p kastellan-core --test scheduler_lanes_e2e
 cargo test -p kastellan-core --test scheduler_crash_recovery_e2e
 cargo test -p kastellan-db --test notebook_e2e --test scrapbook_e2e
 bash scripts/run-e2e-gate.sh pg                              # PG tier as evidence
+bash scripts/run-e2e-gate.sh pg-lib                          # the notebook + sift loop tests as evidence
 ```
 
 The notebook loop's own tests (`notebook/run/tests.rs`,
-`notebook/sift/run/tests.rs`) use `notebook/test_harness.rs` — a scripted
+`notebook/sift/tests.rs`) use `notebook/test_harness.rs` — a scripted
 model, a recording reviewer and scripted tools — against a real Postgres
 cluster, and **skip-as-pass without one**; read `--nocapture` output or use
-the `pg` gate profile.
+the `pg-lib` gate profile (they are unit tests, so the `pg` profile does not
+run them).
 
 A green suite says the loop's logic holds, not that the planner answers
 well. **Planner behaviour is measured live**: the operator's fixed set of

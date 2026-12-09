@@ -423,6 +423,31 @@ async fn a_notebook_re_ask_shows_the_reply_and_the_reason_with_thinking_off() {
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false, "thinking suppressed: {}", served.body);
 }
 
+/// #926: `"choices": []` used to reach the loop as an empty reply, and its
+/// failed row could not be told from one choice that said nothing. It is
+/// still an empty completion (so still asked again once), but the error, and
+/// with it the row's `error` key, names what the backend sent.
+#[tokio::test]
+async fn a_response_with_no_choices_is_an_empty_completion_that_says_so() {
+    let (base_url, _served_rx, _mock_join) =
+        spawn_one_shot_mock(CannedResponse::ok_json(r#"{"choices": [], "usage": {"completion_tokens": 0}}"#.to_string())).await;
+    let agent = RouterAgent::new(
+        router_pointing_at(&base_url),
+        prompts_with_agent_notebook(),
+        Arc::new(StaticSystemPromptBuilder::new(PLANNER_PROMPT_CONTENT)),
+        Arc::new(StaticRecallBuilder::empty()),
+        Arc::new(kastellan_core::entity_extraction::NoOpEntityExtractor::new()),
+    );
+    let err = agent
+        .notebook_turn(&ctx(), &|_| "the turn".to_string(), None, ThinkingPolicy::RouterDefault)
+        .await
+        .expect_err("no choices is no reply");
+    assert!(err.is_empty_completion(), "asked again once, like any empty answer: {err:?}");
+    assert_eq!(err.to_string(), "plan decode failed: the backend returned no choices");
+    let (usage, _, raw) = err.completion().expect("the response's cost is kept");
+    assert_eq!((usage.completion_tokens, raw), (Some(0), ""));
+}
+
 #[tokio::test]
 async fn a_notebook_turn_with_no_prompt_never_dials_the_backend() {
     let (base_url, served_rx, mock_join) = spawn_one_shot_mock(CannedResponse::ok_json(envelope_for("never sent"))).await;

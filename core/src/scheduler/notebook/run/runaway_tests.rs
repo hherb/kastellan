@@ -82,6 +82,26 @@ pub(super) async fn a_runaway_re_ask_that_runs_out_again_is_out_of_room(pool: &s
     assert_eq!(flags, [(json!(true), json!(false)), (json!(false), json!(true))], "{failed:?}");
 }
 
+/// #939: an empty answer is asked again once, plainly (#923). When that retry
+/// failed too, its row was the first call's twin: same `plan_count`, same
+/// flags. Each row now says whether it was the turn's second call, here and
+/// on a re-ask with thinking suppressed.
+pub(super) async fn a_failed_retrys_row_says_it_was_a_retry(pool: &sqlx::PgPool) {
+    let flags = |failed: &[Value]| -> Vec<(Value, Value)> {
+        failed.iter().map(|v| (v["retry"].clone(), v["thinking_suppressed_retry"].clone())).collect()
+    };
+    let script = Script::raw(&["".into(), "".into()]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    assert!(matches!(r.result.outcome, Outcome::Failed(_)), "{:?}", r.result.outcome);
+    let failed = failed_rows(pool, r.task_id).await;
+    assert_eq!(flags(&failed), [(json!(false), json!(false)), (json!(true), json!(false))], "{failed:?}");
+
+    let script = Script::raw(&[RUNAWAY.into(), RUNAWAY.into()]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    let failed = failed_rows(pool, r.task_id).await;
+    assert_eq!(flags(&failed), [(json!(false), json!(false)), (json!(true), json!(true))], "{failed:?}");
+}
+
 /// The re-ask without thinking came back unusable (prose, not a plan). The
 /// first call still ran out of room, so after gathering the forced-answer
 /// turn is spent, as it was before #1047 — the findings are not thrown away.

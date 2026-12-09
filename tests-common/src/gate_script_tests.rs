@@ -544,7 +544,10 @@ fn a_profile_of_only_ignored_tests_passes_ignored() {
 /// profile's suites: an inner fixture added or deleted without the table edit
 /// is red here, in CI, instead of on the next manual run of the gate. Not
 /// checked: `--ignored` profiles (0 by construction) and `@…` discovery, whose
-/// suites are known only at run time.
+/// suites are known only at run time. A `--lib` profile (`pg-lib`, #926) is
+/// counted over every source file of its packages. ⚠️ The counter cannot see a
+/// `cfg`: an `#[ignore]` in a file one host compiles out is counted here and
+/// not by libtest there, and the gate's exact count then refuses that run.
 #[test]
 fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
     let root = script_path().parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap();
@@ -566,6 +569,14 @@ fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
             );
             ignored += count_ignored_tests(&sources[0]).1;
         }
+        if tokens.contains(&"--lib") {
+            for pkg in &packages {
+                let src = root.join(pkg.strip_prefix("kastellan-").unwrap_or(pkg)).join("src");
+                for file in callers::files_with_extension(&src, "rs") {
+                    ignored += count_ignored_tests(&std::fs::read_to_string(&file).expect("a readable source file")).1;
+                }
+            }
+        }
         assert_eq!(
             p.ignored,
             ignored.to_string(),
@@ -576,7 +587,7 @@ fn ignored_matches_the_ignored_tests_in_the_selected_suites() {
         );
         checked += 1;
     }
-    // Positive control: guard-tier, pg, gliner, worker-report and launchd.
+    // Positive control: guard-tier, pg, pg-lib, gliner, worker-report and launchd.
     assert!(checked >= 5, "only {checked} profiles checked — the skip rule swallowed the table");
 }
 
