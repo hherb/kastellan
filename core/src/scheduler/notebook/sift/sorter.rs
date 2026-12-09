@@ -18,8 +18,8 @@ pub(crate) enum SortReply {
 }
 
 /// How the backend ended a sorter reply. Only [`ReplyEnd::Whole`] is a reply
-/// in full; the other two are failures of the call that do not stop the
-/// sift, so the sift counts them apart (#1037).
+/// in full; the others are failures of the call that do not stop the sift,
+/// so the sift counts them apart (#1037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyEnd {
     /// The reply came back in full.
@@ -28,6 +28,10 @@ pub enum ReplyEnd {
     CutOff,
     /// The response held no choice at all, so there is no text.
     NoChoice,
+    /// The choice held no text and was not cut off: the model said nothing
+    /// (a backend whose whole output went to reasoning sends this). Counted
+    /// apart from a reply that said something unreadable (issue 1073).
+    Empty,
 }
 
 impl ReplyEnd {
@@ -39,6 +43,7 @@ impl ReplyEnd {
             ReplyEnd::NoChoice => "no_choice",
             ReplyEnd::CutOff => "length",
             ReplyEnd::Whole => "unparsed",
+            ReplyEnd::Empty => "empty",
         }
     }
 }
@@ -57,6 +62,8 @@ pub(crate) fn sorter_reply(choice: Option<(&str, Option<&str>)>) -> SorterReply 
     match choice {
         None => SorterReply { text: String::new(), end: ReplyEnd::NoChoice },
         Some((text, Some("length"))) => SorterReply { text: text.into(), end: ReplyEnd::CutOff },
+        // Blank and cut off is `CutOff` above: its budget went to hidden thinking.
+        Some((text, _)) if text.trim().is_empty() => SorterReply { text: text.into(), end: ReplyEnd::Empty },
         Some((text, _)) => SorterReply { text: text.into(), end: ReplyEnd::Whole },
     }
 }

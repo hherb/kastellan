@@ -91,3 +91,32 @@ fn only_a_blank_length_decode_failure_is_cut_off_blank() {
     assert!(!decode("", None).is_blank_cut_off());
     assert!(!AgentError::PromptMissing("p".into()).is_blank_cut_off());
 }
+
+/// #926 and issue 1074: a response with nothing to read says what it held
+/// instead, and that sentence is the failed row's `error`. A blank reply
+/// with nothing beside it is still the loop's plain empty answer.
+#[test]
+fn a_response_with_no_text_names_what_came_instead() {
+    let choice = |message: serde_json::Value| -> kastellan_llm_router::messages::ChatChoice {
+        serde_json::from_value(serde_json::json!({"message": message, "finish_reason": "stop"})).unwrap()
+    };
+    assert_eq!(reply_text(None), Err("the backend returned no choices".to_string()));
+    let refused = choice(serde_json::json!({"role": "assistant", "content": null, "refusal": "I can't help with that"}));
+    assert_eq!(reply_text(Some(&refused)), Err("the backend sent no text, but `refusal`: I can't help with that".to_string()));
+    let called = choice(serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1"}]}));
+    assert_eq!(reply_text(Some(&called)), Err("the backend sent no text, but `tool_calls`: [{\"id\":\"c1\"}]".to_string()));
+    let blank = choice(serde_json::json!({"role": "assistant", "content": null}));
+    assert_eq!(reply_text(Some(&blank)), Ok(String::new()));
+    let said = choice(serde_json::json!({"role": "assistant", "content": "{\"answer\": \"x\"}", "refusal": "ignored"}));
+    assert_eq!(reply_text(Some(&said)), Ok("{\"answer\": \"x\"}".to_string()));
+}
+
+/// Issue 1074: the refusal's error is still an empty completion, so the
+/// turn is asked again once as before; only its words are new.
+#[test]
+fn a_refusal_is_still_an_empty_completion() {
+    let detail = "the backend sent no text, but `refusal`: no".to_string();
+    let e = AgentError::Decode { detail, raw: String::new(), usage: Default::default(), latency_ms: 0 };
+    assert!(e.is_empty_completion());
+    assert_eq!(e.to_string(), "plan decode failed: the backend sent no text, but `refusal`: no");
+}

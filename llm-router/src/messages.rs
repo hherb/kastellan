@@ -79,7 +79,26 @@ pub struct ChatMessage {
     /// [`ChatMessage::reasoning_text`].
     #[serde(default, skip_serializing)]
     pub reasoning_content: Option<String>,
+
+    /// OpenAI's refusal text, sent beside a `null` content. Deserialise-only,
+    /// like `reasoning`. Read through [`ChatMessage::instead_of_text`].
+    #[serde(default, skip_serializing)]
+    pub refusal: Option<String>,
+
+    /// Tool calls, sent beside a `null` content. Kastellan never asks for
+    /// any, so a backend sending them is misconfigured (a chat template that
+    /// emits them unasked). Kept as raw JSON only so that can be said:
+    /// nothing runs them. Deserialise-only. Read through
+    /// [`ChatMessage::instead_of_text`].
+    #[serde(default, skip_serializing)]
+    pub tool_calls: Option<serde_json::Value>,
 }
+
+/// Longest head of a refusal or of a tool call's JSON that
+/// [`ChatMessage::instead_of_text`] returns, in chars. It ends up in an
+/// error text and an audit row, which need the kind and the gist, not the
+/// whole.
+pub const INSTEAD_OF_TEXT_HEAD_CHARS: usize = 200;
 
 /// Read a string, taking JSON `null` as `""`. Any other type is still an error.
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -88,7 +107,7 @@ fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Er
 
 impl ChatMessage {
     fn with_role(role: ChatRole, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), reasoning: None, reasoning_content: None }
+        Self { role, content: content.into(), reasoning: None, reasoning_content: None, refusal: None, tool_calls: None }
     }
     pub fn system(content: impl Into<String>) -> Self {
         Self::with_role(ChatRole::System, content)
@@ -107,6 +126,30 @@ impl ChatMessage {
             .into_iter()
             .flatten()
             .find(|t| !t.is_empty())
+    }
+
+    /// What a message with no text carried in its place (issue 1074): the
+    /// key's name (`"refusal"` or `"tool_calls"`) and the first
+    /// [`INSTEAD_OF_TEXT_HEAD_CHARS`] chars of its value. `None` when the
+    /// message has text (the text is the reply) or carried neither; a
+    /// `null` or empty value counts as neither. A refusal wins over tool
+    /// calls. Pure.
+    ///
+    /// Since #939 a `null` content reads as `""`, so without this a refusal
+    /// reads as "the model said nothing" and its words are lost.
+    pub fn instead_of_text(&self) -> Option<(&'static str, String)> {
+        if !self.content.trim().is_empty() {
+            return None;
+        }
+        let head = |s: &str| s.chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect::<String>();
+        if let Some(refusal) = self.refusal.as_deref().filter(|r| !r.trim().is_empty()) {
+            return Some(("refusal", head(refusal)));
+        }
+        match &self.tool_calls {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Array(calls)) if calls.is_empty() => None,
+            Some(calls) => Some(("tool_calls", head(&calls.to_string()))),
+        }
     }
 }
 

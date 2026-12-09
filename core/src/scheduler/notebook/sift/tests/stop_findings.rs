@@ -207,9 +207,10 @@ pub(super) async fn a_sift_whose_turn_cannot_be_recorded_is_refused(
 /// apart only in the daemon log — a backend sending no choice for every
 /// item read as "nothing matched". `sift.finished` now counts each reason.
 /// A cut-off reply that still parses is a decision, and a decided item
-/// has no reason.
+/// has no reason. Issue 1073: a reply with no text is `empty`, apart from
+/// one that said something unreadable.
 pub(super) async fn sift_finished_counts_why_each_item_was_undecided(pool: &sqlx::PgPool) {
-    let script = Script::new(&three_turns(&["m1", "m2", "m3", "m4", "m5", "m6"], None));
+    let script = Script::new(&three_turns(&["m1", "m2", "m3", "m4", "m5", "m6", "m7"], None));
     let cut = |text: &str| format!("{SORT_CUT_OFF}{text}");
     *script.sorter_replies.lock().unwrap() = [
         SORT_NO_CHOICE.to_string(),
@@ -218,13 +219,14 @@ pub(super) async fn sift_finished_counts_why_each_item_was_undecided(pool: &sqlx
         "yes, keep it".to_string(),
         cut(&keep(5).to_string()),
         no().to_string(),
+        String::new(),
     ]
     .into();
     let r = run(pool, &script, new_task(pool, 5).await).await;
     let seen = summary_seen(&script, 2);
-    assert_eq!((seen["undecided"].clone(), seen["kept"].clone()), (json!(4), json!(1)), "{seen}");
+    assert_eq!((seen["undecided"].clone(), seen["kept"].clone()), (json!(5), json!(1)), "{seen}");
     assert!(seen.get("undecided_reasons").is_none(), "the planner's summary is unchanged: {seen}");
     let finished = finished_row(pool, r.task_id).await;
-    assert_eq!(finished["undecided_reasons"], json!({"no_choice": 1, "length": 2, "unparsed": 1}), "{finished}");
-    assert_eq!(finished["undecided"], json!(4), "the reasons add up to the count: {finished}");
+    assert_eq!(finished["undecided_reasons"], json!({"no_choice": 1, "length": 2, "unparsed": 1, "empty": 1}), "{finished}");
+    assert_eq!(finished["undecided"], json!(5), "the reasons add up to the count: {finished}");
 }

@@ -88,8 +88,20 @@ fn a_sorter_reply_carries_how_it_ended() {
     }
 }
 
+/// Issue 1073: a choice with no text that was not cut off is the model
+/// saying nothing, not a reply that did not parse. A blank reply that *was*
+/// cut off stays `CutOff`: its budget went to thinking the backend hid.
+#[test]
+fn a_blank_sorter_reply_that_was_not_cut_off_is_empty() {
+    for (text, finish) in [("", Some("stop")), (" \n\t", Some("stop")), ("", None), ("", Some("tool_calls"))] {
+        assert_eq!(sorter_reply(Some((text, finish))).end, ReplyEnd::Empty, "{text:?} {finish:?}");
+    }
+    assert_eq!(sorter_reply(Some(("", Some("length")))).end, ReplyEnd::CutOff);
+    assert_eq!(sorter_reply(Some((" \n", Some("length")))).end, ReplyEnd::CutOff);
+}
+
 #[test]
 fn the_undecided_reasons_are_the_words_the_audit_row_carries() {
-    let words = [ReplyEnd::NoChoice, ReplyEnd::CutOff, ReplyEnd::Whole].map(ReplyEnd::undecided_reason);
-    assert_eq!(words, ["no_choice", "length", "unparsed"]);
+    let words = [ReplyEnd::NoChoice, ReplyEnd::CutOff, ReplyEnd::Whole, ReplyEnd::Empty].map(ReplyEnd::undecided_reason);
+    assert_eq!(words, ["no_choice", "length", "unparsed", "empty"]);
 }

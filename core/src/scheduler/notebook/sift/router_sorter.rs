@@ -41,10 +41,13 @@ impl Sorter for RouterAgent {
         };
         let resp = self.router.send(&req).await?;
         let reply = sorter_reply(resp.choices.first().map(|c| (c.message.content.as_str(), c.finish_reason.as_deref())));
-        // No choice, or a reply cut off at `max_tokens`: neither stops the
-        // sift. `sift.finished` counts them (`undecided_reasons`, #1037).
+        // No choice, no text, or a reply cut off at `max_tokens`: none stops
+        // the sift. `sift.finished` counts them (`undecided_reasons`, #1037).
         if reply.end != ReplyEnd::Whole {
-            tracing::warn!(task_id = ctx.task_id, end = ?reply.end, max_tokens = SORTER_MAX_TOKENS, "sift: the sorter gave no whole reply");
+            // What came in the text's place (`refusal`, `tool_calls`; issue
+            // 1074): its name only, as the reply's words stay out of the log.
+            let instead = resp.choices.first().and_then(|c| c.message.instead_of_text()).map(|(what, _)| what);
+            tracing::warn!(task_id = ctx.task_id, end = ?reply.end, ?instead, max_tokens = SORTER_MAX_TOKENS, "sift: the sorter gave no whole reply");
         }
         Ok(reply)
     }

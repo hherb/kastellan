@@ -246,14 +246,12 @@ impl RouterAgent {
         let latency_ms = start.elapsed().as_millis() as u64;
 
         let usage = kastellan_llm_router::CompletionStats::from_response(&resp);
-        // #926: a response with no choices used to read as one choice that
-        // said nothing. It is still an empty completion (the loop asks again
-        // once), but its `plan.formulate_failed` row now names what came back.
-        let Some(first) = resp.choices.first() else {
-            let detail = "the backend returned no choices".to_string();
-            return Err(AgentError::Decode { detail, raw: String::new(), usage, latency_ms });
+        // No text to read is still an empty completion (the loop asks again
+        // once), but its `plan.formulate_failed` row names what came back.
+        let raw = match reply_text(resp.choices.first()) {
+            Ok(raw) => raw,
+            Err(detail) => return Err(AgentError::Decode { detail, raw: String::new(), usage, latency_ms }),
         };
-        let raw = first.message.content.clone();
 
         // recall_count is `usize` → `u32` via `as`; the cap_and_split
         // helper bounds the row count to L_RECALL_CAP_BYTES/min-body
@@ -290,6 +288,28 @@ impl RouterAgent {
             usage,
         };
         Ok((raw, meta))
+    }
+}
+
+/// The reply text of a response's first choice, or, as the `Err`, what the
+/// backend sent in place of any text. Pure.
+///
+/// - No choice at all (#926): it used to read as one choice that said
+///   nothing, and its failed row could not be told from that.
+/// - A blank text beside a `refusal` or `tool_calls` (issue 1074): since
+///   #939 a `null` content reads as `""`, so a refusal read as an empty
+///   answer and no row or log line held its words. The `Err` carries the
+///   key's name and the head of its value (model text, capped at
+///   [`INSTEAD_OF_TEXT_HEAD_CHARS`](kastellan_llm_router::messages::INSTEAD_OF_TEXT_HEAD_CHARS)).
+///
+/// A blank text with neither is `Ok("")`: the loop's own empty answer.
+fn reply_text(first: Option<&kastellan_llm_router::messages::ChatChoice>) -> Result<String, String> {
+    let Some(first) = first else {
+        return Err("the backend returned no choices".to_string());
+    };
+    match first.message.instead_of_text() {
+        Some((what, head)) => Err(format!("the backend sent no text, but `{what}`: {head}")),
+        None => Ok(first.message.content.clone()),
     }
 }
 
