@@ -448,6 +448,30 @@ async fn a_response_with_no_choices_is_an_empty_completion_that_says_so() {
     assert_eq!((usage.completion_tokens, raw), (Some(0), ""));
 }
 
+/// #939: a thinking turn cut off at `max_tokens` answers `"content": null`.
+/// The agent hands the loop an empty reply with the response's
+/// `finish_reason`: that is what makes it a blank cut-off, asked again
+/// without thinking (#1047), and not a plain empty answer.
+#[tokio::test]
+async fn a_null_content_reply_reaches_the_loop_empty_with_its_finish_reason() {
+    let body = r#"{"choices": [{"message": {"role": "assistant", "content": null, "reasoning": "thought"},
+        "finish_reason": "length"}], "usage": {"completion_tokens": 16384}}"#;
+    let (base_url, _served_rx, _mock_join) = spawn_one_shot_mock(CannedResponse::ok_json(body.to_string())).await;
+    let agent = RouterAgent::new(
+        router_pointing_at(&base_url),
+        prompts_with_agent_notebook(),
+        Arc::new(StaticSystemPromptBuilder::new(PLANNER_PROMPT_CONTENT)),
+        Arc::new(StaticRecallBuilder::empty()),
+        Arc::new(kastellan_core::entity_extraction::NoOpEntityExtractor::new()),
+    );
+    let (raw, meta) = agent
+        .notebook_turn(&ctx(), &|_| "the turn".to_string(), None, ThinkingPolicy::RouterDefault)
+        .await
+        .expect("a null content is a reply");
+    assert_eq!(raw, "");
+    assert_eq!((meta.usage.finish_reason.as_deref(), meta.usage.completion_tokens), (Some("length"), Some(16384)));
+}
+
 #[tokio::test]
 async fn a_notebook_turn_with_no_prompt_never_dials_the_backend() {
     let (base_url, served_rx, mock_join) = spawn_one_shot_mock(CannedResponse::ok_json(envelope_for("never sent"))).await;

@@ -84,7 +84,9 @@ async fn the_sift_loop() {
     let service = format!("kastellan-sched-test-pg-{suffix}");
     let cluster =
         tokio::task::block_in_place(|| kastellan_tests_common::bring_up_pg_cluster(&bin_dir, "sf-d", "sf-l", &service));
-    kastellan_db::probe::run(&cluster.conn_spec, "core", "startup", json!({"purpose": "sift-loop-unit"})).await.ok();
+    kastellan_db::probe::run(&cluster.conn_spec, "core", "startup", json!({"purpose": "sift-loop-unit"}))
+        .await
+        .expect("cluster is up: a failed startup probe is a failure, not a skip (issue 1005)");
     // The cluster is up, so a failed connect is a failure, not a skip.
     let pool = kastellan_db::pool::connect_runtime_pool(&cluster.conn_spec).await.expect("runtime pool");
 

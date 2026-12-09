@@ -100,6 +100,18 @@ pub(super) async fn a_failed_retrys_row_says_it_was_a_retry(pool: &sqlx::PgPool)
     let r = run(pool, &script, new_task(pool, 5).await).await;
     let failed = failed_rows(pool, r.task_id).await;
     assert_eq!(flags(&failed), [(json!(false), json!(false)), (json!(true), json!(true))], "{failed:?}");
+
+    // A first reply that is not a plan is a first call too; its re-ask is not.
+    let script = Script::raw(&["Sure!".into(), "Still no plan.".into()]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    let failed = failed_rows(pool, r.task_id).await;
+    assert_eq!(flags(&failed), [(json!(false), json!(false)), (json!(true), json!(true))], "{failed:?}");
+
+    // A first call that fails with nothing to ask again is no retry.
+    let script = Script::raw(&[TIMEOUT.into()]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    let failed = failed_rows(pool, r.task_id).await;
+    assert_eq!(flags(&failed), [(json!(false), json!(false))], "{failed:?}");
 }
 
 /// The re-ask without thinking came back unusable (prose, not a plan). The
