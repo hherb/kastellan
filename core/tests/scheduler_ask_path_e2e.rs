@@ -60,11 +60,11 @@ async fn bring_up_pg(label: &str) -> Option<(sqlx::PgPool, PgCluster)> {
         serde_json::json!({"version": "test", "purpose": "scheduler-ask-path"}),
     )
     .await
-    .ok()?;
+    .expect("cluster is up: a failed startup probe is a failure, not a skip (issue 1005)");
 
     let pool = kastellan_db::pool::connect_runtime_pool(&cluster.conn_spec)
         .await
-        .ok()?;
+        .expect("cluster is up: a failed pool connect is a failure, not a skip (issue 1005)");
 
     Some((pool, cluster))
 }

@@ -116,7 +116,9 @@ async fn bring_up_for_scenario(
     .await
     .expect("probe_run: migration or DB probe failed");
 
-    let pool = connect_runtime_pool(&cluster.conn_spec).await.ok()?;
+    let pool = connect_runtime_pool(&cluster.conn_spec)
+        .await
+        .expect("cluster is up: a failed pool connect is a failure, not a skip (issue 1005)");
     Some((pool, cluster))
 }
 

@@ -64,11 +64,11 @@ async fn bring_up_pg(label: &str) -> Option<(sqlx::PgPool, PgCluster)> {
         serde_json::json!({"version": "test", "purpose": "scheduler-ask-expiry"}),
     )
     .await
-    .ok()?;
+    .expect("cluster is up: a failed startup probe is a failure, not a skip (issue 1005)");
 
     let pool = kastellan_db::pool::connect_runtime_pool(&cluster.conn_spec)
         .await
-        .ok()?;
+        .expect("cluster is up: a failed pool connect is a failure, not a skip (issue 1005)");
 
     Some((pool, cluster))
 }
@@ -194,11 +194,15 @@ async fn an_unanswered_ask_expires_and_fails_its_task_without_a_restart() {
     // task-lifecycle rows `crash_recovery` writes for the same reason;
     // without them every query grouping on `task.finalize` silently drops
     // the whole timed-out population.
-    let lifecycle = audit_payloads(&pool, &action_task_terminal("failed"), task_id).await;
+    //
+    // Polled, not read once: the sweep commits the state first and writes
+    // these rows after it, so the state can be visible before they are
+    // (issue 1008). The exact-count asserts stay, so a duplicate still fails.
+    let lifecycle = await_audit_payloads(&pool, &action_task_terminal("failed"), task_id, 20).await;
     assert_eq!(lifecycle.len(), 1, "one task.failed row for the expired task: {lifecycle:?}");
     assert_eq!(lifecycle[0].get("lane").and_then(|v| v.as_str()), Some("fast"));
 
-    let finalize = audit_payloads(&pool, ACTION_TASK_FINALIZE, task_id).await;
+    let finalize = await_audit_payloads(&pool, ACTION_TASK_FINALIZE, task_id, 20).await;
     assert_eq!(finalize.len(), 1, "one task.finalize row for the expired task: {finalize:?}");
     assert_eq!(finalize[0].get("state").and_then(|v| v.as_str()), Some("failed"));
     // Its own provenance, not a borrowed one. Reusing `crash_recovery`
@@ -240,4 +244,28 @@ async fn audit_payloads(
     .fetch_all(pool)
     .await
     .expect("read audit payloads")
+}
+
+/// [`audit_payloads`], polled until at least one row is there or `secs` have
+/// passed; then whatever was read last (an empty list on a timeout, which the
+/// caller's count assert reports).
+///
+/// Needed for rows the expiry sweep writes: it fails the task in one
+/// transaction and inserts the audit rows afterwards, best-effort and by
+/// design, so on a loaded host a single read made as soon as the state shows
+/// `failed` can land between the two and see nothing (issue 1008).
+async fn await_audit_payloads(
+    pool: &sqlx::PgPool,
+    action: &str,
+    task_id: i64,
+    secs: u64,
+) -> Vec<serde_json::Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let rows = audit_payloads(pool, action, task_id).await;
+        if !rows.is_empty() || std::time::Instant::now() > deadline {
+            return rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
