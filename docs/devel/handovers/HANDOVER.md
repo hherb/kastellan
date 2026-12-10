@@ -80,16 +80,30 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
   issue's option 2, counting it as a failed call or stopping the sift after N in a row; no other non-answer is a
   failed call, and `KASTELLAN_SIFT_MAX_READS` and the deadline already bound the cost.
 - **#1074:** `ChatMessage` keeps `refusal` and `tool_calls` (`llm-router/src/messages.rs`; read only, never
-  serialised). `ChatMessage::instead_of_text` (pure) gives the key's name and the first 200 chars of its value when
-  the message has no text. `agent.rs` `reply_text` (pure) makes that, and "no choices", the decode error's detail
+  serialised; both raw JSON, so an odd shape never fails a response whose `content` is good).
+  `ChatMessage::instead_of_text` (pure) gives the key's name and the first 200 chars of its value when the message
+  has no text. `agent.rs` `reply_text` (pure) makes that, and "no choices", the decode error's detail
   (``the backend sent no text, but `refusal`: …``): still an empty completion, still asked again once, but the
-  `plan.formulate_failed` row's `error` and the task's failure detail name it. The sorter's warn line names the key
-  only; in `sift.finished` such a reply is `empty`.
+  `plan.formulate_failed` row's `error` and the task's failure detail name it.
+- **Sorter (#1074):** such a reply is `ReplyEnd::Instead("refusal" | "tool_calls")`, set in `sift/router_sorter.rs`,
+  and `sift.finished` counts it under the key's name; a blank reply with neither is `empty`, and one cut off at
+  `max_tokens` is `length` whatever came beside it. The warn line and the row hold the name, never the words.
+- ⚠️ **The refusal's words are in the row and the failure detail, not the daemon log.** The three log lines that
+  print a failed turn's error (`notebook/ask.rs` table re-ask, `notebook/run.rs` draft-used and code-wrote-one) take
+  it through `agent::for_log`, which cuts a `reply_text` error at the key's name. ⚠️ A new log line that prints an
+  `AgentError` or a failed turn's detail must do the same; nothing checks it.
 - ⚠️ The refusal's head is model text in the operator's failure detail, not passed through the plan reviewer (before
   #1072 the same case put up to 1 KiB of the response body there). ⚠️ `tool_calls` is kept as raw JSON to be reported;
   nothing runs it. **Not changed:** a `null` content with no `finish_reason` on a thinking turn still takes the plain
   retry (#1074's "Related" note; no backend in use sends it).
-- No new field on `AgentError` (still 120 bytes), no migration, no prompt change. Six mutants seen red.
+- **Review round (same PR), filed not fixed:** the failure detail still opens "The language model returned an empty
+  answer… You can ask again" for a refusal, which is also retried as an empty answer
+  ([issue 1076](https://github.com/hherb/kastellan/issues/1076)); zero-width content beside a refusal, legacy
+  `function_call` and a `content_filter` blank still read as plain empty or unparsed
+  ([issue 1077](https://github.com/hherb/kastellan/issues/1077)).
+- No new field on `AgentError` (still 120 bytes), no migration, no prompt change. Six mutants seen red at the first
+  commit; none run on the review round. `core/tests/router_agent_mock_e2e/no_text.rs` sends a refusal and a tool
+  call through the real `RouterAgent` (planner turn and sorter).
 
 ### Previous (2026-12-09 → 10): issues 939 + 926 (PR #1072, merged 2026-12-10, not deployed) — `ChatMessage.content` reads `null` or a missing key as `""`: an empty completion, asked again once (a thinking turn cut off at `length` is asked again without thinking). Every `plan.formulate_failed` row carries `retry` (`llm_failure::Attempt`: `First` / `Retry` / `SuppressedRetry`); a response with no choices is `AgentError::Decode` "the backend returned no choices"; `llm_failure::failed_row` is pure. **Gate profile `pg-lib`** (`bash scripts/run-e2e-gate.sh pg-lib`) demands core's `--lib` binary, where the notebook and sift loops live as unit tests: `[SKIP]` cap 0, ignored exactly 1 (⚠️ its `#[ignore]` recount cannot see a `cfg`; ⚠️ its `[panic]` cap of 0 depends on test order, see the script comment). ⚠️ **`AgentError::Decode` is 120 bytes; clippy's `result_large_err` refuses 128**, and only the cold clippy said so: a new field there or in `CompletionStats` needs a `Box`. A `null`-content guard reply is scored from its logprobs or is `unmeasured` (was `router_error` / `decode`). DGX `pg-lib` at the PR's first commit: one test fewer than the Mac (platform-`cfg`'d). Full section: this file at #1072 in git history.
 
@@ -326,8 +340,9 @@ its new leg in `mail_live_shape_e2e/hit_fields.rs` (a `#[path]` module); move th
 Recent splits (the pattern to keep; list in the `867` snapshot): #905 `supervisor/src/lib.rs` 624 → 431, #869 `pg_events/{test_support,
 lost_rows/tests}.rs` and `audit_sink_thinning_tests.rs`, #849, #835, #806 — each proved byte-identical.
 `core/src/scheduler/notebook/run/tests.rs` **566** (#1049 replaced the runaway leg with `run/runaway_tests.rs`, 191 after #1072; the next leg goes in its own file): #1023's review moved the selective-thinking case to `run/rewrite_tests.rs` (91). `sift/tests.rs` **156** after its first cases moved to `sift/tests/loop_cases.rs` (357); the next PG leg goes in a `sift/tests/*_findings.rs` file. ⚠️ `sift/table/tests.rs` **494**, near the cap (+73 in #958 with its review; its date reader `table/dates.rs` 262, tests inline; split before the next change grows it) after PR #1030 split its distinct/grouping cases into `table/tests/distinct.rs` (125).
-⚠️ **At or near the cap:** `llm-router/src/messages.rs` **448** (+43 in #1075), `main/audit_sink.rs` **500**, `worker_stderr/report/delivery/tests.rs` **500**,
-`polled_driver.rs` **498**, `polled_driver/replies.rs` **478**, `core/tests/router_agent_mock_e2e.rs` **498** (+49 in #1072)
+⚠️ **At or near the cap:** `llm-router/src/messages.rs` **453** (+48 in #1075), `main/audit_sink.rs` **500**, `worker_stderr/report/delivery/tests.rs` **500**,
+`polled_driver.rs` **498**, `polled_driver/replies.rs` **478**, `core/tests/router_agent_mock_e2e.rs` **500** (+49 in #1072; new tests go in
+`router_agent_mock_e2e/no_text.rs`)
 — split before the next change grows them.
 Per-PR growth history: the [`785` snapshot](archive/handover_20260929_785_pre-prune.md).
 

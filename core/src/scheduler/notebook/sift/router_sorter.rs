@@ -40,14 +40,18 @@ impl Sorter for RouterAgent {
             timeout: Some(ceiling::call_timeout(self.router.timeout(), ctx.deadline, std::time::Instant::now())),
         };
         let resp = self.router.send(&req).await?;
-        let reply = sorter_reply(resp.choices.first().map(|c| (c.message.content.as_str(), c.finish_reason.as_deref())));
+        let first = resp.choices.first();
+        let mut reply = sorter_reply(first.map(|c| (c.message.content.as_str(), c.finish_reason.as_deref())));
+        // What came in the text's place (`refusal`, `tool_calls`; issue 1074)
+        // is the reason: its name only, as the reply's words stay out of the
+        // log and the row. A blank reply that was cut off stays `CutOff`.
+        if let (ReplyEnd::Empty, Some((what, _))) = (reply.end, first.and_then(|c| c.message.instead_of_text())) {
+            reply.end = ReplyEnd::Instead(what);
+        }
         // No choice, no text, or a reply cut off at `max_tokens`: none stops
         // the sift. `sift.finished` counts them (`undecided_reasons`, #1037).
         if reply.end != ReplyEnd::Whole {
-            // What came in the text's place (`refusal`, `tool_calls`; issue
-            // 1074): its name only, as the reply's words stay out of the log.
-            let instead = resp.choices.first().and_then(|c| c.message.instead_of_text()).map(|(what, _)| what);
-            tracing::warn!(task_id = ctx.task_id, end = ?reply.end, ?instead, max_tokens = SORTER_MAX_TOKENS, "sift: the sorter gave no whole reply");
+            tracing::warn!(task_id = ctx.task_id, end = ?reply.end, max_tokens = SORTER_MAX_TOKENS, "sift: the sorter gave no whole reply");
         }
         Ok(reply)
     }

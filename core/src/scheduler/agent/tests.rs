@@ -93,8 +93,9 @@ fn only_a_blank_length_decode_failure_is_cut_off_blank() {
 }
 
 /// #926 and issue 1074: a response with nothing to read says what it held
-/// instead, and that sentence is the failed row's `error`. A blank reply
-/// with nothing beside it is still the loop's plain empty answer.
+/// instead, and that sentence (after `plan decode failed: `) is the failed
+/// row's `error`. A blank reply with nothing beside it is still the loop's
+/// plain empty answer.
 #[test]
 fn a_response_with_no_text_names_what_came_instead() {
     let choice = |message: serde_json::Value| -> kastellan_llm_router::messages::ChatChoice {
@@ -111,12 +112,19 @@ fn a_response_with_no_text_names_what_came_instead() {
     assert_eq!(reply_text(Some(&said)), Ok("{\"answer\": \"x\"}".to_string()));
 }
 
-/// Issue 1074: the refusal's error is still an empty completion, so the
-/// turn is asked again once as before; only its words are new.
+/// The daemon log holds the key's name, never the model's words: a
+/// `reply_text` error is cut there wherever it sits in a longer text, and
+/// every other text is whole.
 #[test]
-fn a_refusal_is_still_an_empty_completion() {
-    let detail = "the backend sent no text, but `refusal`: no".to_string();
-    let e = AgentError::Decode { detail, raw: String::new(), usage: Default::default(), latency_ms: 0 };
-    assert!(e.is_empty_completion());
-    assert_eq!(e.to_string(), "plan decode failed: the backend sent no text, but `refusal`: no");
+fn the_log_form_of_a_no_text_error_ends_at_the_keys_name() {
+    let message = serde_json::json!({"role": "assistant", "content": null, "refusal": "the `secret` words\nline two"});
+    let choice: kastellan_llm_router::messages::ChatChoice =
+        serde_json::from_value(serde_json::json!({"message": message, "finish_reason": "stop"})).unwrap();
+    let e = reply_text(Some(&choice)).unwrap_err();
+    assert_eq!(for_log(&e), "the backend sent no text, but `refusal`");
+    let detail = format!("It was asked again. [llm: plan decode failed: {e}]");
+    assert_eq!(for_log(&detail), "It was asked again. [llm: plan decode failed: the backend sent no text, but `refusal`");
+    for whole in ["plan decode failed: no `tick`", "the backend returned no choices", ""] {
+        assert_eq!(for_log(whole), whole);
+    }
 }

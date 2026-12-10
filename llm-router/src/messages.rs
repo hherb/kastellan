@@ -53,9 +53,10 @@ pub enum ChatRole {
 pub struct ChatMessage {
     pub role: ChatRole,
     /// The message text. A backend's `"content": null` or missing `content`
-    /// (sent when all output went to reasoning) reads as `""` (#939): it is
-    /// an empty answer, which callers already handle, not a response that
-    /// fails to decode. Always written as a string.
+    /// (sent when all output went to reasoning, and beside a refusal or a
+    /// tool call: see [`ChatMessage::instead_of_text`]) reads as `""` (#939):
+    /// it is an empty answer, which callers already handle, not a response
+    /// that fails to decode. Always written as a string.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub content: String,
 
@@ -80,21 +81,24 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing)]
     pub reasoning_content: Option<String>,
 
-    /// OpenAI's refusal text, sent beside a `null` content. Deserialise-only,
-    /// like `reasoning`. Read through [`ChatMessage::instead_of_text`].
+    /// OpenAI's refusal, sent beside a `null` content: a string there.
+    /// Typed loosely, as it is only ever reported: a backend sending another
+    /// shape must not fail a response whose `content` is good.
+    /// Deserialise-only, like `reasoning`. Read through
+    /// [`ChatMessage::instead_of_text`].
     #[serde(default, skip_serializing)]
-    pub refusal: Option<String>,
+    pub refusal: Option<serde_json::Value>,
 
     /// Tool calls, sent beside a `null` content. Kastellan never asks for
-    /// any, so a backend sending them is misconfigured (a chat template that
-    /// emits them unasked). Kept as raw JSON only so that can be said:
-    /// nothing runs them. Deserialise-only. Read through
-    /// [`ChatMessage::instead_of_text`].
+    /// any, so these came unasked (a chat template emitting them, or a
+    /// server lifting the model's markup into the key). Kept as raw JSON
+    /// only so that can be said: nothing runs them. Deserialise-only. Read
+    /// through [`ChatMessage::instead_of_text`].
     #[serde(default, skip_serializing)]
     pub tool_calls: Option<serde_json::Value>,
 }
 
-/// Longest head of a refusal or of a tool call's JSON that
+/// Longest head of a refusal or of the `tool_calls` value's JSON that
 /// [`ChatMessage::instead_of_text`] returns, in chars. It ends up in an
 /// error text and an audit row, which need the kind and the gist, not the
 /// whole.
@@ -130,26 +134,27 @@ impl ChatMessage {
 
     /// What a message with no text carried in its place (issue 1074): the
     /// key's name (`"refusal"` or `"tool_calls"`) and the first
-    /// [`INSTEAD_OF_TEXT_HEAD_CHARS`] chars of its value. `None` when the
-    /// message has text (the text is the reply) or carried neither; a
-    /// `null` or empty value counts as neither. A refusal wins over tool
-    /// calls. Pure.
+    /// [`INSTEAD_OF_TEXT_HEAD_CHARS`] chars of its value (a string's text,
+    /// anything else's JSON). `None` when the message has text (the text is
+    /// the reply) or carried neither; a `null`, a blank string and an empty
+    /// array count as neither. A refusal wins over tool calls. Pure.
     ///
     /// Since #939 a `null` content reads as `""`, so without this a refusal
     /// reads as "the model said nothing" and its words are lost.
     pub fn instead_of_text(&self) -> Option<(&'static str, String)> {
+        use serde_json::Value;
         if !self.content.trim().is_empty() {
             return None;
         }
-        let head = |s: &str| s.chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect::<String>();
-        if let Some(refusal) = self.refusal.as_deref().filter(|r| !r.trim().is_empty()) {
-            return Some(("refusal", head(refusal)));
-        }
-        match &self.tool_calls {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::Array(calls)) if calls.is_empty() => None,
-            Some(calls) => Some(("tool_calls", head(&calls.to_string()))),
-        }
+        [("refusal", &self.refusal), ("tool_calls", &self.tool_calls)].into_iter().find_map(|(what, value)| {
+            let said = match value.as_ref()? {
+                Value::Null => return None,
+                Value::String(s) => s.clone(),
+                Value::Array(a) if a.is_empty() => return None,
+                other => other.to_string(),
+            };
+            (!said.trim().is_empty()).then(|| (what, said.chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect()))
+        })
     }
 }
 

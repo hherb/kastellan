@@ -375,9 +375,10 @@ fn response_decodes_fingerprint_reasoning_and_reasoning_tokens() {
     );
 }
 
-/// #939: `"content": null` and a missing `content` both mean "the model said
-/// nothing" (OpenAI-compatible backends send either when all output went to
-/// reasoning). Both read as `""`, so one response does not fail to decode.
+/// #939: `"content": null` and a missing `content` both mean "the model sent
+/// no text" (OpenAI-compatible backends send either when all output went to
+/// reasoning, and beside a refusal or a tool call). Both read as `""`, so
+/// one response does not fail to decode.
 #[test]
 fn a_null_or_missing_content_reads_as_empty() {
     for wire in [json!({"role": "assistant", "content": null}), json!({"role": "assistant"})] {
@@ -426,6 +427,20 @@ fn a_message_with_no_text_says_what_it_carried_instead() {
     let long = "é".repeat(INSTEAD_OF_TEXT_HEAD_CHARS + 50);
     let (_, head) = read(json!({"role": "assistant", "content": null, "refusal": long})).unwrap();
     assert_eq!(head, "é".repeat(INSTEAD_OF_TEXT_HEAD_CHARS));
+    // The `tool_calls` head is capped too.
+    let long_calls = json!([{"function": {"name": "search", "arguments": "a".repeat(INSTEAD_OF_TEXT_HEAD_CHARS)}}]);
+    let (_, head) = read(json!({"role": "assistant", "content": null, "tool_calls": long_calls})).unwrap();
+    assert_eq!(head, long_calls.to_string().chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect::<String>());
+    // A refusal that is not a string is reported as its JSON, and never
+    // fails a message whose text is good (the key is only ever reported).
+    assert_eq!(
+        read(json!({"role": "assistant", "content": null, "refusal": {"reason": "policy"}})),
+        Some(("refusal", r#"{"reason":"policy"}"#.to_string()))
+    );
+    for odd in [json!({"reason": "policy"}), json!(42), json!(false)] {
+        let m: ChatMessage = serde_json::from_value(json!({"role": "assistant", "content": "{}", "refusal": odd})).unwrap();
+        assert_eq!((m.content.as_str(), m.instead_of_text()), ("{}", None));
+    }
     // Read only: a message handed back in a later request carries neither.
     let m: ChatMessage = serde_json::from_value(json!({"role": "assistant", "content": "", "refusal": refusal, "tool_calls": calls})).unwrap();
     assert_eq!(serde_json::to_value(m).unwrap(), json!({"role": "assistant", "content": ""}));

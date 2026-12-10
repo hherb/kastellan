@@ -32,6 +32,10 @@ pub enum ReplyEnd {
     /// (a backend whose whole output went to reasoning sends this). Counted
     /// apart from a reply that said something unreadable (issue 1073).
     Empty,
+    /// As [`ReplyEnd::Empty`], but the message carried this key in the
+    /// text's place: `refusal` or `tool_calls` (issue 1074). The key's name
+    /// is the reason counted; its words are kept nowhere.
+    Instead(&'static str),
 }
 
 impl ReplyEnd {
@@ -44,6 +48,7 @@ impl ReplyEnd {
             ReplyEnd::CutOff => "length",
             ReplyEnd::Whole => "unparsed",
             ReplyEnd::Empty => "empty",
+            ReplyEnd::Instead(what) => what,
         }
     }
 }

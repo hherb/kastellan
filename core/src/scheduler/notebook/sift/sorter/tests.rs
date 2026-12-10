@@ -102,6 +102,6 @@ fn a_blank_sorter_reply_that_was_not_cut_off_is_empty() {
 
 #[test]
 fn the_undecided_reasons_are_the_words_the_audit_row_carries() {
-    let words = [ReplyEnd::NoChoice, ReplyEnd::CutOff, ReplyEnd::Whole, ReplyEnd::Empty].map(ReplyEnd::undecided_reason);
-    assert_eq!(words, ["no_choice", "length", "unparsed", "empty"]);
+    let ends = [ReplyEnd::NoChoice, ReplyEnd::CutOff, ReplyEnd::Whole, ReplyEnd::Empty, ReplyEnd::Instead("refusal")];
+    assert_eq!(ends.map(ReplyEnd::undecided_reason), ["no_choice", "length", "unparsed", "empty", "refusal"]);
 }
