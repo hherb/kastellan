@@ -10,7 +10,7 @@
 
 use thiserror::Error;
 
-use kastellan_llm_router::messages::{ChatMessage, ChatRequest};
+use kastellan_llm_router::messages::{is_blank, ChatMessage, ChatRequest};
 use kastellan_llm_router::{Router, RouterError, ThinkingPolicy};
 
 use super::inner_loop::{ceiling, TaskContext};
@@ -50,14 +50,18 @@ impl AgentError {
     }
 
     /// The model returned no content, and not because it ran out of room
-    /// (#923 saw `stop` with thinking off), or sent a refusal or a tool call
-    /// in its place ([`reply_text`]). Unlike a non-JSON answer this may be
-    /// transient, so it is worth one plain retry. A blank `length`
-    /// answer is excluded: it ran out of room, which a plain retry does not
-    /// give it (on a thinking turn, #1047 asks it again without thinking).
+    /// (#923 saw `stop` with thinking off). Unlike a non-JSON answer this may
+    /// be transient, so it is worth one plain retry. Two blank answers are
+    /// excluded. One cut off at `length` ran out of room, which a plain retry
+    /// does not give it (on a thinking turn, #1047 asks it again without
+    /// thinking). One with a refusal or a tool call in the text's place
+    /// ([`Self::sent_instead_of_text`], issue 1076) is the model's, or its
+    /// chat template's, answer to this request: the same request meets it
+    /// again.
     pub fn is_empty_completion(&self) -> bool {
         matches!(self, AgentError::Decode { raw, usage, .. }
-            if raw.trim().is_empty() && usage.finish_reason.as_deref() != Some("length"))
+            if is_blank(raw) && usage.finish_reason.as_deref() != Some("length"))
+            && self.sent_instead_of_text().is_none()
     }
 
     /// The backend cut the reply off at `max_tokens` (`finish_reason:
@@ -74,7 +78,20 @@ impl AgentError {
     /// request lacks.
     pub fn is_blank_cut_off(&self) -> bool {
         matches!(self, AgentError::Decode { raw, usage, .. }
-            if raw.trim().is_empty() && usage.finish_reason.as_deref() == Some("length"))
+            if is_blank(raw) && usage.finish_reason.as_deref() == Some("length"))
+    }
+
+    /// The key a reply with no text carried in the text's place (`refusal`
+    /// or `tool_calls`), read back from [`reply_text`]'s error. `None` for
+    /// every other error, a response with no choices included.
+    ///
+    /// Read from the text, not a field: `AgentError::Decode` has no room for
+    /// one under clippy's `result_large_err`.
+    pub fn sent_instead_of_text(&self) -> Option<&str> {
+        match self {
+            AgentError::Decode { detail, .. } => detail.strip_prefix(NO_TEXT_BUT)?.split_once('`').map(|(key, _)| key),
+            _ => None,
+        }
     }
 
     /// The model's reply, when it is one the #945 re-ask can use: something
@@ -83,7 +100,7 @@ impl AgentError {
     pub fn non_plan_answer(&self) -> Option<&str> {
         match self {
             AgentError::Decode { raw, usage, .. }
-                if !raw.trim().is_empty() && usage.finish_reason.as_deref() != Some("length") =>
+                if !is_blank(raw) && usage.finish_reason.as_deref() != Some("length") =>
             {
                 Some(raw)
             }
@@ -312,9 +329,16 @@ fn reply_text(first: Option<&kastellan_llm_router::messages::ChatChoice>) -> Res
         return Err("the backend returned no choices".to_string());
     };
     match first.message.instead_of_text() {
-        Some((what, head)) => Err(format!("{NO_TEXT_BUT}{what}`: {head}")),
+        Some((what, head)) => Err(no_text_detail(what, &head)),
         None => Ok(first.message.content.clone()),
     }
+}
+
+/// [`reply_text`]'s error for a message with no text: `what` is the key
+/// sent in its place, `head` the start of its value (model text). One
+/// spelling, so the test harness's scripted refusal is the real one.
+pub(crate) fn no_text_detail(what: &str, head: &str) -> String {
+    format!("{NO_TEXT_BUT}{what}`: {head}")
 }
 
 /// Opens [`reply_text`]'s error for a message with no text. The key's name

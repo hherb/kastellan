@@ -143,6 +143,26 @@ fn a_non_plan_answer_is_said_in_words_with_the_decode_error_last() {
     assert!(d.ends_with(&format!("[llm: {raw}]")), "{d}");
 }
 
+// ── no_text_failure_detail (issue 1076) ───────────────────────────────────
+
+/// A refusal was described as "an empty answer" that the user "can ask
+/// again"; asking again refuses again. Neither wording invites it.
+#[test]
+fn a_refusal_and_an_unasked_tool_call_are_said_as_what_they_are() {
+    let raw = "plan decode failed: the backend sent no text, but `refusal`: I can't help with that";
+    let d = no_text_failure_detail("refusal", raw);
+    assert!(d.starts_with("The language model refused to answer, so this task produced none."), "{d}");
+    assert!(d.ends_with(&format!("[llm: {raw}]")), "{d}");
+    let raw = "plan decode failed: the backend sent no text, but `tool_calls`: [{}]";
+    let t = no_text_failure_detail("tool_calls", raw);
+    assert!(t.starts_with("The language model's backend sent a tool call where its answer should be"), "{t}");
+    assert!(t.contains("chat template"), "the operator is told where to look: {t}");
+    assert!(t.ends_with(&format!("[llm: {raw}]")), "{t}");
+    for d in [d, t] {
+        assert!(!d.contains("empty answer") && !d.contains("ask again"), "{d}");
+    }
+}
+
 // ── forced_synthesis_no_answer_detail / formulate_failed_payload ─────────
 
 #[test]

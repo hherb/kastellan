@@ -16,10 +16,10 @@ fn no_text_body(beside: &str, finish_reason: &str) -> String {
 }
 
 /// The planner's turn: the error names the key and holds the refusal's
-/// words, and it is still an empty completion (asked again once) that keeps
-/// the response's cost.
+/// words, keeps the response's cost, and is not an empty completion: the
+/// same request is not sent again (issue 1076).
 #[tokio::test]
-async fn a_refusal_is_an_empty_completion_that_names_it() {
+async fn a_refusal_is_a_failed_call_that_names_it_and_is_not_asked_again() {
     let body = no_text_body(r#""refusal": "I can't help with that""#, "stop");
     let (base_url, _served_rx, _mock_join) = spawn_one_shot_mock(CannedResponse::ok_json(body)).await;
     let agent = RouterAgent::new(
@@ -33,7 +33,8 @@ async fn a_refusal_is_an_empty_completion_that_names_it() {
         .notebook_turn(&ctx(), &|_| "the turn".to_string(), None, ThinkingPolicy::RouterDefault)
         .await
         .expect_err("a refusal is no reply");
-    assert!(err.is_empty_completion(), "asked again once, like any empty answer: {err:?}");
+    assert_eq!(err.sent_instead_of_text(), Some("refusal"), "{err:?}");
+    assert!(!err.is_empty_completion(), "a refusal is not asked again: {err:?}");
     assert_eq!(err.to_string(), "plan decode failed: the backend sent no text, but `refusal`: I can't help with that");
     let (usage, _, raw) = err.completion().expect("the response's cost is kept");
     assert_eq!((usage.completion_tokens, raw), (Some(7), ""));
@@ -41,7 +42,9 @@ async fn a_refusal_is_an_empty_completion_that_names_it() {
 
 /// The sorter: the key's name is how the reply ended (the reason
 /// `sift.finished` counts), a blank reply with nothing beside it is `Empty`,
-/// and one cut off at `max_tokens` is `CutOff` whatever came beside it.
+/// and one cut off at `max_tokens` is `CutOff` whatever came beside it. A
+/// blank reply the backend filtered says `content_filter` (issue 1077),
+/// unless a key says more.
 #[tokio::test]
 async fn a_sorter_reply_with_no_text_ends_as_what_came_instead() {
     let refusal = r#""refusal": "no""#;
@@ -50,6 +53,8 @@ async fn a_sorter_reply_with_no_text_ends_as_what_came_instead() {
         (r#""tool_calls": [{"id": "c1"}]"#, "tool_calls", ReplyEnd::Instead("tool_calls")),
         (r#""refusal": null"#, "stop", ReplyEnd::Empty),
         (refusal, "length", ReplyEnd::CutOff),
+        (r#""refusal": null"#, "content_filter", ReplyEnd::Instead("content_filter")),
+        (refusal, "content_filter", ReplyEnd::Instead("refusal")),
     ] {
         let body = no_text_body(beside, finish_reason);
         let (base_url, _served_rx, _mock_join) = spawn_one_shot_mock(CannedResponse::ok_json(body.clone())).await;

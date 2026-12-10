@@ -1,6 +1,6 @@
 //! One notebook turn's model call, checked, with its recoveries ([`ask`]).
 
-use kastellan_llm_router::ThinkingPolicy;
+use kastellan_llm_router::{messages::is_blank, ThinkingPolicy};
 use sqlx::PgPool;
 
 use super::formulator::NotebookFormulator;
@@ -183,8 +183,10 @@ pub(super) async fn ask(
             } else if matches!(&e, AgentError::Decode { detail, .. } if detail == MUST_ANSWER) {
                 let work = llm_failure::GatheredWork::from_plans(&ctx.plans);
                 llm_failure::answer_turn_call_detail(guard.exhausted, guard.answer_turn, &work, ctx.max_plans, &e.to_string())
+            } else if let Some(key) = e.sent_instead_of_text() {
+                llm_failure::no_text_failure_detail(key, &e.to_string())
             } else if let AgentError::Decode { raw, .. } = &e {
-                llm_failure::decode_failure_detail(raw.trim().is_empty(), &e.to_string())
+                llm_failure::decode_failure_detail(is_blank(raw), &e.to_string())
             } else {
                 format!("llm: {e}")
             };

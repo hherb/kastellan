@@ -93,11 +93,25 @@ fn a_sorter_reply_carries_how_it_ended() {
 /// cut off stays `CutOff`: its budget went to thinking the backend hid.
 #[test]
 fn a_blank_sorter_reply_that_was_not_cut_off_is_empty() {
-    for (text, finish) in [("", Some("stop")), (" \n\t", Some("stop")), ("", None), ("", Some("tool_calls"))] {
+    for (text, finish) in [("", Some("stop")), (" \n\t", Some("stop")), ("", None), ("", Some("tool_calls")), ("\u{200B}", Some("stop"))] {
         assert_eq!(sorter_reply(Some((text, finish))).end, ReplyEnd::Empty, "{text:?} {finish:?}");
     }
     assert_eq!(sorter_reply(Some(("", Some("length")))).end, ReplyEnd::CutOff);
     assert_eq!(sorter_reply(Some((" \n", Some("length")))).end, ReplyEnd::CutOff);
+    assert_eq!(sorter_reply(Some(("\u{200B}", Some("length")))).end, ReplyEnd::CutOff);
+}
+
+/// Issue 1077: a backend that filters a reply sends no text and
+/// `finish_reason: "content_filter"`, often with no `refusal` key. Counted
+/// as `empty`, a sift whose every reply was filtered could not be told from
+/// one whose model said nothing. Text that came through is still a reply.
+#[test]
+fn a_blank_sorter_reply_that_was_filtered_says_so() {
+    for text in ["", " \n", "\u{FEFF}"] {
+        assert_eq!(sorter_reply(Some((text, Some("content_filter")))).end, ReplyEnd::Instead("content_filter"), "{text:?}");
+    }
+    assert_eq!(sorter_reply(Some(("{\"keep\": false}", Some("content_filter")))).end, ReplyEnd::Whole);
+    assert_eq!(ReplyEnd::Instead("content_filter").undecided_reason(), "content_filter");
 }
 
 #[test]

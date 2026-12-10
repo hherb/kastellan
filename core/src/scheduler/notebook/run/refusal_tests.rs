@@ -1,6 +1,8 @@
 //! A refused answer and the reviewer's verdict on it (#993: ported from the
 //! retired classic loop). The precedence is the shared
 //! `execute::review_and_dispatch`'s; these pin that the notebook reaches it.
+//! Last, the other refusal: a backend's `refusal` key in place of any reply
+//! (issue 1076), which is a failed call, not an answer.
 //! Each runs on the cluster `super::tests::the_notebook_loop` brings up.
 
 use serde_json::json;
@@ -87,4 +89,30 @@ pub(super) async fn a_block_on_a_refused_answer_does_not_loop(pool: &sqlx::PgPoo
     let verdicts = rows(pool, r.task_id, "cassandra:chain", "verdict").await;
     assert_eq!(verdicts.len(), 1, "{verdicts:#?}");
     assert_eq!(verdicts[0]["verdict_kind"], "block");
+}
+
+/// Issue 1076: a backend that refuses a turn sends no text and a `refusal`.
+/// It was asked again with the same request and then described as "an empty
+/// answer" the user "can ask again". It is one failed call, not sent again,
+/// and the task's failure says the model refused.
+pub(super) async fn a_backends_refusal_fails_the_task_in_words_and_is_not_asked_again(pool: &sqlx::PgPool) {
+    let script = Script::raw(&[
+        json!({"steps": steps(&[1]), "call": call(1, "a")}).to_string(),
+        REFUSED.into(),
+        json!({"tick": tick(1, "A"), "answer": {"body": "never asked for"}}).to_string(),
+    ]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    match &r.result.outcome {
+        Outcome::Failed(d) => {
+            assert!(d.starts_with("The language model refused to answer"), "{d}");
+            assert!(d.ends_with("[llm: plan decode failed: the backend sent no text, but `refusal`: I can't help with that]"), "{d}");
+            assert!(!d.contains("empty answer") && !d.contains("ask again"), "{d}");
+        }
+        o => panic!("expected Failed, got {o:?}"),
+    }
+    assert_eq!(script.messages().len(), 2, "the refused turn is not sent again");
+    assert_eq!(r.result.failed_llm_calls, 1);
+    let failed = rows(pool, r.task_id, "agent", "plan.formulate_failed").await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["retry"], false, "{failed:?}");
 }

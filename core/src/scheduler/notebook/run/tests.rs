@@ -94,6 +94,7 @@ async fn the_notebook_loop() {
     super::refusal_tests::a_reviewer_constitutional_block_wins_over_a_refusal(&pool).await;
     super::refusal_tests::a_block_on_a_refused_answer_does_not_loop(&pool).await;
     super::refusal_tests::an_answer_row_carries_refused_as_null(&pool).await;
+    super::refusal_tests::a_backends_refusal_fails_the_task_in_words_and_is_not_asked_again(&pool).await;
     super::agent_raised_tests::an_answers_l1_insight_reaches_the_runner(&pool).await;
     super::agent_raised_tests::a_refused_answers_l1_insight_is_dropped(&pool).await;
     super::agent_raised_tests::a_rewritten_answer_keeps_only_its_own_insight(&pool).await;
@@ -555,7 +556,9 @@ async fn an_empty_completion_is_asked_again_once(pool: &sqlx::PgPool) {
     assert_eq!(*script.thinking.lock().unwrap(), [Allow, RouterDefault, RouterDefault]);
     assert_eq!(script.messages()[1], script.messages()[2], "the same turn, asked again");
 
-    let script = Script::raw(&["".into(), "".into()]);
+    // Issue 1077: a reply of one zero-width space is a blank one too, asked
+    // again as it was and never shown back to the model as its own reply.
+    let script = Script::raw(&["\u{200B}".into(), "\u{FEFF}".into()]);
     let r = run(pool, &script, new_task(pool, 5).await).await;
     match &r.result.outcome {
         Outcome::Failed(d) => assert!(d.contains("returned an empty answer"), "{d}"),

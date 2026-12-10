@@ -2,6 +2,7 @@
 //! item contain what the question asks for?" — and, if yes, the named fields.
 
 use async_trait::async_trait;
+use kastellan_llm_router::messages::is_blank;
 use serde_json::Value;
 
 use crate::scheduler::agent::AgentError;
@@ -32,9 +33,11 @@ pub enum ReplyEnd {
     /// (a backend whose whole output went to reasoning sends this). Counted
     /// apart from a reply that said something unreadable (issue 1073).
     Empty,
-    /// As [`ReplyEnd::Empty`], but the message carried this key in the
-    /// text's place: `refusal` or `tool_calls` (issue 1074). The key's name
-    /// is the reason counted; its words are kept nowhere.
+    /// As [`ReplyEnd::Empty`], but the backend said why there is no text:
+    /// the message carried this key in the text's place (`refusal` or
+    /// `tool_calls`, issue 1074), or the reply ended on this
+    /// `finish_reason` (`content_filter`, issue 1077). The name is the
+    /// reason counted; a refusal's words are kept nowhere.
     Instead(&'static str),
 }
 
@@ -68,7 +71,12 @@ pub(crate) fn sorter_reply(choice: Option<(&str, Option<&str>)>) -> SorterReply 
         None => SorterReply { text: String::new(), end: ReplyEnd::NoChoice },
         Some((text, Some("length"))) => SorterReply { text: text.into(), end: ReplyEnd::CutOff },
         // Blank and cut off is `CutOff` above: its budget went to hidden thinking.
-        Some((text, _)) if text.trim().is_empty() => SorterReply { text: text.into(), end: ReplyEnd::Empty },
+        // Blank and filtered: counted as `empty`, a sift whose every reply the
+        // backend filtered reads as a model that said nothing (issue 1077).
+        Some((text, Some("content_filter"))) if is_blank(text) => {
+            SorterReply { text: text.into(), end: ReplyEnd::Instead("content_filter") }
+        }
+        Some((text, _)) if is_blank(text) => SorterReply { text: text.into(), end: ReplyEnd::Empty },
         Some((text, _)) => SorterReply { text: text.into(), end: ReplyEnd::Whole },
     }
 }
