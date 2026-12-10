@@ -423,6 +423,9 @@ fn a_message_with_no_text_says_what_it_carried_instead() {
     }
     // Text is the reply, whatever came beside it.
     assert_eq!(read(json!({"role": "assistant", "content": "{}", "refusal": refusal, "tool_calls": calls})), None);
+    // Issue 1077: invisible characters are no text, in the content and in the refusal.
+    assert_eq!(read(json!({"role": "assistant", "content": "\u{200B}", "refusal": refusal})), Some(("refusal", refusal.to_string())));
+    assert_eq!(read(json!({"role": "assistant", "content": "", "refusal": "\u{FEFF}"})), None);
     // The head is counted in chars, so a multi-byte text is cut on a boundary.
     let long = "é".repeat(INSTEAD_OF_TEXT_HEAD_CHARS + 50);
     let (_, head) = read(json!({"role": "assistant", "content": null, "refusal": long})).unwrap();
@@ -444,4 +447,17 @@ fn a_message_with_no_text_says_what_it_carried_instead() {
     // Read only: a message handed back in a later request carries neither.
     let m: ChatMessage = serde_json::from_value(json!({"role": "assistant", "content": "", "refusal": refusal, "tool_calls": calls})).unwrap();
     assert_eq!(serde_json::to_value(m).unwrap(), json!({"role": "assistant", "content": ""}));
+}
+
+/// Issue 1077: `str::trim` keeps the zero-width characters, so a reply of
+/// one U+200B read as text, was shown back to the model as its own reply,
+/// and hid a refusal beside it. It says nothing.
+#[test]
+fn text_of_only_whitespace_and_invisible_characters_is_blank() {
+    for blank in ["", " \n\t", "\u{200B}", "\u{FEFF}", " \u{200C}\u{200D}\u{2060}\n", "\u{00A0}"] {
+        assert!(is_blank(blank), "{blank:?}");
+    }
+    for said in ["x", "\u{200B}x", "null", "{}"] {
+        assert!(!is_blank(said), "{said:?}");
+    }
 }

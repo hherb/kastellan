@@ -104,6 +104,14 @@ pub struct ChatMessage {
 /// whole.
 pub const INSTEAD_OF_TEXT_HEAD_CHARS: usize = 200;
 
+/// Whether `text` says nothing: empty, or only whitespace and the invisible
+/// characters `str::trim` keeps (zero-width space and joiners, word joiner,
+/// byte-order mark; issue 1077). The planner's and the sorter's "did the
+/// model say anything?" tests all use this one, so they cannot disagree. Pure.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'))
+}
+
 /// Read a string, taking JSON `null` as `""`. Any other type is still an error.
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
@@ -137,13 +145,14 @@ impl ChatMessage {
     /// [`INSTEAD_OF_TEXT_HEAD_CHARS`] chars of its value (a string's text,
     /// anything else's JSON). `None` when the message has text (the text is
     /// the reply) or carried neither; a `null`, a blank string and an empty
-    /// array count as neither. A refusal wins over tool calls. Pure.
+    /// array count as neither. Blank is [`is_blank`]: a content of one
+    /// zero-width space is no text. A refusal wins over tool calls. Pure.
     ///
     /// Since #939 a `null` content reads as `""`, so without this a refusal
     /// reads as "the model said nothing" and its words are lost.
     pub fn instead_of_text(&self) -> Option<(&'static str, String)> {
         use serde_json::Value;
-        if !self.content.trim().is_empty() {
+        if !is_blank(&self.content) {
             return None;
         }
         [("refusal", &self.refusal), ("tool_calls", &self.tool_calls)].into_iter().find_map(|(what, value)| {
@@ -153,7 +162,7 @@ impl ChatMessage {
                 Value::Array(a) if a.is_empty() => return None,
                 other => other.to_string(),
             };
-            (!said.trim().is_empty()).then(|| (what, said.chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect()))
+            (!is_blank(&said)).then(|| (what, said.chars().take(INSTEAD_OF_TEXT_HEAD_CHARS).collect()))
         })
     }
 }

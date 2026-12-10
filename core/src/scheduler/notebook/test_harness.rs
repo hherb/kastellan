@@ -26,6 +26,9 @@ pub(crate) use crate::scheduler::notebook::sift::config::SiftConfig;
 use crate::scheduler::notebook::sift::sorter::{sorter_reply, Sorter, SorterReply};
 
 pub(crate) const RUNAWAY: &str = "<runaway>";
+/// A scripted reply that is the backend's refusal: no text, a `refusal` key
+/// in its place (issue 1076). Not the model's own refused *answer*.
+pub(crate) const REFUSED: &str = "<refused>";
 /// A scripted reply that is a real request timeout ([`real_request_timeout`]).
 pub(crate) const TIMEOUT: &str = "<timeout>";
 /// A scripted sorter reply that is a response with no choice in it.
@@ -186,6 +189,11 @@ impl NotebookFormulator for Script {
         }
         if reply == TIMEOUT {
             return Err(real_request_timeout().await);
+        }
+        // `REFUSED` stands for a reply with no text and a `refusal` in its place.
+        if reply == REFUSED {
+            let detail = crate::scheduler::agent::no_text_detail("refusal", "I can't help with that");
+            return Err(AgentError::Decode { detail, raw: String::new(), usage: meta().usage, latency_ms: 0 });
         }
         // `RUNAWAY` stands for a reply cut off at `max_tokens` with nothing said.
         if reply == RUNAWAY {

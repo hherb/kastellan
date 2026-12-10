@@ -28,7 +28,9 @@
 //!
 //! An **empty completion** (#923: no content, and not cut off at `length`)
 //! is asked again once; a decode failure that still ends the task says so in
-//! words ([`decode_failure_detail`]). A **reply that cannot be used** (#945)
+//! words ([`decode_failure_detail`]). A reply with a **refusal or a tool
+//! call in the text's place** (issue 1076) is not asked again and has its
+//! own words ([`no_text_failure_detail`]). A **reply that cannot be used** (#945)
 //! is shown back to the model once with the reason, thinking suppressed. At
 //! most one retry of any kind per turn: a retry's own failure is never
 //! retried. Every other model error (an HTTP status, a refused connection, a
@@ -151,6 +153,24 @@ pub(crate) fn decode_failure_detail(empty: bool, decode_error: &str) -> String {
         "The language model answered with something that is not a plan, so this task produced none."
     };
     format!("{what} You can ask again. [llm: {decode_error}]")
+}
+
+/// The task's failure detail when the reply held no text but a refusal or a
+/// tool call in its place (issue 1076). Pure.
+///
+/// `key` is [`AgentError::sent_instead_of_text`]'s. Such a reply is not asked
+/// again, and neither wording invites the user to: a refusal is the model's
+/// answer to this request, and a tool call nobody asked for comes from the
+/// backend's chat template, which the same request meets again. The refusal's
+/// own words are in `decode_error`, last and in brackets.
+pub(crate) fn no_text_failure_detail(key: &str, decode_error: &str) -> String {
+    let what = if key == "refusal" {
+        "The language model refused to answer, so this task produced none."
+    } else {
+        "The language model's backend sent a tool call where its answer should be, so this task \
+         produced none. The operator should check the backend's chat template."
+    };
+    format!("{what} [llm: {decode_error}]")
 }
 
 /// The task's failure detail when the model's reply was cut off at

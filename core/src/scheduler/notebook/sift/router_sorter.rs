@@ -44,14 +44,27 @@ impl Sorter for RouterAgent {
         let mut reply = sorter_reply(first.map(|c| (c.message.content.as_str(), c.finish_reason.as_deref())));
         // What came in the text's place (`refusal`, `tool_calls`; issue 1074)
         // is the reason: its name only, as the reply's words stay out of the
-        // log and the row. A blank reply that was cut off stays `CutOff`.
-        if let (ReplyEnd::Empty, Some((what, _))) = (reply.end, first.and_then(|c| c.message.instead_of_text())) {
+        // log and the row. It says more than a `content_filter` ending, so it
+        // wins over one. A blank reply that was cut off stays `CutOff`.
+        if let (ReplyEnd::Empty | ReplyEnd::Instead(_), Some((what, _))) =
+            (reply.end, first.and_then(|c| c.message.instead_of_text()))
+        {
             reply.end = ReplyEnd::Instead(what);
         }
         // No choice, no text, or a reply cut off at `max_tokens`: none stops
         // the sift. `sift.finished` counts them (`undecided_reasons`, #1037).
+        // The line carries what tells two blanks apart (issue 1077): how the
+        // backend ended the reply, and how much it reasoned (a count, never
+        // the text).
         if reply.end != ReplyEnd::Whole {
-            tracing::warn!(task_id = ctx.task_id, end = ?reply.end, max_tokens = SORTER_MAX_TOKENS, "sift: the sorter gave no whole reply");
+            tracing::warn!(
+                task_id = ctx.task_id,
+                end = ?reply.end,
+                finish_reason = first.and_then(|c| c.finish_reason.as_deref()).unwrap_or("none"),
+                reasoning_chars = first.and_then(|c| c.message.reasoning_text()).map_or(0, |t| t.chars().count()),
+                max_tokens = SORTER_MAX_TOKENS,
+                "sift: the sorter gave no whole reply"
+            );
         }
         Ok(reply)
     }

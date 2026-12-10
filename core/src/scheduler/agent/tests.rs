@@ -31,6 +31,7 @@ fn only_a_blank_decode_failure_is_an_empty_completion() {
     };
     assert!(decode("").is_empty_completion());
     assert!(decode(" \n\t").is_empty_completion());
+    assert!(decode("\u{200B}").is_empty_completion(), "issue 1077: a zero-width space says nothing");
     assert!(!decode("Sure! Here is the plan").is_empty_completion());
     assert!(!decode("{").is_empty_completion());
     assert!(!AgentError::PromptMissing("p".into()).is_empty_completion());
@@ -66,6 +67,7 @@ fn only_a_complete_non_blank_decode_failure_is_a_non_plan_answer() {
     assert_eq!(decode(prose, Some("stop")).non_plan_answer(), Some(prose));
     assert_eq!(decode("{\"steps\": [}", None).non_plan_answer(), Some("{\"steps\": [}"));
     assert_eq!(decode(" \n", Some("stop")).non_plan_answer(), None);
+    assert_eq!(decode("\u{FEFF}", Some("stop")).non_plan_answer(), None, "issue 1077: nothing to show back");
     assert_eq!(decode(prose, Some("length")).non_plan_answer(), None);
     assert_eq!(AgentError::PromptMissing("p".into()).non_plan_answer(), None);
 }
@@ -86,6 +88,7 @@ fn only_a_blank_length_decode_failure_is_cut_off_blank() {
     };
     assert!(decode("", Some("length")).is_blank_cut_off());
     assert!(decode(" \n", Some("length")).is_blank_cut_off());
+    assert!(decode("\u{200B}", Some("length")).is_blank_cut_off());
     assert!(!decode("{\"steps\": [", Some("length")).is_blank_cut_off(), "cut off mid-reply");
     assert!(!decode("", Some("stop")).is_blank_cut_off(), "#923's empty completion");
     assert!(!decode("", None).is_blank_cut_off());
@@ -110,6 +113,28 @@ fn a_response_with_no_text_names_what_came_instead() {
     assert_eq!(reply_text(Some(&blank)), Ok(String::new()));
     let said = choice(serde_json::json!({"role": "assistant", "content": "{\"answer\": \"x\"}", "refusal": "ignored"}));
     assert_eq!(reply_text(Some(&said)), Ok("{\"answer\": \"x\"}".to_string()));
+    // Issue 1077: a zero-width content does not hide the refusal beside it.
+    let hidden = choice(serde_json::json!({"role": "assistant", "content": "\u{200B}", "refusal": "no"}));
+    assert_eq!(reply_text(Some(&hidden)), Err("the backend sent no text, but `refusal`: no".to_string()));
+}
+
+/// Issue 1076: a refusal, or a tool call sent unasked, is an answer of a
+/// kind, not a blank that may be transient. The error names the key, and it
+/// is not an empty completion, so the same request is not sent again. A
+/// response with no choices at all still is one (#926).
+#[test]
+fn a_reply_with_a_key_in_place_of_text_is_not_an_empty_completion() {
+    let decode = |detail: String| AgentError::Decode { detail, raw: String::new(), usage: Default::default(), latency_ms: 0 };
+    for key in ["refusal", "tool_calls"] {
+        let e = decode(no_text_detail(key, "the `model`'s words"));
+        assert_eq!(e.sent_instead_of_text(), Some(key));
+        assert!(!e.is_empty_completion(), "{key}: not asked again");
+    }
+    let no_choices = decode(reply_text(None).unwrap_err());
+    assert_eq!(no_choices.sent_instead_of_text(), None);
+    assert!(no_choices.is_empty_completion());
+    assert_eq!(decode("EOF while parsing".into()).sent_instead_of_text(), None);
+    assert_eq!(AgentError::PromptMissing("p".into()).sent_instead_of_text(), None);
 }
 
 /// The daemon log holds the key's name, never the model's words: a
