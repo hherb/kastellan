@@ -8,7 +8,7 @@ use super::reply::{keep_called_step, parse_reply, require_answer, validate, Note
 use super::sift;
 use super::state::NotebookState;
 use super::thinking::{self, TurnKind};
-use crate::scheduler::agent::{AgentError, FormulationMeta};
+use crate::scheduler::agent::{for_log, AgentError, FormulationMeta};
 use crate::scheduler::inner_loop::{ceiling::Exhausted, llm_failure, llm_failure::{Attempt, CallFacts}, TaskContext};
 
 /// What a notebook turn produced.
@@ -103,7 +103,7 @@ pub(super) async fn ask(
                 }
                 Err(e) => {
                     record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::SuppressedRetry).await;
-                    tracing::warn!(task_id = ctx.task_id, error = %e, "the table re-ask failed; the first answer is kept");
+                    tracing::warn!(task_id = ctx.task_id, error = %for_log(&e.to_string()), "the table re-ask failed; the first answer is kept");
                 }
             }
         }

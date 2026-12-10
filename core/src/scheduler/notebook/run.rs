@@ -54,7 +54,7 @@ use super::sift::{self, run::SiftRun, SIFT_TOOL};
 use super::thinking::{self, TurnKind};
 use crate::cassandra::review::ChainReviewStage;
 use crate::cassandra::types::{DataClass, Plan};
-use crate::scheduler::agent::FormulationMeta;
+use crate::scheduler::agent::{for_log, FormulationMeta};
 use crate::scheduler::inner_loop::execute::{self, ExecState, Executed};
 use crate::scheduler::inner_loop::{
     ceiling, turn_record_for, InnerLoopError,
@@ -198,7 +198,7 @@ pub(crate) async fn run_notebook_to_terminal(
                     Asked::Failed(detail) => detail.as_str(),
                     _ => "the rewrite ran out of time or room",
                 };
-                tracing::warn!(task_id = ctx.task_id, reason = %why, "notebook: the answer rewrite produced no answer; the draft is used");
+                tracing::warn!(task_id = ctx.task_id, reason = %for_log(why), "notebook: the answer rewrite produced no answer; the draft is used");
                 // The `answer_rewritten` row said the draft was set aside: this one says it was not.
                 audit_discarded_turn(pool, &ctx, "answer_rewrite_failed_draft_used", None, &d.1).await;
                 Asked::Reply(d)
@@ -215,7 +215,7 @@ pub(crate) async fn run_notebook_to_terminal(
         };
         let turn = match written {
             Some((r, why)) => {
-                tracing::warn!(task_id = ctx.task_id, reason = %why, "notebook: the forced-answer turn produced no answer; code wrote one from what was found");
+                tracing::warn!(task_id = ctx.task_id, reason = %for_log(&why), "notebook: the forced-answer turn produced no answer; code wrote one from what was found");
                 let m = super::partial::code_meta();
                 audit_discarded_turn(pool, &ctx, "forced_answer_failed_partial_used", None, &m).await;
                 Asked::Reply(Box::new((r, m)))

@@ -50,8 +50,9 @@ impl AgentError {
     }
 
     /// The model returned no content, and not because it ran out of room
-    /// (#923 saw `stop` with thinking off). Unlike a non-JSON answer this
-    /// may be transient, so it is worth one plain retry. A blank `length`
+    /// (#923 saw `stop` with thinking off), or sent a refusal or a tool call
+    /// in its place ([`reply_text`]). Unlike a non-JSON answer this may be
+    /// transient, so it is worth one plain retry. A blank `length`
     /// answer is excluded: it ran out of room, which a plain retry does not
     /// give it (on a thinking turn, #1047 asks it again without thinking).
     pub fn is_empty_completion(&self) -> bool {
@@ -246,14 +247,13 @@ impl RouterAgent {
         let latency_ms = start.elapsed().as_millis() as u64;
 
         let usage = kastellan_llm_router::CompletionStats::from_response(&resp);
-        // #926: a response with no choices used to read as one choice that
-        // said nothing. It is still an empty completion (the loop asks again
-        // once), but its `plan.formulate_failed` row now names what came back.
-        let Some(first) = resp.choices.first() else {
-            let detail = "the backend returned no choices".to_string();
-            return Err(AgentError::Decode { detail, raw: String::new(), usage, latency_ms });
+        // No text to read is still a blank reply to the loop (asked again as
+        // any blank reply is), but its `plan.formulate_failed` row names what
+        // came back.
+        let raw = match reply_text(resp.choices.first()) {
+            Ok(raw) => raw,
+            Err(detail) => return Err(AgentError::Decode { detail, raw: String::new(), usage, latency_ms }),
         };
-        let raw = first.message.content.clone();
 
         // recall_count is `usize` → `u32` via `as`; the cap_and_split
         // helper bounds the row count to L_RECALL_CAP_BYTES/min-body
@@ -291,6 +291,43 @@ impl RouterAgent {
         };
         Ok((raw, meta))
     }
+}
+
+/// The reply text of a response's first choice, or, as the `Err`, what the
+/// backend sent in place of any text. Pure.
+///
+/// - No choice at all (#926): it used to read as one choice that said
+///   nothing, and its failed row could not be told from that.
+/// - A blank text beside a `refusal` or `tool_calls` (issue 1074): since
+///   #939 a `null` content reads as `""`, so a refusal read as an empty
+///   answer and no row or log line held its words. The `Err` carries the
+///   key's name and the head of its value (model text, capped at
+///   [`INSTEAD_OF_TEXT_HEAD_CHARS`](kastellan_llm_router::messages::INSTEAD_OF_TEXT_HEAD_CHARS)).
+///   The head is for the audit row and the task's failure detail; a log line
+///   takes the error through [`for_log`].
+///
+/// A blank text with neither is `Ok("")`: the loop's own empty answer.
+fn reply_text(first: Option<&kastellan_llm_router::messages::ChatChoice>) -> Result<String, String> {
+    let Some(first) = first else {
+        return Err("the backend returned no choices".to_string());
+    };
+    match first.message.instead_of_text() {
+        Some((what, head)) => Err(format!("{NO_TEXT_BUT}{what}`: {head}")),
+        None => Ok(first.message.content.clone()),
+    }
+}
+
+/// Opens [`reply_text`]'s error for a message with no text. The key's name
+/// follows it, then the model's words.
+const NO_TEXT_BUT: &str = "the backend sent no text, but `";
+
+/// `text` as the daemon log may hold it: a [`reply_text`] error inside it
+/// ends at the key's name. Model text goes to the audit row, not the log.
+/// Any other text is returned whole. Pure.
+pub(crate) fn for_log(text: &str) -> &str {
+    let Some(at) = text.find(NO_TEXT_BUT) else { return text };
+    let name = at + NO_TEXT_BUT.len();
+    text[name..].find('`').map_or(text, |end| &text[..name + end + 1])
 }
 
 mod meta;

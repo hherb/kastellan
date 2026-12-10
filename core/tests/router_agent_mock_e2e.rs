@@ -46,6 +46,8 @@ use kastellan_llm_router::{Router, RouterConfig, ThinkingPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+#[path = "router_agent_mock_e2e/no_text.rs"]
+mod no_text;
 
 // ---------------------------------------------------------------------------
 // Mock server boilerplate — mirrors llm-router/tests/local_backend_e2e.rs.
