@@ -1152,3 +1152,61 @@ Cell format: `turns / seconds`, then the outcome.
 - **Reproduce:** as #46 with `bash ~/bench2.sh vendor` (→ `~/requery7.log.vendor{a,b}`); `bash ~/q1049.sh 585 598`
   (→ `~/q-vendor.txt`); `python3 ~/planner_runaways.py` (captures after 00272). The proxy was then removed
   (`.local` backup `.bak-pre-unproxy`) and inkling stays live.
+
+## 2026-12-11 #49 — `main` at #1078 deployed, first run (tasks 599–605)
+
+- **Build:** `main` at 1ff58e8d (#1069, #1070, #1072, #1075, #1078 on top of #47/#48's build), deployed with
+  `~/deploy-branch.sh`; running binary sha256 `c9c99574…`.
+- **Knobs:** as #48 without the proxy: `inkling-2-mini:26b-a5b-ctx64k` with the vendor's sampling, thinking on,
+  `TIMEOUT_MS=600000`. Ollama on :11434 directly.
+- **Hypothesis:** none of the five PRs targets answer quality. They change what a failed or empty reply is
+  called (#1072, #1075, #1078), and how a Python skill is invoked (#1069, #1070). This pair checks that nothing
+  regressed and looks for the new failure shapes live.
+- **Results** (turns / seconds):
+  - Q1 5 / 947: **partial**: the five newest bookings by email date, but the body gives price and GST for two and
+    says the other three are "NOT confirmed". The table under it has prices for all of them. Two rows of one
+    multi-leg booking (EIE2C2) are shown separately.
+  - Q2 9 / 941: **wrong** by #47's rule: the body says the list is incomplete (one page of 50 hits). It does
+    table 27 invoices with amounts, self-sent rows among them.
+  - Q3 2 / 78: right.
+  - Q4 4 / 132: right: fee items, "no grand total", the $8,800 subtotal labelled as derived, conditions.
+  - Q5 6 / 228: **wrong**: the Anthropic invoice of 2026-12-02 again, not Garmin's bill of 2026-12-07 (msg
+    39940, the bill #45 found).
+  - Q6 6 / 202: right by the newest-booking reading (FJGPFY). One decode failure (`call.step` not listed), asked
+    again.
+  - Q7 5 / 978: **wrong**: Dynamic Hydro and Mega Watt are found, but beside 2016–2021 items and three Optus
+    bills (likely auto-paid) marked overdue. The second sift stopped on time with 50 items not looked at.
+  - Total 3506 s.
+
+## 2026-12-11 #50 — `main` at #1078, second run (tasks 606–612)
+
+- **Build, knobs:** as #49, run straight after it.
+- **Results:**
+  - Q1 5 / 967: **partial**: the same five bookings, price and GST for two; 5NTAKF's destination given two ways
+    (Perth in the subject, Coffs Harbour in the attachment). One `floor_request` on a `sift` refused, and one
+    transport error at 146 s with `request_timeout: true` (pc 4, the task-ceiling clamp).
+  - Q2 9 / 954: **wrong**: no amount read; the sift stopped on time after 57 of 200 items.
+  - Q3 2 / 81: right.
+  - Q4 10 / 456: right, verbose. It notes that one condition is cut off at the extract's 8000-character
+    boundary. Three `plan.discarded` `repeated_call`.
+  - Q5 6 / 213: **wrong**: the Anthropic invoice. It rules out two newer messages by name (40015, 39941) but not
+    Garmin's 39940.
+  - Q6 4 / 148: right by the newest-booking reading.
+  - Q7 6 / 933: **wrong**: UCC QLD's "BTP invoices" notices and a Garmin bill, but neither Mega Watt nor Dynamic
+    Hydro; the second sift stopped on time.
+  - Total 3752 s.
+- **Learned:**
+  - **14 of 14 completed: 6 right, 2 partial, 6 wrong** (Q3, Q4, Q6 ×2 right; Q1 ×2 partial). #47/#48 had 7 right,
+    1 partial, 6 wrong. The difference is Q1, which was right once in #48. Within two-run noise, no regression.
+  - **0 planner runaways in 79 turns** (no failed row ends on `length`), and **0 sorter non-answers in 9 sifts**:
+    `undecided_reasons` is `{}` in every `sift.finished`. So no empty, refused, tool-call or zero-width reply was
+    seen, and none of #1072/#1075/#1078's new paths ran live. 5 failed formulations, all on a first call
+    (`retry: false`): 4 decode failures re-asked and recovered, 1 task-ceiling timeout.
+  - **Q5 is wrong in 5 of 5 runs since Garmin's bill arrived.** Q7 found that bill in task 612, so the mail is
+    searchable. Q5's searches stop at the newest invoice *with an attachment* (Anthropic's), and Garmin's bill
+    is newer.
+  - Task 607's forced answer came back first in the classic loop's shape (`{"status":"answer",…}`), was refused as
+    "not a notebook reply", and the re-ask answered.
+  - Not faster: 7258 s, against 7255 in #47/#48. Q1, Q2 and Q7 use their whole 900 s budgets.
+- **Reproduce:** `bash ~/bench2.sh 1078` (→ `~/requery7.log.1078{a,b}`); `bash ~/q1049.sh 599 612` plus the
+  `retry` and `sift.finished` queries (→ `~/q-1078.txt`).
