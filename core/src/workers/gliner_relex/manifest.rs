@@ -139,8 +139,8 @@ fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
             format!("weights dir missing on disk: {}", path.display())
         }
         ResolveSkipReason::VenvDirUnresolvable => {
-            "venv dir unresolvable (KASTELLAN_GLINER_RELEX_VENV_DIR, \
-             KASTELLAN_DATA_DIR, and HOME all unset)"
+            "venv dir unresolvable (KASTELLAN_GLINER_RELEX_VENV_DIR \
+             and HOME both unset)"
                 .to_string()
         }
         ResolveSkipReason::ScriptShimMissing { path } => {

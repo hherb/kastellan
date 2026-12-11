@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::install::plan::assets_dir_for;
 use crate::worker_lifecycle::force_route::env_flag_enabled;
 
 /// Resolved paths + config for the GLiNER-Relex worker.
@@ -135,9 +136,8 @@ pub enum ResolveSkipReason {
     /// `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` is set but the path doesn't
     /// resolve to a directory on disk at daemon-startup time.
     WeightsDirNotADir { path: PathBuf },
-    /// None of `KASTELLAN_GLINER_RELEX_VENV_DIR`, `KASTELLAN_DATA_DIR`, or
-    /// `HOME` is set — there is no anchor to default the venv path
-    /// against. This is the failure mode that previously fell through
+    /// Neither `KASTELLAN_GLINER_RELEX_VENV_DIR` nor `HOME` is set — there
+    /// is no anchor to default the venv path against. This is the failure mode that previously fell through
     /// to `/tmp` silently; surfacing it explicitly so the operator log
     /// shows the misconfiguration.
     VenvDirUnresolvable,
@@ -175,16 +175,15 @@ pub enum ResolveSkipReason {
 ///   `None` defers to the `CONTAINER_IMAGE_DEFAULT` constant at the
 ///   `gliner_relex_entry` callsite (added in Task 6).
 /// - `KASTELLAN_GLINER_RELEX_VENV_DIR` — optional; if set, used verbatim.
-/// - `KASTELLAN_DATA_DIR` — optional anchor for the venv default
-///   (`<data>/workers/gliner-relex/.venv`).
-/// - `HOME` — last-resort anchor (`<home>/.local/share/kastellan/...`).
-///   If neither `KASTELLAN_DATA_DIR` nor `HOME` is set and the operator
-///   didn't pass `KASTELLAN_GLINER_RELEX_VENV_DIR`, returns
+/// - `HOME` — the default anchor: the installer's share root
+///   (`<home>/.local/share/kastellan/workers/gliner-relex/.venv`, via
+///   [`assets_dir_for`]). `KASTELLAN_DATA_DIR` is deliberately not read:
+///   it names the Postgres cluster (#976). If `HOME` is unset and the
+///   operator didn't pass `KASTELLAN_GLINER_RELEX_VENV_DIR`, returns
 ///   [`ResolveSkipReason::VenvDirUnresolvable`] rather than silently
 ///   defaulting to `/tmp` — that earlier silent fallback hid
 ///   misconfiguration on minimal-env hosts (containers, system
-///   services) where the operator usually meant `KASTELLAN_DATA_DIR` to
-///   be set.
+///   services).
 pub fn resolve_env<EnvLookup, IsDir, Exists>(
     env_lookup: EnvLookup,
     is_dir: IsDir,
@@ -239,16 +238,14 @@ where
     let (venv_dir, script_path) = if use_container_backend {
         (PathBuf::new(), PathBuf::new())
     } else {
-        // Anchor priority: explicit override > data-dir > home. No
-        // `/tmp` fallback — see ResolveSkipReason::VenvDirUnresolvable
-        // for the rationale.
+        // Anchor priority: explicit override > the installer's share root
+        // under `HOME`. Not `KASTELLAN_DATA_DIR`: that names the Postgres
+        // cluster (#976). No `/tmp` fallback — see
+        // ResolveSkipReason::VenvDirUnresolvable for the rationale.
         let venv_dir = if let Some(v) = env_lookup("KASTELLAN_GLINER_RELEX_VENV_DIR") {
             PathBuf::from(v)
-        } else if let Some(data_dir) = env_lookup("KASTELLAN_DATA_DIR") {
-            PathBuf::from(data_dir).join("workers/gliner-relex/.venv")
         } else if let Some(home) = env_lookup("HOME") {
-            PathBuf::from(home)
-                .join(".local/share/kastellan/workers/gliner-relex/.venv")
+            assets_dir_for(Path::new(&home)).join("workers/gliner-relex/.venv")
         } else {
             return Err(ResolveSkipReason::VenvDirUnresolvable);
         };

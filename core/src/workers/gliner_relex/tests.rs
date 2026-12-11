@@ -727,7 +727,7 @@ fn resolve_env_trims_whitespace_on_enable() {
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", " 1\n"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/weights"),
-        ("KASTELLAN_DATA_DIR", "/srv/data"),
+        ("HOME", "/home/op"),
     ]);
     let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
     assert!(
@@ -748,7 +748,7 @@ fn resolve_env_returns_weights_dir_not_a_dir() {
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/missing"),
-        ("KASTELLAN_DATA_DIR", "/srv/data"),
+        ("HOME", "/home/op"),
     ]);
     let r = resolve_env(|k| env.get(k).cloned(), always_false, always_true);
     match r {
@@ -761,8 +761,7 @@ fn resolve_env_returns_weights_dir_not_a_dir() {
 
 #[test]
 fn resolve_env_returns_venv_unresolvable_when_no_anchor() {
-    // Enable + weights set + dir exists, but none of the three venv
-    // anchors set. Pre-refactor this would silently fall through to
+    // Enable + weights set + dir exists, but neither venv anchor set. Pre-refactor this would silently fall through to
     // `/tmp/.local/share/kastellan/...`; now it surfaces a structured
     // skip reason so the operator log says exactly what's missing.
     let env = env_map_of(&[
@@ -802,12 +801,12 @@ fn resolve_env_returns_script_shim_missing() {
 #[test]
 fn resolve_env_happy_path_explicit_venv_dir_wins() {
     // Explicit `KASTELLAN_GLINER_RELEX_VENV_DIR` must override the
-    // `KASTELLAN_DATA_DIR`-derived default, even when both are set.
+    // `HOME`-derived default, even when both are set.
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/weights"),
         ("KASTELLAN_GLINER_RELEX_VENV_DIR", "/opt/explicit/.venv"),
-        ("KASTELLAN_DATA_DIR", "/srv/data"),
+        ("HOME", "/home/op"),
     ]);
     let exists_paths: HashSet<PathBuf> = ["/srv/weights", "/opt/explicit/.venv/bin/kastellan-worker-gliner-relex"]
         .iter()
@@ -830,17 +829,21 @@ fn resolve_env_happy_path_explicit_venv_dir_wins() {
 }
 
 #[test]
-fn resolve_env_happy_path_uses_kastellan_data_dir() {
+fn resolve_env_ignores_kastellan_data_dir() {
+    // `KASTELLAN_DATA_DIR` names the Postgres cluster, and the installer
+    // sets it in every supervised env (#976). The venv default must come
+    // from `HOME` even when it is set; only the HOME-derived shim exists.
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/weights"),
-        ("KASTELLAN_DATA_DIR", "/srv/data"),
+        ("KASTELLAN_DATA_DIR", "/home/op/.local/share/kastellan/pg/data"),
+        ("HOME", "/home/op"),
         ("KASTELLAN_GLINER_RELEX_MODEL", "knowledgator/gliner-relex-large-v0.5"),
         ("KASTELLAN_GLINER_RELEX_DEVICE", "cuda"),
     ]);
     let exists_paths: HashSet<PathBuf> = [
         "/srv/weights",
-        "/srv/data/workers/gliner-relex/.venv/bin/kastellan-worker-gliner-relex",
+        "/home/op/.local/share/kastellan/workers/gliner-relex/.venv/bin/kastellan-worker-gliner-relex",
     ]
     .iter()
     .map(PathBuf::from)
@@ -851,13 +854,16 @@ fn resolve_env_happy_path_uses_kastellan_data_dir() {
         |p| exists_paths.contains(p),
     )
     .expect("happy path");
-    assert_eq!(r.venv_dir, PathBuf::from("/srv/data/workers/gliner-relex/.venv"));
+    assert_eq!(
+        r.venv_dir,
+        PathBuf::from("/home/op/.local/share/kastellan/workers/gliner-relex/.venv")
+    );
     assert_eq!(r.model_id, "knowledgator/gliner-relex-large-v0.5");
     assert_eq!(r.device, "cuda");
 }
 
 #[test]
-fn resolve_env_happy_path_home_fallback_when_no_data_dir() {
+fn resolve_env_happy_path_home_fallback() {
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/weights"),
@@ -918,7 +924,7 @@ fn resolve_env_use_container_honors_unified_truthiness_dialect() {
             ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/tmp/fake-weights"),
             ("KASTELLAN_GLINER_RELEX_USE_CONTAINER", *value),
             // Anchor required so a host-mode fall-through can resolve venv dir
-            // (needs at least one of VENV_DIR / DATA_DIR / HOME set).
+            // (needs VENV_DIR or HOME set).
             ("HOME", "/tmp/fake-home"),
         ]);
         let env_lookup = |k: &str| env_map.get(k).map(|v| v.to_string());
@@ -961,7 +967,7 @@ fn resolve_env_skips_venv_existence_check_in_container_mode() {
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/tmp/fake-weights"),
         ("KASTELLAN_GLINER_RELEX_USE_CONTAINER", "1"),
-        ("KASTELLAN_DATA_DIR", "/nonexistent/data-dir"),
+        ("HOME", "/nonexistent/home"),
     ]);
     let env_lookup = |k: &str| env_map.get(k).map(|v| v.to_string());
     let is_dir = |p: &Path| p == Path::new("/tmp/fake-weights");

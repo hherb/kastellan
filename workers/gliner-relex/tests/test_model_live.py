@@ -103,18 +103,13 @@ def test_explicit_override_is_used_verbatim():
     assert weights_dir_candidate(env) == Path("/opt/weights/multi-v1.0")
 
 
-def test_data_dir_gets_the_subpath_appended():
-    env = {"KASTELLAN_DATA_DIR": "/srv/kastellan"}
-    assert weights_dir_candidate(env) == Path("/srv/kastellan") / WEIGHTS_SUBPATH
-
-
 def test_home_is_the_last_resort():
     env = {"HOME": "/home/agent"}
     expected = Path("/home/agent") / ".local/share/kastellan" / WEIGHTS_SUBPATH
     assert weights_dir_candidate(env) == expected
 
 
-def test_explicit_override_beats_data_dir():
+def test_explicit_override_beats_home():
     """Precedence, asserted rather than assumed.
 
     Both keys present is the interesting case: a reader can only tell
@@ -122,14 +117,22 @@ def test_explicit_override_beats_data_dir():
     """
     env = {
         "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR": "/opt/weights/multi-v1.0",
-        "KASTELLAN_DATA_DIR": "/srv/kastellan",
+        "HOME": "/home/agent",
     }
     assert weights_dir_candidate(env) == Path("/opt/weights/multi-v1.0")
 
 
-def test_data_dir_beats_home():
-    env = {"KASTELLAN_DATA_DIR": "/srv/kastellan", "HOME": "/home/agent"}
-    assert weights_dir_candidate(env) == Path("/srv/kastellan") / WEIGHTS_SUBPATH
+def test_data_dir_is_ignored():
+    """The installed env names the Postgres cluster as KASTELLAN_DATA_DIR.
+
+    The weights are never there (#976), so it must not steer the lookup.
+    """
+    env = {
+        "KASTELLAN_DATA_DIR": "/home/agent/.local/share/kastellan/pg/data",
+        "HOME": "/home/agent",
+    }
+    expected = Path("/home/agent") / ".local/share/kastellan" / WEIGHTS_SUBPATH
+    assert weights_dir_candidate(env) == expected
 
 
 def test_no_env_at_all_yields_none():
@@ -142,23 +145,15 @@ def test_no_env_at_all_yields_none():
     assert weights_dir_candidate({}) is None
 
 
-def test_empty_explicit_override_falls_through_to_data_dir():
+def test_empty_explicit_override_falls_through_to_home_not_a_relative_path():
     """Set-but-empty counts as unset, at every level.
 
     This is where the Python and Rust halves used to disagree:
     `std::env::var` hands back `Ok("")`, so the Rust copies took the
     empty branch and built a cwd-relative path. Both now treat empty as
-    absent; the pair of tests below pins each level.
+    absent; this test and the all-empty one below pin each level.
     """
-    env = {
-        "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR": "",
-        "KASTELLAN_DATA_DIR": "/srv/kastellan",
-    }
-    assert weights_dir_candidate(env) == Path("/srv/kastellan") / WEIGHTS_SUBPATH
-
-
-def test_empty_data_dir_falls_through_to_home_not_a_relative_path():
-    env = {"KASTELLAN_DATA_DIR": "", "HOME": "/home/agent"}
+    env = {"KASTELLAN_GLINER_RELEX_WEIGHTS_DIR": "", "HOME": "/home/agent"}
     got = weights_dir_candidate(env)
     assert got is not None and got.is_absolute(), f"resolved to {got!r}"
     assert got == Path("/home/agent") / ".local/share/kastellan" / WEIGHTS_SUBPATH
@@ -167,7 +162,6 @@ def test_empty_data_dir_falls_through_to_home_not_a_relative_path():
 def test_all_empty_yields_none_rather_than_a_cwd_relative_path():
     env = {
         "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR": "",
-        "KASTELLAN_DATA_DIR": "",
         "HOME": "",
     }
     assert weights_dir_candidate(env) is None
@@ -227,8 +221,8 @@ def _weights_dir_or_skip(env) -> Path:
     when `KASTELLAN_GLINER_RELEX_REQUIRE_E2E` demanded a real run.
 
     The two branches get different remedies on purpose. A dir that is
-    merely absent is what `install.sh` is for; an environment where none
-    of the three anchors is set cannot be fixed by running `install.sh`,
+    merely absent is what `install.sh` is for; an environment where
+    neither anchor is set cannot be fixed by running `install.sh`,
     because `install.sh` needs the same anchor to know where to write.
     """
     candidate = weights_dir_candidate(env)
@@ -237,8 +231,8 @@ def _weights_dir_or_skip(env) -> Path:
 
     if candidate is None:
         reason = (
-            "gliner-relex weights unresolvable: none of "
-            "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR, KASTELLAN_DATA_DIR or HOME is set "
+            "gliner-relex weights unresolvable: neither "
+            "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR nor HOME is set "
             "to a non-empty value — set one of them"
         )
     else:

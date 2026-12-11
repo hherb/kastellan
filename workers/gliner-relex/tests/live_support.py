@@ -44,14 +44,16 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 def weights_dir_candidate(env: Mapping[str, str]) -> Optional[Path]:
     """Where the weights *should* be on this host, without looking.
 
-    Three sources, most specific first:
+    Two sources, most specific first:
 
     1. ``KASTELLAN_GLINER_RELEX_WEIGHTS_DIR`` — taken **verbatim**. This
        is the daemon-style override, and it already points at the model
        snapshot itself, so `WEIGHTS_SUBPATH` is *not* appended.
-    2. ``KASTELLAN_DATA_DIR`` — the kastellan data root; the snapshot
-       sits at `<data dir>/WEIGHTS_SUBPATH`.
-    3. ``HOME`` — the default data root is `$HOME/.local/share/kastellan`.
+    2. ``HOME`` — the share root is `$HOME/.local/share/kastellan`,
+       where `install.sh` puts the snapshot.
+
+    ``KASTELLAN_DATA_DIR`` is deliberately not read: the installed env
+    sets it to the Postgres cluster dir, which holds no weights (#976).
 
     A variable that is set but **empty** counts as unset, at every level.
     Taking an empty value would build a *relative* path, and a relative
@@ -59,17 +61,13 @@ def weights_dir_candidate(env: Mapping[str, str]) -> Optional[Path]:
     happens to be — a skip whose reason names a location nobody ever
     installed to.
 
-    Returns `None` when none of the three is usable, for the same reason.
+    Returns `None` when neither is usable, for the same reason.
     This function does no I/O — the caller decides what a non-existent
     directory means.
     """
     explicit = env.get("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR")
     if explicit:
         return Path(explicit)
-
-    data_dir = env.get("KASTELLAN_DATA_DIR")
-    if data_dir:
-        return Path(data_dir) / WEIGHTS_SUBPATH
 
     home = env.get("HOME")
     if home:

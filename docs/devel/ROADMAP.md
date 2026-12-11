@@ -38,6 +38,7 @@ Per-item detail and commit hashes: [`archive/roadmap_phase0.md`](archive/roadmap
 - [x] `kastellan.target` that brings up Postgres + core — 2026-06-06
 - [x] Auto-restart with backoff on worker crash (Option K). — 2026-06-07
 - [x] **One-command operator install** — [#568](https://github.com/hherb/kastellan/pull/568), [#316](https://github.com/hherb/kastellan/pull/316), [#458](https://github.com/hherb/kastellan/issues/458) `2519e4eb` — 2026-08-15
+- [x] **`KASTELLAN_DATA_DIR` names the Postgres cluster only**; worker venvs and gliner weights default to the installer's share root (`assets_dir_for`) — [#976](https://github.com/hherb/kastellan/issues/976), PR [#1080](https://github.com/hherb/kastellan/pull/1080) — 2026-12-12
 
 ## Phase 1 — Memory & Loop
 

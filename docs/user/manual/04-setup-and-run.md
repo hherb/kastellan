@@ -498,7 +498,7 @@ reach nothing until you list what they may reach. The switches go in
 | **web-fetch** | present by default, but fetches only from sites you allowlist |
 | **shell-exec** | present by default, but runs only the commands you allowlist |
 | **mail** — read your local mail archive | `KASTELLAN_MAIL_ENDPOINT` + `KASTELLAN_MAIL_TOKEN_FILE` (below) |
-| **gliner-relex** — pick out people, places and relationships | `KASTELLAN_GLINER_RELEX_ENABLE=1` and its environment (`scripts/workers/gliner-relex/install.sh`) |
+| **gliner-relex** — pick out people, places and relationships | `KASTELLAN_GLINER_RELEX_ENABLE=1` and its environment (`scripts/workers/gliner-relex/install.sh`), plus `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` (the `multi-v1.0` folder the script downloads) and `KASTELLAN_GLINER_RELEX_VENV_DIR` (the checkout's `workers/gliner-relex/.venv`, which the script builds) |
 
 **Allowlists** are kept in the database, not in a settings file, and are
 managed with the command line:

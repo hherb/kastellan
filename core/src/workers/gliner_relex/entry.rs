@@ -130,7 +130,7 @@ fn host_mode_entry(env: &GlinerRelexEnv, lockdown_shim: Option<PathBuf>) -> Tool
     // startup walks `.venv/bin/<shim>` and the env-resolver always
     // anchors the venv path under at least one extra directory
     // (KASTELLAN_GLINER_RELEX_VENV_DIR is required to be absolute by
-    // the operator; the KASTELLAN_DATA_DIR / HOME fallbacks tack on
+    // the operator; the HOME fallback tacks on
     // `workers/gliner-relex/.venv`). So fail loudly here rather than
     // silently mounting the wrong path.
     let worker_src_dir = env
