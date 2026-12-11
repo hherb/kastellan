@@ -46,9 +46,21 @@ pub fn env_local_file_for(home: &Path) -> PathBuf {
     home.join(".config/kastellan").join("kastellan.env.local")
 }
 
+/// The per-user share root (`~/.local/share/kastellan`) for a given `$HOME`.
+/// Pure.
+///
+/// Split out of [`resolve_layout`] so the worker venv resolvers
+/// (gliner-relex, browser-driver) default to the same root the installer
+/// uses. They once read `KASTELLAN_DATA_DIR` for it, but the installer sets
+/// that variable to the Postgres cluster (`<share root>/pg/data`), so under
+/// the installed env they looked for their venvs inside the cluster (#976).
+pub fn assets_dir_for(home: &Path) -> PathBuf {
+    home.join(".local/share/kastellan")
+}
+
 /// Compute the per-user layout from `$HOME` + `$USER`. Pure.
 pub fn resolve_layout(home: &Path, user: &str) -> Layout {
-    let assets_dir = home.join(".local/share/kastellan");
+    let assets_dir = assets_dir_for(home);
     let config_dir = home.join(".config/kastellan");
     Layout {
         home: home.to_path_buf(),

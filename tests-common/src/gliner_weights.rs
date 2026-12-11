@@ -22,14 +22,16 @@ pub const WEIGHTS_SUBPATH: &str = "workers/gliner-relex/weights/multi-v1.0";
 
 /// Where the weights *should* be on this host, without looking on disk.
 ///
-/// Three sources, most specific first:
+/// Two sources, most specific first:
 ///
 /// 1. `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` — taken **verbatim**. This is the
 ///    daemon-style override, and it already names the snapshot itself, so
 ///    [`WEIGHTS_SUBPATH`] is *not* appended.
-/// 2. `KASTELLAN_DATA_DIR` — the data root; the snapshot sits at
-///    `<data dir>/WEIGHTS_SUBPATH`.
-/// 3. `HOME` — the default data root is `$HOME/.local/share/kastellan`.
+/// 2. `HOME` — the share root is `$HOME/.local/share/kastellan`, where
+///    `install.sh` puts the snapshot.
+///
+/// `KASTELLAN_DATA_DIR` is deliberately not read: the installed env sets it
+/// to the Postgres cluster dir, which holds no weights (#976).
 ///
 /// A variable that is **set but empty** counts as unset. `std::env::var`
 /// returns `Ok("")` for those, and taking that branch would produce a
@@ -38,7 +40,7 @@ pub const WEIGHTS_SUBPATH: &str = "workers/gliner-relex/weights/multi-v1.0";
 /// ever installed to. Python's truthiness check treats empty as unset for
 /// the same reason; this is the half of the mirror that used not to.
 ///
-/// Returns `None` when none of the three is usable, rather than a relative
+/// Returns `None` when neither is usable, rather than a relative
 /// path. Pure: the environment is injected, and nothing here touches disk,
 /// so the rules are unit-testable on a host with no weights at all.
 pub fn weights_dir_candidate(lookup: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -46,9 +48,6 @@ pub fn weights_dir_candidate(lookup: impl Fn(&str) -> Option<String>) -> Option<
 
     if let Some(explicit) = non_empty("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR") {
         return Some(PathBuf::from(explicit));
-    }
-    if let Some(data_dir) = non_empty("KASTELLAN_DATA_DIR") {
-        return Some(PathBuf::from(data_dir).join(WEIGHTS_SUBPATH));
     }
     let home = non_empty("HOME")?;
     Some(PathBuf::from(home).join(".local/share/kastellan").join(WEIGHTS_SUBPATH))
@@ -69,8 +68,8 @@ pub fn weights_dir_or_reason() -> Result<PathBuf, String> {
             "gliner-relex weights dir missing at {} — run scripts/workers/gliner-relex/install.sh",
             p.display()
         )),
-        None => Err("gliner-relex weights dir unresolvable: none of \
-             KASTELLAN_GLINER_RELEX_WEIGHTS_DIR, KASTELLAN_DATA_DIR or HOME is set to a \
+        None => Err("gliner-relex weights dir unresolvable: neither \
+             KASTELLAN_GLINER_RELEX_WEIGHTS_DIR nor HOME is set to a \
              non-empty value — set one of them (install.sh cannot help until you do)"
             .to_string()),
     }
@@ -117,15 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn data_dir_gets_the_subpath_appended() {
-        let env = env_of(&[("KASTELLAN_DATA_DIR", "/srv/kastellan")]);
-        assert_eq!(
-            weights_dir_candidate(env),
-            Some(PathBuf::from("/srv/kastellan/workers/gliner-relex/weights/multi-v1.0"))
-        );
-    }
-
-    #[test]
     fn home_is_the_last_resort() {
         let env = env_of(&[("HOME", "/home/agent")]);
         assert_eq!(
@@ -137,10 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn explicit_override_beats_data_dir() {
+    fn explicit_override_beats_home() {
         let env = env_of(&[
             ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/opt/weights/multi-v1.0"),
-            ("KASTELLAN_DATA_DIR", "/srv/kastellan"),
+            ("HOME", "/home/agent"),
         ]);
         assert_eq!(
             weights_dir_candidate(env),
@@ -148,12 +138,19 @@ mod tests {
         );
     }
 
+    /// The installed env names the Postgres cluster as `KASTELLAN_DATA_DIR`
+    /// (#976); the weights are never there, so it must not steer the lookup.
     #[test]
-    fn data_dir_beats_home() {
-        let env = env_of(&[("KASTELLAN_DATA_DIR", "/srv/kastellan"), ("HOME", "/home/agent")]);
+    fn data_dir_is_ignored() {
+        let env = env_of(&[
+            ("KASTELLAN_DATA_DIR", "/home/agent/.local/share/kastellan/pg/data"),
+            ("HOME", "/home/agent"),
+        ]);
         assert_eq!(
             weights_dir_candidate(env),
-            Some(PathBuf::from("/srv/kastellan/workers/gliner-relex/weights/multi-v1.0"))
+            Some(PathBuf::from(
+                "/home/agent/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0"
+            ))
         );
     }
 
@@ -166,20 +163,8 @@ mod tests {
     /// old copies took that branch — producing a *relative* path resolved
     /// against the test binary's cwd.
     #[test]
-    fn empty_explicit_override_falls_through_to_data_dir() {
-        let env = env_of(&[
-            ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", ""),
-            ("KASTELLAN_DATA_DIR", "/srv/kastellan"),
-        ]);
-        assert_eq!(
-            weights_dir_candidate(env),
-            Some(PathBuf::from("/srv/kastellan/workers/gliner-relex/weights/multi-v1.0"))
-        );
-    }
-
-    #[test]
-    fn empty_data_dir_falls_through_to_home_not_a_relative_path() {
-        let env = env_of(&[("KASTELLAN_DATA_DIR", ""), ("HOME", "/home/agent")]);
+    fn empty_explicit_override_falls_through_to_home_not_a_relative_path() {
+        let env = env_of(&[("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", ""), ("HOME", "/home/agent")]);
         let got = weights_dir_candidate(env).expect("HOME is set");
         assert!(got.is_absolute(), "resolved to a relative path: {}", got.display());
         assert_eq!(
@@ -194,7 +179,6 @@ mod tests {
     fn all_empty_yields_none_rather_than_a_cwd_relative_path() {
         let env = env_of(&[
             ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", ""),
-            ("KASTELLAN_DATA_DIR", ""),
             ("HOME", ""),
         ]);
         assert_eq!(weights_dir_candidate(env), None);

@@ -22,8 +22,11 @@ fi
 # ----- paths -----
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
-DATA_DIR="${KASTELLAN_DATA_DIR:-$HOME/.local/share/kastellan}"
-WEIGHTS_DIR="$DATA_DIR/workers/gliner-relex/weights"
+# The share root the daemon defaults to (core::install::plan::assets_dir_for).
+# Not $KASTELLAN_DATA_DIR: the installed env sets that to the Postgres
+# cluster dir, and nothing belongs inside it (#976).
+SHARE_DIR="$HOME/.local/share/kastellan"
+WEIGHTS_DIR="$SHARE_DIR/workers/gliner-relex/weights"
 
 if [ ! -d "$WORKER_DIR" ]; then
   echo "error: $WORKER_DIR not found; run from a checkout of the kastellan repo" >&2

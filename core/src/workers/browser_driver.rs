@@ -102,8 +102,8 @@ pub struct BrowserDriverEnv {
 pub enum ResolveSkipReason {
     /// `KASTELLAN_BROWSER_DRIVER_ENABLE` is unset/empty/anything but `"1"`.
     Disabled,
-    /// None of `KASTELLAN_BROWSER_DRIVER_VENV_DIR`, `KASTELLAN_DATA_DIR`, or
-    /// `HOME` is set — no anchor to default the venv path against.
+    /// Neither `KASTELLAN_BROWSER_DRIVER_VENV_DIR` nor `HOME` is set — no
+    /// anchor to default the venv path against.
     VenvDirUnresolvable,
     /// Resolved `<venv>/bin/kastellan-worker-browser-driver` is absent on disk.
     ScriptShimMissing { path: PathBuf },
@@ -142,13 +142,13 @@ where
         return Err(ResolveSkipReason::Disabled);
     }
 
-    // Anchor priority: explicit override > data-dir > home. No `/tmp` fallback.
+    // Anchor priority: explicit override > the installer's share root under
+    // `HOME`. Not `KASTELLAN_DATA_DIR`: that names the Postgres cluster
+    // (#976). No `/tmp` fallback.
     let venv_dir = if let Some(v) = env_lookup("KASTELLAN_BROWSER_DRIVER_VENV_DIR") {
         PathBuf::from(v)
-    } else if let Some(d) = env_lookup("KASTELLAN_DATA_DIR") {
-        PathBuf::from(d).join("workers/browser-driver/.venv")
     } else if let Some(h) = env_lookup("HOME") {
-        PathBuf::from(h).join(".local/share/kastellan/workers/browser-driver/.venv")
+        crate::install::plan::assets_dir_for(Path::new(&h)).join("workers/browser-driver/.venv")
     } else {
         return Err(ResolveSkipReason::VenvDirUnresolvable);
     };
@@ -595,8 +595,8 @@ impl WorkerManifest for BrowserDriverManifest {
                 detail: "KASTELLAN_BROWSER_DRIVER_ENABLE != \"1\"".to_string(),
             },
             Err(ResolveSkipReason::VenvDirUnresolvable) => Resolution::Misconfigured {
-                detail: "venv dir unresolvable (KASTELLAN_BROWSER_DRIVER_VENV_DIR, \
-                         KASTELLAN_DATA_DIR, and HOME all unset)"
+                detail: "venv dir unresolvable (KASTELLAN_BROWSER_DRIVER_VENV_DIR \
+                         and HOME both unset)"
                     .to_string(),
             },
             Err(ResolveSkipReason::ScriptShimMissing { path }) => Resolution::Misconfigured {
