@@ -61,7 +61,7 @@ use crate::scheduler::audit::{
 /// comparable.
 ///
 /// `resume_state` is the suspended run's history, from
-/// [`super::pure::resume_state_from`], stored on the ask so the resumed
+/// [`super::resume::resume_state_from`], stored on the ask so the resumed
 /// task does not re-formulate — and re-execute — iterations it already ran
 /// (#564 slice 1b, D11). `None` means "no history to carry", which is what
 /// a run that escalated on its very first plan honestly has.
