@@ -32,20 +32,18 @@ use kastellan_tests_common::{
 
 /// Resolve the venv shim the way the host manifest does: the
 /// `KASTELLAN_BROWSER_DRIVER_VENV_DIR` override wins, else
-/// `$KASTELLAN_DATA_DIR/workers/browser-driver/.venv`, else
-/// `$HOME/.local/share/kastellan/workers/browser-driver/.venv`. Returns the
+/// `$HOME/.local/share/kastellan/workers/browser-driver/.venv` (never
+/// `KASTELLAN_DATA_DIR`, which names the Postgres cluster, #976). Returns the
 /// resolved `BrowserDriverEnv`, or `None` (with a `[SKIP]` line) if the shim
 /// isn't staged — run `scripts/workers/browser-driver/install.sh` first.
 fn resolve_browser_env() -> Option<BrowserDriverEnv> {
     let venv_dir = std::env::var("KASTELLAN_BROWSER_DRIVER_VENV_DIR")
         .map(PathBuf::from)
         .or_else(|_| {
-            std::env::var("KASTELLAN_DATA_DIR")
-                .map(|d| PathBuf::from(d).join("workers/browser-driver/.venv"))
-        })
-        .or_else(|_| {
-            std::env::var("HOME")
-                .map(|h| PathBuf::from(h).join(".local/share/kastellan/workers/browser-driver/.venv"))
+            std::env::var("HOME").map(|h| {
+                kastellan_core::install::plan::assets_dir_for(Path::new(&h))
+                    .join("workers/browser-driver/.venv")
+            })
         })
         .ok()?;
     let script_path = venv_dir.join("bin").join("kastellan-worker-browser-driver");

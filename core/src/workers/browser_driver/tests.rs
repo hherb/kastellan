@@ -47,13 +47,54 @@ use super::*;
 
     #[test]
     fn unresolvable_when_no_anchor() {
-        let env = |k: &str| (k == "KASTELLAN_BROWSER_DRIVER_ENABLE").then(|| "1".to_string());
+        // `KASTELLAN_DATA_DIR` is set because it is not an anchor (#976).
+        let env = |k: &str| match k {
+            "KASTELLAN_BROWSER_DRIVER_ENABLE" => Some("1".to_string()),
+            "KASTELLAN_DATA_DIR" => Some("/srv/pg/data".to_string()),
+            _ => None,
+        };
         let is_dir = |_p: &Path| true;
         let exists = |_p: &Path| true;
         assert!(matches!(
             resolve_env(env, is_dir, exists, no_canon, no_link, no_deps),
             Err(ResolveSkipReason::VenvDirUnresolvable)
         ));
+    }
+
+    /// The env an installed daemon sees: the cluster as `KASTELLAN_DATA_DIR`,
+    /// plus `HOME`. Only the named shim exists, so a resolver that picks any
+    /// other venv fails with `ScriptShimMissing`.
+    fn resolve_with_only_shim(
+        venv_override: Option<&str>,
+        shim: &str,
+    ) -> Result<BrowserDriverEnv, ResolveSkipReason> {
+        let env = |k: &str| match k {
+            "KASTELLAN_BROWSER_DRIVER_ENABLE" => Some("1".to_string()),
+            "KASTELLAN_BROWSER_DRIVER_VENV_DIR" => venv_override.map(str::to_string),
+            "KASTELLAN_DATA_DIR" => Some("/home/op/.local/share/kastellan/pg/data".to_string()),
+            "HOME" => Some("/home/op".to_string()),
+            _ => None,
+        };
+        let is_dir = |_p: &Path| true;
+        let exists = |p: &Path| p == Path::new(shim);
+        resolve_env(env, is_dir, exists, no_canon, no_link, no_deps)
+    }
+
+    #[test]
+    fn explicit_venv_dir_beats_home() {
+        let out = resolve_with_only_shim(Some("/v"), "/v/bin/kastellan-worker-browser-driver")
+            .expect("the explicit venv resolves");
+        assert_eq!(out.venv_dir, PathBuf::from("/v"));
+    }
+
+    #[test]
+    fn data_dir_is_ignored_and_home_anchors_the_default() {
+        // #976: the installer sets `KASTELLAN_DATA_DIR` to the Postgres
+        // cluster, and `install.sh` puts the venv under the share root.
+        let venv = "/home/op/.local/share/kastellan/workers/browser-driver/.venv";
+        let shim = format!("{venv}/bin/kastellan-worker-browser-driver");
+        let out = resolve_with_only_shim(None, &shim).expect("the HOME-derived venv resolves");
+        assert_eq!(out.venv_dir, PathBuf::from(venv));
     }
 
     #[test]

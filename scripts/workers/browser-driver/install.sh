@@ -22,8 +22,11 @@ command -v python3 >/dev/null 2>&1 || {
 # ----- paths (match the host manifest's resolve_env anchor cascade) -----
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WORKER_DIR="$REPO_ROOT/workers/browser-driver"
-DATA_DIR="${KASTELLAN_DATA_DIR:-$HOME/.local/share/kastellan}"
-VENV_DIR="${KASTELLAN_BROWSER_DRIVER_VENV_DIR:-$DATA_DIR/workers/browser-driver/.venv}"
+# The share root the daemon defaults to (core::install::plan::assets_dir_for).
+# Not $KASTELLAN_DATA_DIR: the installed env sets that to the Postgres
+# cluster dir, and nothing belongs inside it (#976).
+SHARE_DIR="$HOME/.local/share/kastellan"
+VENV_DIR="${KASTELLAN_BROWSER_DRIVER_VENV_DIR:-$SHARE_DIR/workers/browser-driver/.venv}"
 BROWSERS_DIR="$VENV_DIR/browsers"
 
 if [ ! -d "$WORKER_DIR" ]; then

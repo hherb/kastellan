@@ -9,6 +9,8 @@
 pub mod browser_driver;
 pub mod endpoint_guard;
 pub mod gliner_relex;
+#[cfg(test)]
+mod installed_env_tests;
 pub mod interpreter_deps;
 pub mod mail;
 pub mod python_exec;

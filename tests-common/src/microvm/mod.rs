@@ -102,9 +102,10 @@ mod guard;
 
 // The one shell-reading rule the build-script scanners in `images` and
 // `kernel_pin_tests` share. Same reasoning as `guard`: test machinery, not
-// vocabulary for a suite, so it never leaves `cfg(test)`.
+// vocabulary for a suite, so it never leaves `cfg(test)`. `pub(crate)` for
+// `worker_install_script_tests`, which reads two more shell scripts.
 #[cfg(test)]
-mod script_scan;
+pub(crate) mod script_scan;
 
 // The rule that no preflight shells out unbounded (#690). Same reasoning as
 // `guard`: it exists to scan this workspace's own sources, so it never leaves

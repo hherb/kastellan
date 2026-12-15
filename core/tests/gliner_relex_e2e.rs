@@ -3,7 +3,8 @@
 //! These tests spawn the real Python worker
 //! (`workers/gliner-relex/.venv/bin/kastellan-worker-gliner-relex`) on
 //! the real model weights staged under
-//! `$KASTELLAN_DATA_DIR/workers/gliner-relex/weights/multi-v1.0/`. They
+//! `~/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0/` (or
+//! wherever `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` points). They
 //! exercise the full Slice 2 wiring chain: [`gliner_relex_entry`] →
 //! [`IdleTimeoutLifecycle::acquire`] → [`kastellan_core::tool_host::dispatch`]
 //! → JSON-RPC over stdio → Python `extract` dispatch → response decode

@@ -16,7 +16,7 @@ Optionally also supports `knowledgator/gliner-relex-large-v0.5` (~2.5 GB) when `
 
 This:
 1. Runs `uv sync` in `workers/gliner-relex/` to create `.venv` with pinned deps.
-2. Downloads `gliner-relex-multi-v1.0` weights to `$KASTELLAN_DATA_DIR/workers/gliner-relex/weights/multi-v1.0/`.
+2. Downloads `gliner-relex-multi-v1.0` weights to `~/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0/`.
 3. (Optional) Downloads `gliner-relex-large-v0.5` when the env knob is set.
 
 Required tools on PATH: `uv`, `hf` (or `huggingface-cli`), `python3`.
@@ -30,7 +30,7 @@ equivalent; see [Testing](#testing).
 ```sh
 cd workers/gliner-relex
 echo '{"jsonrpc":"2.0","id":1,"method":"extract","params":{"text":"Dr Smith treats asthma in Mosman.","entity_labels":["person","disease","location"],"relation_labels":["treats","located_in"]}}' \
-  | env KASTELLAN_GLINER_RELEX_WEIGHTS_DIR="$KASTELLAN_DATA_DIR/workers/gliner-relex/weights/multi-v1.0" \
+  | env KASTELLAN_GLINER_RELEX_WEIGHTS_DIR="$HOME/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0" \
         KASTELLAN_GLINER_RELEX_MODEL=knowledgator/gliner-relex-multi-v1.0 \
         KASTELLAN_GLINER_RELEX_DEVICE=auto \
     uv run kastellan-worker-gliner-relex
@@ -89,12 +89,14 @@ cd workers/gliner-relex
 uv run --frozen pytest -v -rs
 ```
 
-63 tests: 6 errors + 12 server + 6 model + 12 resolve_device + 27 model_live.
+79 tests: 6 errors + 12 server + 6 model + 12 resolve_device + 18 scratch + 25 model_live.
 
 **All but one need no weights and no GPU** — 18 mock the GLiNER load
 (`test_server.py`, `test_model.py`), 12 stub `torch` (`test_resolve_device.py`),
-and 26 are pure functions over an injected environment (`test_model_live.py`'s
-guard tests, which import nothing heavier than `pathlib`).
+18 check the scratch-dir rules and startup errors without loading a model
+(`test_scratch.py`), and 24 are pure functions over an injected environment
+(`test_model_live.py`'s guard tests, which import nothing heavier than
+`pathlib`).
 
 The exception is `test_model_live.py::test_real_model_loads_and_extracts`,
 which loads the on-disk `multi-v1.0` snapshot for real and runs one
