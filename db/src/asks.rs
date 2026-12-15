@@ -87,15 +87,17 @@ pub struct Ask {
     pub resolved_at: Option<OffsetDateTime>,
     pub resolved_by: Option<String>,
     pub resolution: Option<serde_json::Value>,
-    /// The suspended run's plan history and reviewer feedback, as written
-    /// by the scheduler at suspend time (#564 slice 1b, D11). `None` for an
-    /// ask that carries no run state — an ask raised before migration 0024,
-    /// or a future kind that binds to no run.
+    /// The suspended run's plan history, reviewer feedback and
+    /// classification, as written by the scheduler at suspend time (#564
+    /// slice 1b, D11; #713). `None` for an ask that carries no run state — an
+    /// ask raised before migration 0024, or a future kind that binds to no
+    /// run.
     ///
     /// Opaque here on purpose: this crate stores and returns the value and
     /// never interprets it. Its shape is `core::scheduler::asks`'s
-    /// business, and that module restores an empty history from anything it
-    /// does not recognise rather than failing the task.
+    /// business. That module restores an empty history from a plan list it
+    /// does not recognise, but fails the task when the classification does
+    /// not decode.
     pub resume_state: Option<serde_json::Value>,
 }
 
@@ -993,10 +995,10 @@ pub async fn list_pending(pool: &PgPool, limit: i64) -> Result<Vec<Ask>, DbError
 /// Ordered `resolved_at DESC, id DESC`. `resolved_at` is `now()` at resolve
 /// time, so two asks resolved inside one transaction tick can tie — the
 /// same tiebreaker [`list_pending`] carries, for the same reason. The order
-/// is no longer load-bearing for *which* decision applies (the caller
-/// matches on digest), but it stays deterministic so a caller that does
-/// look at `first()` — an operator display, a log line — sees the same row
-/// on every call rather than whatever physical row order the planner picked.
+/// is not load-bearing for *which* decision applies (the caller matches on
+/// digest), but it IS for what the task resumes with: `run_one` takes the
+/// history and the classification floor from `first()`, the newest
+/// suspension, and an older one may hold a lower floor.
 pub async fn resolved_for_task(pool: &PgPool, task_id: i64) -> Result<Vec<Ask>, DbError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ASK_COLUMNS} FROM asks \

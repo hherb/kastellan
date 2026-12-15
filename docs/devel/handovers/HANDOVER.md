@@ -82,11 +82,14 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
   floor; it does not → `touched_class` becomes the floor; **the class itself does not decode → the task fails
   closed**. `RestoredRun::floor_over` never lowers the payload's floor.
 - The floor is stored, not replayed from the plans: a repeated call's `floor_request` raises it and leaves no plan.
-- ⚠️ The `Escalate` arm digests the plan **without its `floor_request`** (already applied; `data_ceiling` carries the
-  class). `plan_digest`'s own rules are unchanged.
+- ⚠️ The `Escalate` arm digests the plan **without its `floor_request`** (already applied). The digest does **not**
+  tell two floors apart; `resume_state` carries the floor. `plan_digest`'s own rules are unchanged.
+- Review follow-ups: a state missing only *some* class keys fails closed too; that failure keeps the task's plan count
+  and says what to do next; a lost history is logged with task, ask and cause; a run that escalated on its **first**
+  plan no longer writes the conversation's `injection.blocked` rows a second time (`run_one` keyed on restored plans).
 - ⚠️ An ask raised before this change takes the floor from its plans' `floor_request`s; a raise by a call that never
   ran is lost there. One approved across the deploy may be asked again once.
-- `asks/pure.rs` 552 → **260** (`asks/resume.rs` **468**, near the cap). E2e legs:
+- `asks/pure.rs` 552 → **260** (`asks/resume.rs` **484**, near the cap). E2e legs:
   `core/tests/scheduler_ask_path_e2e/resumed_floor.rs`. No shipped reviewer returns `Escalate` yet, so nothing was live.
 - Filed: [issue 1082](https://github.com/hherb/kastellan/issues/1082) — the digest still counts a notebook call's `returns` through `decision`, so a
   reworded replan asks again. **Do it before any reviewer escalates for real.** Not deployed.
@@ -324,7 +327,7 @@ control** proving the checker can fail. `inner_loop/execute.rs` **450** (+27 in 
 `sandbox/src/linux_firecracker/plan.rs` (DGX-gated), `core/src/channel/ask_message.rs`, `db/graph.rs`,
 `core/src/scheduler/asks.rs`, `core/src/tool_host.rs`,
 `workers/mail/src/ids.rs`, `tests-common/src/require.rs`,
-`core/src/scheduler/runner/task_exec.rs` **736** (+25 in #1051), `core/src/main.rs` **935** (+3 in #956's allowlist PR; +7 in #810, +3 in #829, +6 in #862, +10 in #869's review), `tests-common/src/microvm/{mod,container}.rs`, `sandbox/tests/macos_smoke.rs`,
+`core/src/scheduler/runner/task_exec.rs` **771** (+25 in #1051, +35 in #1083), `core/src/main.rs` **935** (+3 in #956's allowlist PR; +7 in #810, +3 in #829, +6 in #862, +10 in #869's review), `tests-common/src/microvm/{mod,container}.rs`, `sandbox/tests/macos_smoke.rs`,
 `core/src/channel/mod.rs` **569** (+10 in #849, +6 in #835, +16 in #836, +5 in #852, docs — the `actions` consts are the natural cut).
 Also over (grew in #818 without a split): `db/src/tasks.rs` **819** (+11 in #825: `CRASHED_DETAIL`),
 `db/src/graph.rs` **~935**, `core/src/entity_extraction/batch_upsert.rs` **~520**.

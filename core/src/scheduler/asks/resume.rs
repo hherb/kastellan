@@ -41,9 +41,12 @@ pub struct RestoredRun {
     /// Reviewer block notices accumulated before the suspension.
     pub blocks: Vec<String>,
     /// The classification floor the run had reached, and who set it (#713).
-    /// `None` when nothing was stored, or by a state from before #713 whose
-    /// plans asked for no raise.
+    /// `None` when nothing was stored, or when the state is from before #713
+    /// and its plans asked for no raise.
     pub floor: Option<(DataClass, ClassificationFloorSource)>,
+    /// Why the stored plan history could not be read, when it could not. The
+    /// caller logs it: only the caller knows the task and the ask.
+    pub lost_history: Option<String>,
 }
 
 impl RestoredRun {
@@ -129,40 +132,35 @@ pub fn restore_resume_state(value: Option<&serde_json::Value>) -> Result<Restore
         return Ok(RestoredRun::default());
     };
 
-    let plans = state
-        .get("plans")
-        .and_then(serde_json::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|e| {
-                    let plan: Plan = serde_json::from_value(e.get("plan")?.clone()).ok()?;
-                    let outcomes: Vec<StepOutcome> =
-                        serde_json::from_value(e.get("outcomes")?.clone()).ok()?;
-                    Some(PlanRecord::new(plan, outcomes))
-                })
-                // Collecting into `Option<Vec<_>>` short-circuits on the
-                // first `None`, which is the all-or-nothing rule above.
-                .collect::<Option<Vec<PlanRecord>>>()
-        })
-        .unwrap_or_default();
-
+    let (plans, lost_history) = match restored_plans(state) {
+        Ok(plans) => (Some(plans), None),
+        Err(why) => (None, Some(why)),
+    };
     let floor = restored_floor(state, plans.as_deref())?;
-
-    if plans.is_none() {
-        tracing::warn!(
-            "an ask's resume_state carried a plan history that would not decode; \
-             restoring an empty history at the class the run had touched, so the \
-             resumed task may re-run steps it already ran"
-        );
-    }
 
     Ok(RestoredRun {
         plans: plans.unwrap_or_default(),
         advisories: string_list(state.get("advisories")),
         blocks: string_list(state.get("blocks")),
         floor,
+        lost_history,
     })
+}
+
+/// The stored plans, or which part of them does not decode. The reason names
+/// the part and never quotes it: it goes to the log, and a serde error can
+/// repeat the text it choked on.
+fn restored_plans(state: &serde_json::Value) -> Result<Vec<PlanRecord>, String> {
+    let entries = state.get("plans").and_then(serde_json::Value::as_array).ok_or("`plans` is not a list")?;
+    let restore = |(i, e): (usize, &serde_json::Value)| {
+        let bad = |part: &str| format!("the {part} of stored plan {} of {} does not decode", i + 1, entries.len());
+        let plan = e.get("plan").and_then(|v| Plan::deserialize(v).ok()).ok_or_else(|| bad("plan"))?;
+        let outcomes = e.get("outcomes").and_then(|v| Vec::<StepOutcome>::deserialize(v).ok());
+        Ok(PlanRecord::new(plan, outcomes.ok_or_else(|| bad("outcome list"))?))
+    };
+    // Collecting into a `Result` stops at the first error, which is the
+    // all-or-nothing rule of [`restore_resume_state`].
+    entries.iter().enumerate().map(restore).collect()
 }
 
 /// The floor to resume at, from a stored `state` whose plan history decoded
@@ -181,7 +179,10 @@ fn restored_floor(
     state: &serde_json::Value,
     plans: Option<&[PlanRecord]>,
 ) -> Result<Option<(DataClass, ClassificationFloorSource)>, String> {
-    if state.get("classification_floor").is_none() {
+    // Old only when none of the keys is there: a state missing one of them is
+    // damaged, and `StoredClass` says so.
+    let keys = ["classification_floor", "classification_floor_source", "touched_class"];
+    if keys.iter().all(|k| state.get(k).is_none()) {
         let plans = plans.ok_or("the suspended run's state names no classification, and its plans do not decode")?;
         let raised = plans.iter().filter_map(|r| r.plan.floor_request).max();
         return Ok(raised.map(|class| (class, ClassificationFloorSource::AgentRaised)));
@@ -299,10 +300,11 @@ mod tests {
 
     #[test]
     fn the_serialized_shape_is_the_inputs_to_plan_record_new() {
-        // Pinned because migration 0024's comment, the spec, and any future
-        // reader of a live `asks.resume_state` all describe THIS shape. It
-        // stores `plan` + `outcomes` — the constructor's inputs — and never
-        // a screened render.
+        // Pinned because a stored row outlives a deploy, and any reader of a
+        // live `asks.resume_state` depends on it. Migration 0024's comment
+        // describes the first three keys; the classification came with #713.
+        // It stores `plan` + `outcomes` — the constructor's inputs — and
+        // never a screened render.
         let v = resume_state_from(
             &[PlanRecord::new(
                 plan_with_tool("mail"),
@@ -344,12 +346,16 @@ mod tests {
         ] {
             // The run dispatched a `ClinicalConfidential` step at a `Personal`
             // floor; only `plans` is damaged.
-            let mut state = stored(&[ran(DataClass::ClinicalConfidential, None)]);
+            let mut state = resume_state_from(
+                &[ran(DataClass::ClinicalConfidential, None)], &[], &[],
+                (DataClass::Personal, ClassificationFloorSource::Operator),
+            );
             state["plans"] = plans;
             let restored = restore_resume_state(Some(&state)).unwrap_or_else(|e| {
                 panic!("{label}: a lost history costs a replay, a failed task the operator's decision: {e}")
             });
             assert!(restored.plans.is_empty(), "{label}");
+            assert!(restored.lost_history.is_some(), "{label}: the caller logs why");
             assert_eq!(
                 restored.floor,
                 Some((DataClass::ClinicalConfidential, ClassificationFloorSource::AgentRaised)),
@@ -360,8 +366,9 @@ mod tests {
 
     #[test]
     fn a_readable_history_resumes_at_the_stored_floor_not_the_touched_class() {
-        // Raising it to the touched class would change the replanned call's
-        // classification, so the operator's approval would not cover it.
+        // Raising it to the touched class could lift the replanned call's
+        // `data_ceiling`, which is digested, so the operator's approval might
+        // not cover it.
         let state = stored(&[ran(DataClass::ClinicalConfidential, None)]);
         assert_eq!(restore_resume_state(Some(&state)).unwrap().floor, Some(FLOOR));
     }
@@ -392,6 +399,11 @@ mod tests {
             state[key] = v;
             state
         };
+        let without = |key: &str| {
+            let mut state = stored(&[]);
+            state.as_object_mut().unwrap().remove(key).expect("a stored key");
+            state
+        };
         for (label, state) in [
             ("not an object", serde_json::json!("nope")),
             ("null", serde_json::json!(null)),
@@ -400,6 +412,9 @@ mod tests {
             ("an unknown floor", with("classification_floor", serde_json::json!("TopSecret"))),
             ("an unknown source", with("classification_floor_source", serde_json::json!("x"))),
             ("an unknown touched class", with("touched_class", serde_json::json!(null))),
+            ("a missing floor", without("classification_floor")),
+            ("a missing source", without("classification_floor_source")),
+            ("a missing touched class", without("touched_class")),
         ] {
             let err = restore_resume_state(Some(&state)).expect_err(label);
             assert!(err.contains("classification"), "{label}: {err}");
@@ -415,6 +430,7 @@ mod tests {
             restore_resume_state(Some(&state)).unwrap().floor
         };
         let plans = [
+            ran(DataClass::Secret, Some(DataClass::Personal)),
             ran(DataClass::Secret, Some(DataClass::ClinicalConfidential)),
             ran(DataClass::Secret, Some(DataClass::Personal)),
         ];

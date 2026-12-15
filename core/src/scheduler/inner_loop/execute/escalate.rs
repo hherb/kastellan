@@ -29,8 +29,10 @@ pub(super) async fn escalate(
     //
     // Without its `floor_request`: the raise is applied by now and the
     // resumed run starts at the raised floor (#713), where the planner has no
-    // reason to ask for it again. `data_ceiling` is never below the floor (I1),
-    // so the digest still tells two floors apart.
+    // reason to ask for it again. ⚠️ So the digest does NOT tell two floors
+    // apart (`data_ceiling` shows the floor only where it is above the plan's
+    // own class). It need not: a resumed run's floor comes from
+    // `resume_state` and is never below the one the plan was approved at.
     let digested = Plan { floor_request: None, ..plan.clone() };
     let digest = crate::cassandra::plan_digest::plan_digest(&digested);
     // ANY resolved ask may carry the approval, not just the

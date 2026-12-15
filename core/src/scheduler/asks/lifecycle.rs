@@ -58,7 +58,8 @@ use crate::scheduler::audit::{
 /// `data_ceiling` resolution, invoke expansion and namespace completion.
 /// That is deliberate: the digest must cover what would execute, and the
 /// same normalisations run again on the replan, so the two digests are
-/// comparable.
+/// comparable. The caller clears `floor_request` first, as the `Escalate`
+/// arm does before it compares digests (#713).
 ///
 /// `resume_state` is the suspended run's history and classification, from
 /// [`super::resume::resume_state_from`], stored on the ask so the resumed
