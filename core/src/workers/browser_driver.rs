@@ -100,7 +100,7 @@ pub struct BrowserDriverEnv {
 /// Reason the resolver returned no entry (mirrors GLiNER's skip taxonomy).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveSkipReason {
-    /// `KASTELLAN_BROWSER_DRIVER_ENABLE` is unset/empty/anything but `"1"`.
+    /// `KASTELLAN_BROWSER_DRIVER_ENABLE` is not truthy (`1|true|yes|on`).
     Disabled,
     /// Neither `KASTELLAN_BROWSER_DRIVER_VENV_DIR` nor `HOME` is set — no
     /// anchor to default the venv path against.
@@ -592,7 +592,7 @@ impl WorkerManifest for BrowserDriverManifest {
                 }
             }
             Err(ResolveSkipReason::Disabled) => Resolution::Disabled {
-                detail: "KASTELLAN_BROWSER_DRIVER_ENABLE != \"1\"".to_string(),
+                detail: "KASTELLAN_BROWSER_DRIVER_ENABLE is not truthy (1|true|yes|on)".to_string(),
             },
             Err(ResolveSkipReason::VenvDirUnresolvable) => Resolution::Misconfigured {
                 detail: "venv dir unresolvable (KASTELLAN_BROWSER_DRIVER_VENV_DIR \

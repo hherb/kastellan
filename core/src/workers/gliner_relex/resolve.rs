@@ -137,9 +137,9 @@ pub enum ResolveSkipReason {
     /// resolve to a directory on disk at daemon-startup time.
     WeightsDirNotADir { path: PathBuf },
     /// Neither `KASTELLAN_GLINER_RELEX_VENV_DIR` nor `HOME` is set — there
-    /// is no anchor to default the venv path against. This is the failure mode that previously fell through
-    /// to `/tmp` silently; surfacing it explicitly so the operator log
-    /// shows the misconfiguration.
+    /// is no anchor to default the venv path against. This is the failure
+    /// mode that previously fell through to `/tmp` silently; surfacing it
+    /// explicitly so the operator log shows the misconfiguration.
     VenvDirUnresolvable,
     /// Resolved `<venv_dir>/bin/kastellan-worker-gliner-relex` doesn't
     /// exist on disk.
@@ -175,15 +175,18 @@ pub enum ResolveSkipReason {
 ///   `None` defers to the `CONTAINER_IMAGE_DEFAULT` constant at the
 ///   `gliner_relex_entry` callsite (added in Task 6).
 /// - `KASTELLAN_GLINER_RELEX_VENV_DIR` — optional; if set, used verbatim.
-/// - `HOME` — the default anchor: the installer's share root
-///   (`<home>/.local/share/kastellan/workers/gliner-relex/.venv`, via
-///   [`assets_dir_for`]). `KASTELLAN_DATA_DIR` is deliberately not read:
-///   it names the Postgres cluster (#976). If `HOME` is unset and the
-///   operator didn't pass `KASTELLAN_GLINER_RELEX_VENV_DIR`, returns
+/// - `HOME` — the default anchor: the venv defaults to
+///   `<home>/.local/share/kastellan/workers/gliner-relex/.venv`, under the
+///   installer's share root ([`assets_dir_for`]). No script puts a venv
+///   there (`install.sh` builds it in the checkout), so a host-mode
+///   install sets `KASTELLAN_GLINER_RELEX_VENV_DIR` or gets
+///   [`ResolveSkipReason::ScriptShimMissing`] (issue #1081).
+///   `KASTELLAN_DATA_DIR` is deliberately not read: it names the Postgres
+///   cluster (#976). If `HOME` is unset and the operator didn't pass
+///   `KASTELLAN_GLINER_RELEX_VENV_DIR`, returns
 ///   [`ResolveSkipReason::VenvDirUnresolvable`] rather than silently
 ///   defaulting to `/tmp` — that earlier silent fallback hid
-///   misconfiguration on minimal-env hosts (containers, system
-///   services).
+///   misconfiguration on minimal-env hosts (containers, system services).
 pub fn resolve_env<EnvLookup, IsDir, Exists>(
     env_lookup: EnvLookup,
     is_dir: IsDir,

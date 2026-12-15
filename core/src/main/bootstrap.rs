@@ -32,8 +32,9 @@ use kastellan_core::audit_mirror::{self, MirrorHandle};
 ///     `default_socket_dir(data_dir) = <data_dir>/sockets`. Used by
 ///     integration tests (`core/tests/supervisor_e2e.rs`) to point
 ///     a test build of `kastellan` at a per-test temp cluster instead
-///     of the user's installed one. Production deployments leave
-///     this unset and rely on the `$HOME` default below.
+///     of the user's installed one. `kastellan-cli install` writes it
+///     into `kastellan.env` with the same value as the `$HOME` default
+///     below.
 ///   * `$HOME` — used by `default_data_dir()` when
 ///     `KASTELLAN_DATA_DIR` is unset.
 ///   * `$USER` — peer-auth role identity (read by

@@ -22,9 +22,11 @@ fi
 # ----- paths -----
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
-# The share root the daemon defaults to (core::install::plan::assets_dir_for).
-# Not $KASTELLAN_DATA_DIR: the installed env sets that to the Postgres
-# cluster dir, and nothing belongs inside it (#976).
+# The installer's share root (core::install::plan::assets_dir_for). The
+# test-side weights lookups default to it; the daemon takes the weights path
+# only from KASTELLAN_GLINER_RELEX_WEIGHTS_DIR. Not $KASTELLAN_DATA_DIR: the
+# installed env sets that to the Postgres cluster dir, and nothing belongs
+# inside it (#976).
 SHARE_DIR="$HOME/.local/share/kastellan"
 WEIGHTS_DIR="$SHARE_DIR/workers/gliner-relex/weights"
 
@@ -62,4 +64,9 @@ done
 echo
 echo "ok: gliner-relex weights at $WEIGHTS_DIR"
 echo "ok: venv at $WORKER_DIR/.venv"
-echo "To enable in the daemon, export KASTELLAN_GLINER_RELEX_ENABLE=1 before starting kastellan."
+# All three: the daemon has no weights default, and its venv default is a
+# share-root path this script does not build (issue #1081).
+echo "To enable in the daemon, add these to ~/.config/kastellan/kastellan.env.local and restart kastellan:"
+echo "  KASTELLAN_GLINER_RELEX_ENABLE=1"
+echo "  KASTELLAN_GLINER_RELEX_WEIGHTS_DIR=$WEIGHTS_DIR/multi-v1.0"
+echo "  KASTELLAN_GLINER_RELEX_VENV_DIR=$WORKER_DIR/.venv"

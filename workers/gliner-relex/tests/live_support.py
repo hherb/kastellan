@@ -25,10 +25,10 @@ from typing import Mapping, Optional
 MODEL_ID = "knowledgator/gliner-relex-multi-v1.0"
 
 #: Where `scripts/workers/gliner-relex/install.sh` puts the snapshot,
-#: relative to the kastellan data dir. Must stay equal to the Rust
-#: `gliner_weights::WEIGHTS_SUBPATH`; both are pinned to a literal by a
-#: test, because every other assertion builds its expectation from the
-#: constant and so cannot see a typo in it.
+#: relative to the share root (`~/.local/share/kastellan`). Must stay
+#: equal to the Rust `gliner_weights::WEIGHTS_SUBPATH`; both are pinned
+#: to a literal by a test, because every other assertion builds its
+#: expectation from the constant and so cannot see a typo in it.
 WEIGHTS_SUBPATH = "workers/gliner-relex/weights/multi-v1.0"
 
 #: Set to turn a missing-weights skip into a failure.
@@ -49,8 +49,9 @@ def weights_dir_candidate(env: Mapping[str, str]) -> Optional[Path]:
     1. ``KASTELLAN_GLINER_RELEX_WEIGHTS_DIR`` — taken **verbatim**. This
        is the daemon-style override, and it already points at the model
        snapshot itself, so `WEIGHTS_SUBPATH` is *not* appended.
-    2. ``HOME`` — the share root is `$HOME/.local/share/kastellan`,
-       where `install.sh` puts the snapshot.
+    2. ``HOME`` — the share root is `$HOME/.local/share/kastellan`; the
+       snapshot sits at `<share root>/WEIGHTS_SUBPATH`, where `install.sh`
+       puts it.
 
     ``KASTELLAN_DATA_DIR`` is deliberately not read: the installed env
     sets it to the Postgres cluster dir, which holds no weights (#976).

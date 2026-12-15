@@ -108,7 +108,7 @@ pub(super) fn code_lines(source: &str) -> Vec<&str> {
 
 /// The whole script with its prose removed, for scanners that match across
 /// the body rather than line by line.
-pub(super) fn code_body(source: &str) -> String {
+pub(crate) fn code_body(source: &str) -> String {
     code_lines(source).join("\n")
 }
 

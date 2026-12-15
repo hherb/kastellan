@@ -4,28 +4,33 @@
 //! The gliner-relex and browser-driver resolvers once also read it as the
 //! share root, so under the installed env they looked for their venvs inside
 //! the cluster dir, where no install script puts them. These tests render the
-//! env file the real installer writes and check that both resolvers land in
-//! the installer's `assets_dir`, which is where the install scripts put the
-//! venvs.
+//! env file the real installer writes and check that both resolvers land
+//! under the installer's `assets_dir`.
+//!
+//! That is where `scripts/workers/browser-driver/install.sh` puts its venv.
+//! The gliner-relex script builds its venv in the checkout, so an installed
+//! host still sets `KASTELLAN_GLINER_RELEX_VENV_DIR` (issue #1081) and the
+//! gliner test here pins only the default.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use kastellan_supervisor::env_file::parse_env_file;
+
 use crate::install::plan::{parse_install_args, render_env_file, resolve_layout, Layout};
 use crate::workers::{browser_driver, gliner_relex};
 
-/// The installed env for a test home, plus `HOME` (which the supervisor's
-/// service spec provides) and the given extra keys. Comment and blank lines
-/// are skipped; every other line is `KEY=VALUE`.
+/// The installed env for a test home, read with the supervisor's own parser,
+/// plus the given extra keys and `HOME`. `HOME` is in neither the env file
+/// nor the service spec: the daemon inherits it from the systemd `--user`
+/// manager or launchd.
 fn installed_env(layout: &Layout, extra: &[(&str, &str)]) -> HashMap<String, String> {
     let args = parse_install_args(&[]).expect("the default install args parse");
-    let text = render_env_file(&args, layout);
-    let mut env: HashMap<String, String> = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+    let mut env: HashMap<String, String> =
+        parse_env_file(&render_env_file(&args, layout)).into_iter().collect();
+    // The premise of every test here. Without the cluster path in the env,
+    // a resolver that read it again would still pass.
+    assert_eq!(env.get("KASTELLAN_DATA_DIR"), Some(&layout.data_dir.display().to_string()));
     env.insert("HOME".into(), layout.home.display().to_string());
     for (k, v) in extra {
         env.insert((*k).into(), (*v).into());
@@ -39,11 +44,10 @@ fn test_layout() -> Layout {
 
 #[test]
 fn the_installed_env_still_names_the_cluster_as_data_dir() {
-    // Guards the premise: if this ever stops holding, the tests below prove
-    // nothing about the clash they exist for.
+    // `installed_env` asserts the variable is the cluster dir. This is the
+    // other half of the premise: the cluster dir is not the share root.
     let layout = test_layout();
-    let env = installed_env(&layout, &[]);
-    assert_eq!(env.get("KASTELLAN_DATA_DIR"), Some(&layout.data_dir.display().to_string()));
+    installed_env(&layout, &[]);
     assert_ne!(layout.data_dir, layout.assets_dir);
 }
 

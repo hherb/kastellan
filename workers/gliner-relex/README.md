@@ -89,12 +89,14 @@ cd workers/gliner-relex
 uv run --frozen pytest -v -rs
 ```
 
-63 tests: 6 errors + 12 server + 6 model + 12 resolve_device + 27 model_live.
+79 tests: 6 errors + 12 server + 6 model + 12 resolve_device + 18 scratch + 25 model_live.
 
 **All but one need no weights and no GPU** — 18 mock the GLiNER load
 (`test_server.py`, `test_model.py`), 12 stub `torch` (`test_resolve_device.py`),
-and 26 are pure functions over an injected environment (`test_model_live.py`'s
-guard tests, which import nothing heavier than `pathlib`).
+18 check the scratch-dir rules and startup errors without loading a model
+(`test_scratch.py`), and 24 are pure functions over an injected environment
+(`test_model_live.py`'s guard tests, which import nothing heavier than
+`pathlib`).
 
 The exception is `test_model_live.py::test_real_model_loads_and_extracts`,
 which loads the on-disk `multi-v1.0` snapshot for real and runs one

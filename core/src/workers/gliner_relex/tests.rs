@@ -761,12 +761,15 @@ fn resolve_env_returns_weights_dir_not_a_dir() {
 
 #[test]
 fn resolve_env_returns_venv_unresolvable_when_no_anchor() {
-    // Enable + weights set + dir exists, but neither venv anchor set. Pre-refactor this would silently fall through to
+    // Enable + weights set + dir exists, but neither venv anchor set.
+    // Pre-refactor this would silently fall through to
     // `/tmp/.local/share/kastellan/...`; now it surfaces a structured
     // skip reason so the operator log says exactly what's missing.
+    // `KASTELLAN_DATA_DIR` is set because it is not an anchor (#976).
     let env = env_map_of(&[
         ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
         ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/weights"),
+        ("KASTELLAN_DATA_DIR", "/srv/pg/data"),
     ]);
     let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
     assert_eq!(r, Err(ResolveSkipReason::VenvDirUnresolvable));

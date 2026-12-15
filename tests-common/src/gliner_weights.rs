@@ -8,16 +8,19 @@
 //!
 //! The rules are mirrored on the Python side by
 //! `workers/gliner-relex/tests/live_support.py::weights_dir_candidate`, which
-//! gates the same model behind the same three variables. Change one, change
+//! gates the same model behind the same two variables. Change one, change
 //! both — a gate whose two halves disagree about where the weights live
 //! produces a skip on one side and a run on the other, which is exactly the
 //! false green this scaffolding exists to prevent.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use kastellan_core::install::plan::assets_dir_for;
 
 /// Where `scripts/workers/gliner-relex/install.sh` puts the snapshot,
-/// relative to the kastellan data dir. Kept as a literal (not assembled)
-/// because both languages and the install script must agree on it.
+/// relative to the share root (`~/.local/share/kastellan`). Kept as a literal
+/// (not assembled) because both languages and the install script must agree
+/// on it.
 pub const WEIGHTS_SUBPATH: &str = "workers/gliner-relex/weights/multi-v1.0";
 
 /// Where the weights *should* be on this host, without looking on disk.
@@ -27,8 +30,9 @@ pub const WEIGHTS_SUBPATH: &str = "workers/gliner-relex/weights/multi-v1.0";
 /// 1. `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` — taken **verbatim**. This is the
 ///    daemon-style override, and it already names the snapshot itself, so
 ///    [`WEIGHTS_SUBPATH`] is *not* appended.
-/// 2. `HOME` — the share root is `$HOME/.local/share/kastellan`, where
-///    `install.sh` puts the snapshot.
+/// 2. `HOME` — the share root is `$HOME/.local/share/kastellan`; the
+///    snapshot sits at `<share root>/WEIGHTS_SUBPATH`, where `install.sh`
+///    puts it.
 ///
 /// `KASTELLAN_DATA_DIR` is deliberately not read: the installed env sets it
 /// to the Postgres cluster dir, which holds no weights (#976).
@@ -40,9 +44,9 @@ pub const WEIGHTS_SUBPATH: &str = "workers/gliner-relex/weights/multi-v1.0";
 /// ever installed to. Python's truthiness check treats empty as unset for
 /// the same reason; this is the half of the mirror that used not to.
 ///
-/// Returns `None` when neither is usable, rather than a relative
-/// path. Pure: the environment is injected, and nothing here touches disk,
-/// so the rules are unit-testable on a host with no weights at all.
+/// Returns `None` when neither is usable, rather than a relative path. Pure:
+/// the environment is injected, and nothing here touches disk, so the rules
+/// are unit-testable on a host with no weights at all.
 pub fn weights_dir_candidate(lookup: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let non_empty = |k: &str| lookup(k).filter(|v| !v.is_empty());
 
@@ -50,7 +54,7 @@ pub fn weights_dir_candidate(lookup: impl Fn(&str) -> Option<String>) -> Option<
         return Some(PathBuf::from(explicit));
     }
     let home = non_empty("HOME")?;
-    Some(PathBuf::from(home).join(".local/share/kastellan").join(WEIGHTS_SUBPATH))
+    Some(assets_dir_for(Path::new(&home)).join(WEIGHTS_SUBPATH))
 }
 
 /// Resolve the weights dir against the real environment and the real disk, or
@@ -152,6 +156,9 @@ mod tests {
                 "/home/agent/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0"
             ))
         );
+        // Nor is it an anchor of last resort.
+        let alone = env_of(&[("KASTELLAN_DATA_DIR", "/home/agent/.local/share/kastellan/pg/data")]);
+        assert_eq!(weights_dir_candidate(alone), None);
     }
 
     #[test]

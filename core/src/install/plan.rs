@@ -50,10 +50,11 @@ pub fn env_local_file_for(home: &Path) -> PathBuf {
 /// Pure.
 ///
 /// Split out of [`resolve_layout`] so the worker venv resolvers
-/// (gliner-relex, browser-driver) default to the same root the installer
-/// uses. They once read `KASTELLAN_DATA_DIR` for it, but the installer sets
-/// that variable to the Postgres cluster (`<share root>/pg/data`), so under
-/// the installed env they looked for their venvs inside the cluster (#976).
+/// (gliner-relex, browser-driver) default to a path under the same root the
+/// installer uses. They once read `KASTELLAN_DATA_DIR` for it, but the
+/// installer sets that variable to the Postgres cluster
+/// (`<share root>/pg/data`), so under the installed env they looked for
+/// their venvs inside the cluster (#976).
 pub fn assets_dir_for(home: &Path) -> PathBuf {
     home.join(".local/share/kastellan")
 }

@@ -133,6 +133,9 @@ def test_data_dir_is_ignored():
     }
     expected = Path("/home/agent") / ".local/share/kastellan" / WEIGHTS_SUBPATH
     assert weights_dir_candidate(env) == expected
+    # Nor is it an anchor of last resort.
+    del env["HOME"]
+    assert weights_dir_candidate(env) is None
 
 
 def test_no_env_at_all_yields_none():
@@ -223,7 +226,7 @@ def _weights_dir_or_skip(env) -> Path:
     The two branches get different remedies on purpose. A dir that is
     merely absent is what `install.sh` is for; an environment where
     neither anchor is set cannot be fixed by running `install.sh`,
-    because `install.sh` needs the same anchor to know where to write.
+    because `install.sh` needs `HOME` to know where to write.
     """
     candidate = weights_dir_candidate(env)
     if candidate is not None and candidate.is_dir():
