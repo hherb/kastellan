@@ -41,7 +41,8 @@ pub struct RestoredRun {
     /// Reviewer block notices accumulated before the suspension.
     pub blocks: Vec<String>,
     /// The classification floor the run had reached, and who set it (#713).
-    /// `None` when the stored state raises nothing over the task's payload.
+    /// `None` when nothing was stored, or by a state from before #713 whose
+    /// plans asked for no raise.
     pub floor: Option<(DataClass, ClassificationFloorSource)>,
 }
 
@@ -170,10 +171,12 @@ pub fn restore_resume_state(value: Option<&serde_json::Value>) -> Result<Restore
 /// With its history the run resumes at the floor it was suspended at, so the
 /// replan of the approved plan gets the same digest. Without it the steps
 /// that touched a higher class are unknown to the resumed run, so their class
-/// becomes the floor instead.
+/// becomes the floor instead. (That can move the replan's digest, so a plan
+/// that escalates again is asked about again.)
 ///
 /// An ask raised before #713 stored no class. Its plans' own `floor_request`s
-/// stand in for one; with those lost too, nothing says what the run touched.
+/// stand in for one (a raise by a call that never ran left no plan, and stays
+/// lost); with those lost too, nothing says what the run touched.
 fn restored_floor(
     state: &serde_json::Value,
     plans: Option<&[PlanRecord]>,

@@ -26,7 +26,13 @@ pub(super) async fn escalate(
     // namespace completion — because that is what would
     // execute, and the replan runs the same normalisations
     // so the two digests are comparable.
-    let digest = crate::cassandra::plan_digest::plan_digest(plan);
+    //
+    // Without its `floor_request`: the raise is applied by now and the
+    // resumed run starts at the raised floor (#713), where the planner has no
+    // reason to ask for it again. `data_ceiling` is never below the floor (I1),
+    // so the digest still tells two floors apart.
+    let digested = Plan { floor_request: None, ..plan.clone() };
+    let digest = crate::cassandra::plan_digest::plan_digest(&digested);
     // ANY resolved ask may carry the approval, not just the
     // newest: a task that escalated at an earlier plan and
     // then at a later one holds two approvals, and this plan
@@ -69,7 +75,7 @@ pub(super) async fn escalate(
             (ctx.classification_floor, ctx.classification_floor_source),
         );
         match asks::raise_and_suspend(
-            pool, ctx.task_id, plan, reason, sev, Some(&resume_state),
+            pool, ctx.task_id, &digested, reason, sev, Some(&resume_state),
             outbox, ctx.origin.as_ref(),
         )
         .await

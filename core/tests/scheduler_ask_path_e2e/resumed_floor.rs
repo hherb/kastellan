@@ -97,6 +97,35 @@ async fn a_resumed_run_goes_on_at_the_floor_it_was_suspended_at() {
     assert_eq!(r.turn_class.as_deref(), Some("ClinicalConfidential"));
 }
 
+/// The call that raises the floor is itself the one escalated. The resumed
+/// run is shown the raised floor, so it makes the same call with no
+/// `floor_request`: the approval must still cover it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_floor_raising_call_is_covered_without_asking_for_the_raise_again() {
+    let Some((pool, _cluster)) = bring_up_pg("floor-raiser").await else { return };
+    let task_id = seed_task(&pool).await;
+    let turn = Mutex::new(0);
+    let nb = ScriptedNotebook::new(move |_ctx| {
+        let mut n = turn.lock().unwrap();
+        *n += 1;
+        let mut reply: serde_json::Value = serde_json::from_str(&raising_call()).unwrap();
+        match *n {
+            1 => reply["call"]["floor_request"] = serde_json::json!("ClinicalConfidential"),
+            2 => drop(reply["call"].as_object_mut().unwrap().remove("floor_request")),
+            _ => return answer_reply("ok"),
+        }
+        reply.to_string()
+    });
+    let handle = spawn_with(&pool, Arc::new(nb), scripted(vec![escalate(), escalate()]));
+    assert_eq!(await_state(&pool, task_id, "awaiting_operator", 20).await, "awaiting_operator");
+    let ask = kastellan_db::asks::list_pending(&pool, 10).await.expect("list")[0].clone();
+    let approve = serde_json::json!({"choice": "approve"});
+    assert!(kastellan_db::asks::resolve(&pool, ask.id, "operator", &approve).await.expect("resolve"));
+    let state = await_state(&pool, task_id, "completed", 30).await;
+    assert_eq!((state.as_str(), count_asks_for(&pool, task_id).await), ("completed", 1));
+    handle.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_run_that_lost_its_history_goes_on_at_the_class_it_had_touched() {
     let verdicts = vec![Verdict::Approve, escalate()];

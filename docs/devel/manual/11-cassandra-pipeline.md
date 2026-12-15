@@ -183,7 +183,8 @@ rather than a degraded `Block`:
    different plan escalates afresh. Approval never becomes a bypass.
    The run goes on at the floor it was suspended at. If its stored
    history no longer decodes, it goes on at the most sensitive class it
-   had touched; if its class does not decode, the task fails.
+   had touched (which can change the digest, and so ask again); if its
+   class does not decode, the task fails.
 
 An unanswered ask expires after `KASTELLAN_ASK_DEADLINE_S` (default 24 h)
 and its task fails closed. If the ask cannot be raised at all, the task

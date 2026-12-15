@@ -60,11 +60,11 @@ use crate::scheduler::audit::{
 /// same normalisations run again on the replan, so the two digests are
 /// comparable.
 ///
-/// `resume_state` is the suspended run's history, from
+/// `resume_state` is the suspended run's history and classification, from
 /// [`super::resume::resume_state_from`], stored on the ask so the resumed
-/// task does not re-formulate — and re-execute — iterations it already ran
-/// (#564 slice 1b, D11). `None` means "no history to carry", which is what
-/// a run that escalated on its very first plan honestly has.
+/// task neither re-executes iterations it already ran (#564 slice 1b, D11)
+/// nor falls back to its payload's floor (#713). `None` carries neither: a
+/// run that escalated on its very first plan passes `Some` all the same.
 ///
 /// **Delivery is best-effort and comes last** (spec D2). `raise` has
 /// already committed by then: the ask is durable and the task is
