@@ -246,9 +246,19 @@ pub(super) async fn run_one(
     // re-emits an identical step still dispatches it; the guarantee is that
     // the planner has the information not to, exactly as it does between two
     // ordinary iterations of the same run.
-    let restored = crate::scheduler::asks::restore_resume_state(
+    let restored = match crate::scheduler::asks::restore_resume_state(
         resolved_asks.first().and_then(|a| a.resume_state.as_ref()),
-    );
+    ) {
+        Ok(r) => r,
+        Err(detail) => {
+            tracing::warn!(task_id = task.id, %detail, "failing a resumed task closed: its classification is lost");
+            return failed_result(detail);
+        }
+    };
+    // What the run had raised its floor to before it was suspended (#713);
+    // the payload only holds what the producer set.
+    let (classification_floor, classification_floor_source) =
+        restored.floor_over((classification_floor, classification_floor_source));
     if !restored.plans.is_empty() {
         tracing::info!(
             task_id = task.id,

@@ -7,8 +7,22 @@
 //! Spec: `docs/superpowers/specs/2026-08-18-ask-path-slice-1b-design.md`
 //! (D11).
 
-use crate::cassandra::types::Plan;
-use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
+use serde::Deserialize;
+
+use crate::cassandra::types::{DataClass, Plan};
+use crate::scheduler::inner_loop::{ClassificationFloorSource, PlanRecord, StepOutcome};
+
+/// The classification half of a stored state (#713). Its field names are the
+/// stored keys.
+#[derive(Deserialize)]
+struct StoredClass {
+    /// The task's floor at suspend, and who set it.
+    classification_floor: DataClass,
+    classification_floor_source: ClassificationFloorSource,
+    /// The most sensitive class the run touched: the floor, or the class of a
+    /// step it dispatched if that is higher.
+    touched_class: DataClass,
+}
 
 /// What a resumed run gets back from its ask's `resume_state`.
 ///
@@ -26,6 +40,20 @@ pub struct RestoredRun {
     pub advisories: Vec<String>,
     /// Reviewer block notices accumulated before the suspension.
     pub blocks: Vec<String>,
+    /// The classification floor the run had reached, and who set it (#713).
+    /// `None` when the stored state raises nothing over the task's payload.
+    pub floor: Option<(DataClass, ClassificationFloorSource)>,
+}
+
+impl RestoredRun {
+    /// The floor to resume at, given the one the task's payload sets. Never
+    /// lowers it: a plan's `floor_request` may ask for less than the payload.
+    pub(crate) fn floor_over(
+        &self,
+        payload: (DataClass, ClassificationFloorSource),
+    ) -> (DataClass, ClassificationFloorSource) {
+        self.floor.filter(|f| f.0 > payload.0).unwrap_or(payload)
+    }
 }
 
 /// Serialise a live run's history for storage on the ask that suspends it
@@ -33,7 +61,10 @@ pub struct RestoredRun {
 ///
 /// Shape:
 /// `{"plans": [{"plan": <Plan>, "outcomes": [<StepOutcome>]}],
-///   "advisories": [<String>], "blocks": [<String>]}`.
+///   "advisories": [<String>], "blocks": [<String>],
+///   "classification_floor": <DataClass>,
+///   "classification_floor_source": <ClassificationFloorSource>,
+///   "touched_class": <DataClass>}`.
 ///
 /// **The inputs to `PlanRecord::new`, never its renders.** A `PlanRecord`
 /// also holds the screened, planner-bound render of each outcome, and that
@@ -46,11 +77,18 @@ pub struct RestoredRun {
 /// `advisories` and `blocks` travel too because they are reviewer feedback
 /// the run already earned. Dropping them would let the resumed planner
 /// repeat a mistake the reviewer had already corrected.
+///
+/// `floor` is stored, not left to be read back out of the plans (#713): a
+/// repeated call's `floor_request` raises the floor without leaving a plan
+/// record. `touched_class` is for the resume that cannot decode the plans,
+/// where the classes of the steps they dispatched would go with them.
 pub fn resume_state_from(
     plans: &[PlanRecord],
     advisories: &[String],
     blocks: &[String],
+    floor: (DataClass, ClassificationFloorSource),
 ) -> serde_json::Value {
+    let touched = crate::scheduler::conversation::record::from_plans(plans, floor.0).data_class;
     let plans: Vec<serde_json::Value> = plans
         .iter()
         .map(|p| serde_json::json!({"plan": p.plan, "outcomes": p.outcomes()}))
@@ -59,17 +97,25 @@ pub fn resume_state_from(
         "plans": plans,
         "advisories": advisories,
         "blocks": blocks,
+        "classification_floor": floor.0,
+        "classification_floor_source": floor.1,
+        "touched_class": touched,
     })
 }
 
 /// Rebuild a run's history from what [`resume_state_from`] wrote.
 ///
-/// **Anything unrecognised restores as empty rather than erroring**, and
+/// **An unrecognised history restores as empty rather than erroring**, and
 /// that asymmetry is deliberate: a lost history costs the task a replay of
 /// steps it already ran, while a failed restore would throw away the
 /// operator's decision entirely and make them answer the question again.
 /// `None` — an ask raised before migration 0024, or one that binds to no
-/// run — takes the same path.
+/// run — restores as empty too.
+///
+/// **An unrecognised classification is an error** (#713), and the caller must
+/// fail the task: going on at a floor known to be too low would review the
+/// rest of the run, and hand the next turn of the conversation, a class below
+/// the data already read. See [`restored_floor`].
 ///
 /// `plans` is **all-or-nothing**: if any entry fails to decode, the whole
 /// list is dropped. A partial list would misrepresent the order and count
@@ -77,12 +123,12 @@ pub fn resume_state_from(
 /// to plan 3 — which is a worse input than an honest empty history.
 /// `advisories` and `blocks` are independent of it and of each other, and
 /// each keeps only the string elements of an array.
-pub fn restore_resume_state(value: Option<&serde_json::Value>) -> RestoredRun {
-    let Some(obj) = value.and_then(serde_json::Value::as_object) else {
-        return RestoredRun::default();
+pub fn restore_resume_state(value: Option<&serde_json::Value>) -> Result<RestoredRun, String> {
+    let Some(state) = value else {
+        return Ok(RestoredRun::default());
     };
 
-    let plans = obj
+    let plans = state
         .get("plans")
         .and_then(serde_json::Value::as_array)
         .map(|entries| {
@@ -100,19 +146,49 @@ pub fn restore_resume_state(value: Option<&serde_json::Value>) -> RestoredRun {
         })
         .unwrap_or_default();
 
+    let floor = restored_floor(state, plans.as_deref())?;
+
     if plans.is_none() {
         tracing::warn!(
             "an ask's resume_state carried a plan history that would not decode; \
-             restoring an empty history, so the resumed task may re-run steps it \
-             already ran"
+             restoring an empty history at the class the run had touched, so the \
+             resumed task may re-run steps it already ran"
         );
     }
 
-    RestoredRun {
+    Ok(RestoredRun {
         plans: plans.unwrap_or_default(),
-        advisories: string_list(obj.get("advisories")),
-        blocks: string_list(obj.get("blocks")),
+        advisories: string_list(state.get("advisories")),
+        blocks: string_list(state.get("blocks")),
+        floor,
+    })
+}
+
+/// The floor to resume at, from a stored `state` whose plan history decoded
+/// to `plans` (`None`: it did not).
+///
+/// With its history the run resumes at the floor it was suspended at, so the
+/// replan of the approved plan gets the same digest. Without it the steps
+/// that touched a higher class are unknown to the resumed run, so their class
+/// becomes the floor instead.
+///
+/// An ask raised before #713 stored no class. Its plans' own `floor_request`s
+/// stand in for one; with those lost too, nothing says what the run touched.
+fn restored_floor(
+    state: &serde_json::Value,
+    plans: Option<&[PlanRecord]>,
+) -> Result<Option<(DataClass, ClassificationFloorSource)>, String> {
+    if state.get("classification_floor").is_none() {
+        let plans = plans.ok_or("the suspended run's state names no classification, and its plans do not decode")?;
+        let raised = plans.iter().filter_map(|r| r.plan.floor_request).max();
+        return Ok(raised.map(|class| (class, ClassificationFloorSource::AgentRaised)));
     }
+    let stored = StoredClass::deserialize(state)
+        .map_err(|e| format!("the suspended run's classification does not decode: {e}"))?;
+    if plans.is_none() && stored.touched_class > stored.classification_floor {
+        return Ok(Some((stored.touched_class, ClassificationFloorSource::AgentRaised)));
+    }
+    Ok(Some((stored.classification_floor, stored.classification_floor_source)))
 }
 
 /// The string elements of a JSON array; empty for anything else. Non-string
@@ -133,6 +209,22 @@ fn string_list(value: Option<&serde_json::Value>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FLOOR: (DataClass, ClassificationFloorSource) =
+        (DataClass::Personal, ClassificationFloorSource::AgentRaised);
+
+    /// What [`resume_state_from`] stores for `plans` at [`FLOOR`].
+    fn stored(plans: &[PlanRecord]) -> serde_json::Value {
+        resume_state_from(plans, &[], &[], FLOOR)
+    }
+
+    /// One dispatched step classified `class`, in a plan asking for `floor`.
+    fn ran(class: DataClass, floor: Option<DataClass>) -> PlanRecord {
+        let mut plan = plan_with_tool("mail");
+        plan.steps[0].classification = class;
+        plan.floor_request = floor;
+        PlanRecord::new(plan, vec![StepOutcome::Ok(serde_json::json!("done"))])
+    }
 
     /// A one-step plan whose step names `tool`, so a restored record's
     /// screen can be shown to run under the right guard profile.
@@ -179,7 +271,7 @@ mod tests {
         let blocks = vec!["no shell".to_string()];
 
         let restored =
-            restore_resume_state(Some(&resume_state_from(&plans, &advisories, &blocks)));
+            restore_resume_state(Some(&resume_state_from(&plans, &advisories, &blocks, FLOOR))).unwrap();
 
         assert_eq!(restored.plans.len(), 2, "both plans come back, in order");
         assert_eq!(restored.plans[0].plan, plans[0].plan);
@@ -191,11 +283,12 @@ mod tests {
         // mistakes the reviewer already corrected.
         assert_eq!(restored.advisories, advisories);
         assert_eq!(restored.blocks, blocks);
+        assert_eq!(restored.floor, Some(FLOOR));
     }
 
     #[test]
     fn an_empty_run_round_trips_as_an_empty_run() {
-        let restored = restore_resume_state(Some(&resume_state_from(&[], &[], &[])));
+        let restored = restore_resume_state(Some(&stored(&[]))).unwrap();
         assert!(restored.plans.is_empty());
         assert!(restored.advisories.is_empty());
         assert!(restored.blocks.is_empty());
@@ -214,6 +307,7 @@ mod tests {
             )],
             &["a".to_string()],
             &["b".to_string()],
+            FLOOR,
         );
         let entry = &v["plans"][0];
         assert!(entry.get("plan").is_some(), "the plan itself is stored");
@@ -224,37 +318,106 @@ mod tests {
         );
         assert_eq!(v["advisories"], serde_json::json!(["a"]));
         assert_eq!(v["blocks"], serde_json::json!(["b"]));
+        // The floor is the task's, the touched class the dispatched step's
+        // when that is higher (#713).
+        assert_eq!(v["classification_floor"], "Personal");
+        assert_eq!(v["classification_floor_source"], "agent_raised");
+        assert_eq!(v["touched_class"], "Personal");
+        assert_eq!(stored(&[ran(DataClass::Secret, None)])["touched_class"], "Secret");
     }
 
     #[test]
-    fn a_missing_or_malformed_resume_state_restores_as_empty_rather_than_failing() {
+    fn a_missing_or_malformed_history_restores_as_empty_rather_than_failing() {
         // Absent: an ask raised before migration 0024, or one that binds to
-        // no run at all.
-        for (label, value) in [
-            ("absent", None),
-            ("not an object", Some(serde_json::json!("nope"))),
-            ("null", Some(serde_json::json!(null))),
-            ("an empty object", Some(serde_json::json!({}))),
-            ("plans is not an array", Some(serde_json::json!({"plans": 7}))),
-            (
-                "an entry missing its plan",
-                Some(serde_json::json!({"plans": [{"outcomes": []}]})),
-            ),
-            (
-                "an entry missing its outcomes",
-                Some(serde_json::json!({"plans": [{"plan": {"decision": "act"}}]})),
-            ),
-            (
-                "a plan that is not a Plan",
-                Some(serde_json::json!({"plans": [{"plan": "act", "outcomes": []}]})),
-            ),
+        // no run at all. Nothing was stored, so there is no class to lose.
+        let absent = restore_resume_state(None).unwrap();
+        assert!(absent.plans.is_empty() && absent.floor.is_none());
+
+        for (label, plans) in [
+            ("plans is not an array", serde_json::json!(7)),
+            ("an entry missing its plan", serde_json::json!([{"outcomes": []}])),
+            ("an entry missing its outcomes", serde_json::json!([{"plan": {"decision": "act"}}])),
+            ("a plan that is not a Plan", serde_json::json!([{"plan": "act", "outcomes": []}])),
         ] {
-            let restored = restore_resume_state(value.as_ref());
-            assert!(
-                restored.plans.is_empty(),
-                "{label}: an unusable resume_state must restore as an empty history, never                  fail the task — a lost history costs a replay, a failed task costs the                  operator's decision",
+            // The run dispatched a `ClinicalConfidential` step at a `Personal`
+            // floor; only `plans` is damaged.
+            let mut state = stored(&[ran(DataClass::ClinicalConfidential, None)]);
+            state["plans"] = plans;
+            let restored = restore_resume_state(Some(&state)).unwrap_or_else(|e| {
+                panic!("{label}: a lost history costs a replay, a failed task the operator's decision: {e}")
+            });
+            assert!(restored.plans.is_empty(), "{label}");
+            assert_eq!(
+                restored.floor,
+                Some((DataClass::ClinicalConfidential, ClassificationFloorSource::AgentRaised)),
+                "{label}: the step's class went with its plan, so it must come back as the floor (#713)",
             );
         }
+    }
+
+    #[test]
+    fn a_readable_history_resumes_at_the_stored_floor_not_the_touched_class() {
+        // Raising it to the touched class would change the replanned call's
+        // classification, so the operator's approval would not cover it.
+        let state = stored(&[ran(DataClass::ClinicalConfidential, None)]);
+        assert_eq!(restore_resume_state(Some(&state)).unwrap().floor, Some(FLOOR));
+    }
+
+    #[test]
+    fn a_lost_history_that_touched_nothing_higher_keeps_the_floors_own_source() {
+        let floor = (DataClass::Personal, ClassificationFloorSource::ConversationInherited);
+        let mut state = resume_state_from(&[ran(DataClass::Personal, None)], &[], &[], floor);
+        state["plans"] = serde_json::json!(7);
+        assert_eq!(restore_resume_state(Some(&state)).unwrap().floor, Some(floor));
+    }
+
+    #[test]
+    fn a_restored_floor_raises_the_payloads_and_never_lowers_it() {
+        let run = RestoredRun { floor: Some(FLOOR), ..RestoredRun::default() };
+        let payload = |class| (class, ClassificationFloorSource::Operator);
+        assert_eq!(run.floor_over(payload(DataClass::Public)), FLOOR);
+        for kept in [DataClass::Personal, DataClass::Secret] {
+            assert_eq!(run.floor_over(payload(kept)), payload(kept));
+        }
+        assert_eq!(RestoredRun::default().floor_over(payload(DataClass::Public)), payload(DataClass::Public));
+    }
+
+    #[test]
+    fn a_state_that_cannot_say_its_class_is_an_error() {
+        let with = |key: &str, v: serde_json::Value| {
+            let mut state = stored(&[]);
+            state[key] = v;
+            state
+        };
+        for (label, state) in [
+            ("not an object", serde_json::json!("nope")),
+            ("null", serde_json::json!(null)),
+            ("an empty object", serde_json::json!({})),
+            ("no class and no readable plans", serde_json::json!({"plans": [7]})),
+            ("an unknown floor", with("classification_floor", serde_json::json!("TopSecret"))),
+            ("an unknown source", with("classification_floor_source", serde_json::json!("x"))),
+            ("an unknown touched class", with("touched_class", serde_json::json!(null))),
+        ] {
+            let err = restore_resume_state(Some(&state)).expect_err(label);
+            assert!(err.contains("classification"), "{label}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_state_stored_before_the_floor_was_takes_it_from_its_plans() {
+        let before_713 = |plans: &[PlanRecord]| {
+            let mut state = stored(plans);
+            let obj = state.as_object_mut().unwrap();
+            obj.retain(|k, _| ["plans", "advisories", "blocks"].contains(&k.as_str()));
+            restore_resume_state(Some(&state)).unwrap().floor
+        };
+        let plans = [
+            ran(DataClass::Secret, Some(DataClass::ClinicalConfidential)),
+            ran(DataClass::Secret, Some(DataClass::Personal)),
+        ];
+        let highest = (DataClass::ClinicalConfidential, ClassificationFloorSource::AgentRaised);
+        assert_eq!(before_713(&plans), Some(highest));
+        assert_eq!(before_713(&[ran(DataClass::Secret, None)]), None, "nothing raised the floor");
     }
 
     #[test]
@@ -271,8 +434,11 @@ mod tests {
             "plans": [good, {"plan": 7, "outcomes": []}],
             "advisories": ["kept"],
             "blocks": [],
+            "classification_floor": "Public",
+            "classification_floor_source": "default",
+            "touched_class": "Public",
         });
-        let restored = restore_resume_state(Some(&v));
+        let restored = restore_resume_state(Some(&v)).unwrap();
         assert!(restored.plans.is_empty(), "one bad entry drops the list");
         assert_eq!(
             restored.advisories,
@@ -288,7 +454,7 @@ mod tests {
             "advisories": ["ok", 7, null],
             "blocks": "not an array",
         });
-        let restored = restore_resume_state(Some(&v));
+        let restored = restore_resume_state(Some(&v)).unwrap();
         assert_eq!(
             restored.advisories,
             vec!["ok".to_string()],

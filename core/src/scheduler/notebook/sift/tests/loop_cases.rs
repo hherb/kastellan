@@ -149,7 +149,7 @@ pub(super) async fn an_escalated_sift_resumes_without_redispatching(pool: &sqlx:
 
     assert!(kastellan_db::asks::resolve(pool, ask_id, "op", &json!({"choice": "approve"})).await.unwrap());
     let ask = kastellan_db::asks::get(pool, ask_id).await.unwrap().unwrap();
-    let restored = crate::scheduler::asks::restore_resume_state(ask.resume_state.as_ref());
+    let restored = crate::scheduler::asks::restore_resume_state(ask.resume_state.as_ref()).unwrap();
     let mut resumed = new_task(pool, 5).await;
     resumed.task_id = task;
     resumed.plans = restored.plans;

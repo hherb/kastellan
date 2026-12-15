@@ -64,8 +64,9 @@ fn this_runs_calls_ground_the_skill_and_an_invoke_bars_it() {
 #[test]
 fn an_invoke_survives_the_stored_resume_state() {
     use crate::scheduler::asks::{restore_resume_state, resume_state_from};
-    let stored = resume_state_from(&[restored("mail", true)], &[], &[]);
-    let st = ExecState::resumed(&restore_resume_state(Some(&stored)).plans);
+    let floor = (DataClass::Public, ClassificationFloorSource::Default);
+    let stored = resume_state_from(&[restored("mail", true)], &[], &[], floor);
+    let st = ExecState::resumed(&restore_resume_state(Some(&stored)).unwrap().plans);
     assert!(st.invoke_used && st.dispatched_before, "{st:?}");
 }
 

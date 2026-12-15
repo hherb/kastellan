@@ -66,6 +66,7 @@ pub(super) async fn escalate(
         // would send the same email twice.
         let resume_state = asks::resume_state_from(
             &ctx.plans, &ctx.advisories, &ctx.blocks,
+            (ctx.classification_floor, ctx.classification_floor_source),
         );
         match asks::raise_and_suspend(
             pool, ctx.task_id, plan, reason, sev, Some(&resume_state),
