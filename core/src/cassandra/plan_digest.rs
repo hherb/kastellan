@@ -7,12 +7,12 @@
 //!
 //! When CASSANDRA escalates a plan, the ask records a **digest** of that
 //! plan rather than the plan itself. On resume the agent replans from
-//! scratch — `run_one` rebuilds `TaskContext` from the task payload, so the
-//! escalated plan itself is gone (only `plan_count` carries over, see
-//! `runner::task_exec::resume_budget`) — and goes through review again as
-//! normal. If the new plan's digest matches the approved one, the
-//! `Escalate` arm consults the resolved ask instead of raising a second one.
-//! A *different* plan escalates afresh.
+//! scratch — `run_one` restores the plans the run had completed and its
+//! floor (`scheduler::asks::resume`), but not the escalated plan itself,
+//! which never ran — and goes through review again as normal. If the new
+//! plan's digest matches the approved one, the `Escalate` arm consults the
+//! resolved ask instead of raising a second one. A *different* plan
+//! escalates afresh.
 //!
 //! That keeps "every plan is reviewed" intact with no bypass carve-out, and
 //! closes the approve-plan-P-run-plan-P′ gap by construction.
@@ -28,13 +28,14 @@
 //!
 //! **Included** — everything else, including fields whose relevance is not
 //! obvious: `floor_request` (feeds `apply_floor_raise`, so it changes the
-//! floor the whole plan is reviewed against), `result` (on a terminal plan
-//! with no steps, the result IS what the operator approved), `decision`,
-//! `refused`, and the four agent-emitted candidate fields `l1_insight`,
-//! `l3_skill`, `invoke_skill`, and `python_skill` — none of these is
-//! narration either, and a replan that keeps the same steps but swaps in a
-//! different crystallisation candidate or skill invocation is not the plan
-//! that was approved.
+//! floor the whole plan is reviewed against; the `Escalate` arm clears it
+//! once applied, see `inner_loop::execute::escalate`), `result` (on a
+//! terminal plan with no steps, the result IS what the operator approved),
+//! `decision`, `refused`, and the four agent-emitted candidate fields
+//! `l1_insight`, `l3_skill`, `invoke_skill`, and `python_skill` — none of
+//! these is narration either, and a replan that keeps the same steps but
+//! swaps in a different crystallisation candidate or skill invocation is not
+//! the plan that was approved.
 //!
 //! **Stating it as an exclusion list is load-bearing.** An earlier draft
 //! named the included fields and had already silently dropped
@@ -338,7 +339,8 @@ mod tests {
         // classification floor the whole plan is reviewed against — so a
         // plan that drops one is materially different from the plan that
         // was approved. This is the field an inclusion-list formulation
-        // silently omitted; see spec D2.
+        // silently omitted; see spec D2. (The `Escalate` arm clears the field
+        // once the raise is applied; this pins the function's own rule.)
         let before = plan_digest(&base_plan());
         let mut p = base_plan();
         p.floor_request = Some(DataClass::ClinicalConfidential);

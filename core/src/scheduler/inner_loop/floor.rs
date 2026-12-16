@@ -30,7 +30,9 @@ pub enum ClassificationFloorSource {
     Operator,
     /// CLI keyword classifier elevated above Public.
     CliInferred,
-    /// Agent raised the floor mid-task via `Plan.floor_request`.
+    /// Agent raised the floor mid-task via `Plan.floor_request` — or, on a
+    /// resume that lost its plan history, the class the agent's steps had
+    /// touched became the floor (`asks::resume`).
     AgentRaised,
     /// No inference matched and no operator flag was set.
     Default,

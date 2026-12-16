@@ -162,10 +162,12 @@ rather than a degraded `Block`:
    of everything in the plan except four narration fields the planner
    rewrites on every call (`context`, `rationale`, per-step `returns` and
    `done_when`). It is written as an *exclusion* list on purpose, so a new
-   `Plan` field is counted by default.
+   `Plan` field is counted by default. The `Escalate` arm also clears
+   `floor_request` first: the raise is already applied, and the resumed
+   run starts at the raised floor.
 2. `asks::raise_and_suspend` writes an `asks` row (kind, body, closed
    option set, deadline), parks the task in `awaiting_operator` with its
-   run history, and audits `ask.raised`.
+   run history and its classification, and audits `ask.raised`.
 3. `asks::delivery` renders the ask and queues it to the channel the task
    came from (Matrix today; see
    [chapter 16](./16-channels.md#operator-asks-escalation)). Delivery
@@ -181,6 +183,10 @@ rather than a degraded `Block`:
    reviewed again. If it escalates with the same digest as an approved
    ask, the approval applies (`ask.approval_applied` is audited); a
    different plan escalates afresh. Approval never becomes a bypass.
+   The run goes on at the floor it was suspended at. If its stored
+   history no longer decodes, it goes on at the most sensitive class it
+   had touched (which can change the digest, and so ask again); if its
+   class does not decode, the task fails.
 
 An unanswered ask expires after `KASTELLAN_ASK_DEADLINE_S` (default 24 h)
 and its task fails closed. If the ask cannot be raised at all, the task

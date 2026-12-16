@@ -167,7 +167,7 @@ pub(super) async fn run_one(
     // Signals: empty array iff absent or not an array. Each entry must
     // be a string; non-string entries are skipped silently (better than
     // failing the task on a non-load-bearing presentation field).
-    let classification_floor_signals: Vec<String> = task.payload
+    let mut classification_floor_signals: Vec<String> = task.payload
         .get("classification_floor_signals")
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter()
@@ -206,7 +206,7 @@ pub(super) async fn run_one(
                  a failed read cannot distinguish 'no decision yet' from 'a decision I \
                  could not see' — and the second one may be a denial"
             );
-            return failed_result(format!(
+            return failed_resume(task, format!(
                 "could not read this task's resolved operator asks: {e}"
             ));
         }
@@ -246,9 +246,33 @@ pub(super) async fn run_one(
     // re-emits an identical step still dispatches it; the guarantee is that
     // the planner has the information not to, exactly as it does between two
     // ordinary iterations of the same run.
-    let restored = crate::scheduler::asks::restore_resume_state(
-        resolved_asks.first().and_then(|a| a.resume_state.as_ref()),
-    );
+    let suspended_on = resolved_asks.first();
+    let ask_id = suspended_on.map(|a| a.id);
+    let stored = suspended_on.and_then(|a| a.resume_state.as_ref());
+    let restored = match crate::scheduler::asks::restore_resume_state(stored) {
+        Ok(r) => r,
+        Err(detail) => {
+            tracing::warn!(task_id = task.id, ask_id, %detail, "failing a resumed task closed: its classification is lost");
+            return failed_resume(task, format!(
+                "{detail}. Nothing ran after your answer, but the steps before it did; \
+                 please send the request again"
+            ));
+        }
+    };
+    let lost = match suspended_on {
+        Some(_) if stored.is_none() => Some("the ask stored no state"),
+        _ => restored.lost_history.as_deref(),
+    };
+    if let Some(why) = lost {
+        tracing::warn!(
+            task_id = task.id, ask_id, why,
+            "resuming a suspended task without its plan history; it may re-run steps it already ran"
+        );
+    }
+    // What the run had raised its floor to before it was suspended (#713);
+    // the payload only holds what the producer set.
+    let (classification_floor, classification_floor_source) =
+        restored.floor_over((classification_floor, classification_floor_source));
     if !restored.plans.is_empty() {
         tracing::info!(
             task_id = task.id,
@@ -270,6 +294,11 @@ pub(super) async fn run_one(
     )
     .await;
     let (classification_floor, classification_floor_source) = loaded.floor;
+    // The tags explain an inferred floor only; a resume or the conversation
+    // may have put another in its place.
+    if classification_floor_source != ClassificationFloorSource::CliInferred {
+        classification_floor_signals.clear();
+    }
 
     // A block only this screen made is otherwise invisible: the planner sees
     // `withheld` and no other screen wrote a row. Best-effort, like the sink
@@ -281,10 +310,10 @@ pub(super) async fn run_one(
     // single blocked turn — a forensic trail that over-counts an event that
     // happened once. `PlanRecord::sink_block_audit_payloads` documents the
     // identical hazard for the sink tier and is structured to avoid it; a
-    // review found this tier had reintroduced it. `restored.plans` is
-    // non-empty exactly on a resumed run, which is the same signal the sink
-    // path keys on.
-    if restored.plans.is_empty() {
+    // review found this tier had reintroduced it. A resolved ask is what makes
+    // this a resumed run; an empty `restored.plans` does not rule one out (it
+    // may have escalated on its first plan, or lost its history).
+    if resolved_asks.is_empty() {
         for block in &loaded.blocks {
             let payload = crate::scheduler::conversation::block_audit_payload(task.id, block);
             if let Err(e) =
@@ -355,6 +384,12 @@ fn failed_result(detail: String) -> InnerLoopResult {
         terminal_python_skill: None,
         turn_record: None,
     }
+}
+
+/// [`failed_result`] for a task that may be on a resume: it counts the plans
+/// the earlier runs made, as the denial path does.
+fn failed_resume(task: &Task, detail: String) -> InnerLoopResult {
+    InnerLoopResult { plan_count: u32::try_from(task.plan_count).unwrap_or(0), ..failed_result(detail) }
 }
 
 // Production `StepDispatcher`: see [`crate::scheduler::tool_dispatch::ToolHostStepDispatcher`]

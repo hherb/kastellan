@@ -228,7 +228,7 @@ pub(crate) fn table_left_out(reply: &NotebookReply, ctx: &TaskContext) -> Result
 /// crashed task is never re-run, so `ctx.plans` holds every sift the task
 /// ran — unless the resume history would not decode
 /// ([`restore_resume_state`](crate::scheduler::asks::restore_resume_state)
-/// restores it empty and warns): then a real own ref is shown back once, and
+/// restores it empty): then a real own ref is shown back once, and
 /// the re-asked reply is used either way. An earlier turn's ref is left to
 /// [`with_table`]; a refusal is never shown back, nor told to list items
 /// instead. Pure.

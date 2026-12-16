@@ -340,6 +340,10 @@ rebuild the record by calling the same constructor on restore.
 So `resume_state` is `{"plans": [{"plan": <Plan>, "outcomes": [<StepOutcome>]}], "advisories": [...],
 "blocks": [...]}`. `Plan` and `StepOutcome` both already derive `Serialize`/`Deserialize`.
 
+> **AMENDED 2026-12-15 ([#713](https://github.com/hherb/kastellan/issues/713)).** The state also holds
+> `classification_floor`, `classification_floor_source` and `touched_class` (`asks/resume.rs`). A
+> classification that does not decode fails the task.
+
 Two consequences worth stating:
 
 - **`PlanRecord` must retain its `outcomes`.** It currently consumes them and keeps only the
