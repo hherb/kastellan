@@ -27,11 +27,17 @@
 //! `data_ceiling`.
 //!
 //! **`decision` counts only on a plan with no steps**, where it is what
-//! makes the plan terminal (`Plan::is_terminal`). On a plan with steps
-//! nothing that acts reads it, and it is narration too: a notebook call's
-//! plan copies the call's `returns` into it (`notebook::reply::call_plan`),
-//! and a sift's reads copy the sift's criterion. Counting it there asked the
-//! operator again for every rewording (issue 1082).
+//! makes the plan terminal (`Plan::is_terminal`). On a plan with steps its
+//! wording is narration too: a notebook call's plan copies the call's
+//! `returns` into it (`notebook::reply::call_plan`), and a sift's reads copy
+//! the sift's criterion. Counting it there asked the operator again for every
+//! rewording (issue 1082).
+//!
+//! **One thing in it still counts there: the code-written prefix of a sift's
+//! reads** (`SIFT_READS_DECISION`), without the criterion after it. A sift's
+//! reads go to its sorter and the planner never sees their text; the same
+//! call made directly puts that text in the planner's view. An approval of
+//! one must not cover the other.
 //!
 //! **Included** — everything else, including fields whose relevance is not
 //! obvious: `floor_request` (feeds `apply_floor_raise`, so it changes the
@@ -96,6 +102,7 @@
 use sha2::{Digest, Sha256};
 
 use super::types::Plan;
+use crate::scheduler::notebook::sift::SIFT_READS_DECISION;
 
 /// Version of the reduction rule [`canonical_form`] applies. Bump on any
 /// change to which fields are included or how they are shaped.
@@ -128,7 +135,7 @@ pub fn plan_digest(plan: &Plan) -> String {
 }
 
 /// Reduce a plan to what the digest covers: everything except the four
-/// narration fields, and `decision` where the plan has steps.
+/// narration fields, and the wording of `decision` where the plan has steps.
 ///
 /// Written as an explicit construction rather than a serialize-then-delete
 /// so the compiler names any new `Plan` field here — a missing field is a
@@ -151,8 +158,13 @@ fn canonical_form(plan: &Plan) -> serde_json::Value {
         python_skill,
     } = plan;
 
-    // Narration on a plan with steps, the terminal marker on one without.
-    let decision = steps.is_empty().then_some(decision);
+    // The terminal marker on a plan without steps. On one with steps it is
+    // narration, apart from the prefix that marks a sift's reads.
+    let decision = if steps.is_empty() {
+        Some(decision.as_str())
+    } else {
+        decision.starts_with(SIFT_READS_DECISION).then_some(SIFT_READS_DECISION)
+    };
 
     let steps: Vec<serde_json::Value> = steps
         .iter()

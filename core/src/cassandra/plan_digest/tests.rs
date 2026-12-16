@@ -3,6 +3,7 @@ use crate::cassandra::types::{
     DataClass, InvokeDirective, L3Param, L3SkillCandidate, L3TemplateStep, Plan,
     PlannedStep, PythonSkillCandidate, RefusedReason,
 };
+use crate::scheduler::notebook::sift::SIFT_READS_DECISION;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -79,6 +80,38 @@ fn step_level_narration_does_not_change_the_digest() {
     p.steps[0].returns = "some other prose".into();
     p.steps[0].done_when = "some other condition prose".into();
     assert_eq!(plan_digest(&p), before, "returns/done_when must not count");
+}
+
+/// Issue 1082: a notebook call's plan copies the call's `returns` into
+/// `decision`, and the planner words that differently on every replan.
+#[test]
+fn rewording_the_decision_of_a_plan_with_steps_does_not_change_the_digest() {
+    let before = plan_digest(&base_plan());
+    let mut p = base_plan();
+    p.decision = "text of the invoice".into();
+    assert_eq!(plan_digest(&p), before);
+}
+
+/// An invoked skill's plan has its steps by the time it is digested, and its
+/// `decision` is the call's `returns` too.
+#[test]
+fn rewording_the_decision_of_an_expanded_skill_plan_does_not_change_the_digest() {
+    let mut a = base_plan();
+    a.invoke_skill =
+        Some(InvokeDirective { name: "transfer".into(), args: BTreeMap::new(), params: json!({}) });
+    let mut b = a.clone();
+    b.decision = "text of the invoice".into();
+    assert_eq!(plan_digest(&a), plan_digest(&b));
+}
+
+/// A sift's criterion is the planner's wording, like a call's `returns`.
+#[test]
+fn rewording_a_sifts_criterion_does_not_change_the_digest_of_its_reads() {
+    let mut a = base_plan();
+    a.decision = format!("{SIFT_READS_DECISION}an invoice");
+    let mut b = base_plan();
+    b.decision = format!("{SIFT_READS_DECISION}is it an invoice?");
+    assert_eq!(plan_digest(&a), plan_digest(&b));
 }
 
 // ---- the executable surface is INCLUDED -------------------------------
@@ -224,16 +257,6 @@ fn changing_the_python_skill_candidate_changes_the_digest() {
     assert_ne!(plan_digest(&p), before);
 }
 
-/// Issue 1082: a notebook call's plan copies the call's `returns` into
-/// `decision`, and the planner words that differently on every replan.
-#[test]
-fn rewording_the_decision_of_a_plan_with_steps_does_not_change_the_digest() {
-    let before = plan_digest(&base_plan());
-    let mut p = base_plan();
-    p.decision = "text of the invoice".into();
-    assert_eq!(plan_digest(&p), before);
-}
-
 /// With no steps, `decision` is what makes a plan terminal
 /// (`Plan::is_terminal`), so there it counts.
 #[test]
@@ -243,6 +266,16 @@ fn changing_the_decision_of_a_plan_without_steps_changes_the_digest() {
     let mut b = a.clone();
     b.decision = "task_complete".into();
     assert_ne!(plan_digest(&a), plan_digest(&b));
+}
+
+/// A sift's reads go to the sorter and the planner never sees their text; the
+/// same call made directly puts it in the planner's view. Approving one is
+/// not approving the other.
+#[test]
+fn a_sifts_reads_digest_differently_from_the_same_calls_made_directly() {
+    let mut reads = base_plan();
+    reads.decision = format!("{SIFT_READS_DECISION}an invoice");
+    assert_ne!(plan_digest(&reads), plan_digest(&base_plan()));
 }
 
 #[test]
@@ -339,6 +372,17 @@ fn two_invoke_directives_differing_only_in_args_digest_differently() {
         with_args("10000"),
         "invoke_skill must digest its ARGS, not just the skill name",
     );
+}
+
+/// A Python skill takes its values in `params`, not `args`.
+#[test]
+fn changing_the_invoke_directives_params_changes_the_digest() {
+    let with_params = |params: serde_json::Value| {
+        let mut p = base_plan();
+        p.invoke_skill = Some(InvokeDirective { name: "transfer".into(), args: BTreeMap::new(), params });
+        plan_digest(&p)
+    };
+    assert_ne!(with_params(json!({"amount": 10})), with_params(json!({"amount": 10000})));
 }
 
 #[test]

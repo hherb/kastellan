@@ -79,7 +79,9 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
   rewording asked the operator the same question again. Reproduced in e2e first
   (`scheduler_ask_path_e2e/reworded_replan.rs`). `CANONICAL_FORM_VERSION` is **2**.
 - `decision` itself is unchanged in the plan: the `sift reads: ` prefix, the sink screen and the audit rows read it.
-- ⚠️ Anything that starts to **act** on `decision` for a plan with steps must put it back into the digest.
+- Review follow-up (2026-12-17): the code-written `sift reads: ` prefix **does** count, without the criterion. The
+  planner never sees what a sift's reads return, so approving them must not approve the same call made directly.
+- ⚠️ Anything that starts to **act** on the wording of `decision` for a plan with steps must put it back into the digest.
 - ⚠️ An ask approved across the deploy is asked again once (the version bump). No shipped reviewer escalates yet.
 - `plan_digest.rs` 642 → **205** (tests moved to `plan_digest/tests.rs`, 459).
 

@@ -297,6 +297,10 @@ safe direction. The dangerous direction — an approval carrying to a plan the o
 recognise — is what the exclusion-list digest exists to make unlikely. The first real escalation on
 the DGX is the measurement; do not tune the exclusion list before it.
 
+> **AMENDED 2026-12-17 ([issue 1082](https://github.com/hherb/kastellan/issues/1082)).** Tuned once
+> before it: the code showed that every reworded notebook call would ask again, through `decision`
+> (slice 1a, D2).
+
 ---
 
 ## Addendum (2026-08-19) — D11: the suspend carries the step history
