@@ -26,16 +26,23 @@
 //! and `cassandra::deterministic` reads `classification` and
 //! `data_ceiling`.
 //!
+//! **`decision` counts only on a plan with no steps**, where it is what
+//! makes the plan terminal (`Plan::is_terminal`). On a plan with steps
+//! nothing that acts reads it, and it is narration too: a notebook call's
+//! plan copies the call's `returns` into it (`notebook::reply::call_plan`),
+//! and a sift's reads copy the sift's criterion. Counting it there asked the
+//! operator again for every rewording (issue 1082).
+//!
 //! **Included** — everything else, including fields whose relevance is not
 //! obvious: `floor_request` (feeds `apply_floor_raise`, so it changes the
 //! floor the whole plan is reviewed against; the `Escalate` arm clears it
 //! once applied, see `inner_loop::execute::escalate`), `result` (on a
 //! terminal plan with no steps, the result IS what the operator approved),
-//! `decision`, `refused`, and the four agent-emitted candidate fields
-//! `l1_insight`, `l3_skill`, `invoke_skill`, and `python_skill` — none of
-//! these is narration either, and a replan that keeps the same steps but
-//! swaps in a different crystallisation candidate or skill invocation is not
-//! the plan that was approved.
+//! `refused`, and the four agent-emitted candidate fields `l1_insight`,
+//! `l3_skill`, `invoke_skill`, and `python_skill` — none of these is
+//! narration either, and a replan that keeps the same steps but swaps in a
+//! different crystallisation candidate or skill invocation is not the plan
+//! that was approved.
 //!
 //! **Stating it as an exclusion list is load-bearing.** An earlier draft
 //! named the included fields and had already silently dropped
@@ -92,7 +99,7 @@ use super::types::Plan;
 
 /// Version of the reduction rule [`canonical_form`] applies. Bump on any
 /// change to which fields are included or how they are shaped.
-const CANONICAL_FORM_VERSION: u32 = 1;
+const CANONICAL_FORM_VERSION: u32 = 2;
 
 /// Lowercase hex SHA-256 (64 chars) over the plan's executable surface.
 ///
@@ -121,7 +128,7 @@ pub fn plan_digest(plan: &Plan) -> String {
 }
 
 /// Reduce a plan to what the digest covers: everything except the four
-/// narration fields.
+/// narration fields, and `decision` where the plan has steps.
 ///
 /// Written as an explicit construction rather than a serialize-then-delete
 /// so the compiler names any new `Plan` field here — a missing field is a
@@ -143,6 +150,9 @@ fn canonical_form(plan: &Plan) -> serde_json::Value {
         invoke_skill,
         python_skill,
     } = plan;
+
+    // Narration on a plan with steps, the terminal marker on one without.
+    let decision = steps.is_empty().then_some(decision);
 
     let steps: Vec<serde_json::Value> = steps
         .iter()

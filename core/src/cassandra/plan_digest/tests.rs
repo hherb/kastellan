@@ -224,12 +224,25 @@ fn changing_the_python_skill_candidate_changes_the_digest() {
     assert_ne!(plan_digest(&p), before);
 }
 
+/// Issue 1082: a notebook call's plan copies the call's `returns` into
+/// `decision`, and the planner words that differently on every replan.
 #[test]
-fn changing_the_decision_changes_the_digest() {
+fn rewording_the_decision_of_a_plan_with_steps_does_not_change_the_digest() {
     let before = plan_digest(&base_plan());
     let mut p = base_plan();
-    p.decision = "task_complete".into();
-    assert_ne!(plan_digest(&p), before);
+    p.decision = "text of the invoice".into();
+    assert_eq!(plan_digest(&p), before);
+}
+
+/// With no steps, `decision` is what makes a plan terminal
+/// (`Plan::is_terminal`), so there it counts.
+#[test]
+fn changing_the_decision_of_a_plan_without_steps_changes_the_digest() {
+    let mut a = base_plan();
+    a.steps.clear();
+    let mut b = a.clone();
+    b.decision = "task_complete".into();
+    assert_ne!(plan_digest(&a), plan_digest(&b));
 }
 
 #[test]
