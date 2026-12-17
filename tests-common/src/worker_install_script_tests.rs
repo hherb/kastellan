@@ -56,7 +56,8 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
     let code = code_body(&source);
     let share = assets_dir_for(Path::new("$HOME"));
     // A default path, spelled the way the script spells it.
-    let spelled = |p: &Path| format!("\"$SHARE_DIR/{}\"", p.strip_prefix(&share).unwrap().display());
+    let spelled =
+        |p: &Path| format!("\"$SHARE_DIR/{}\"", p.strip_prefix(&share).unwrap().display());
 
     for (model, snapshot) in [
         ("knowledgator/gliner-relex-multi-v1.0", "multi-v1.0"),
@@ -77,6 +78,9 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
         for want in [
             format!("VENV_DIR={}", spelled(&env.venv_dir)),
             "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"".to_string(),
+            // Without these the jail cannot import the worker, or a re-run
+            // keeps the old copy of its code.
+            "--no-editable --reinstall-package kastellan-worker-gliner-relex".to_string(),
             format!("WEIGHTS_DIR={}", spelled(env.weights_dir.parent().unwrap())),
             format!("download {model} "),
             format!("--local-dir \"$WEIGHTS_DIR/{snapshot}\""),
