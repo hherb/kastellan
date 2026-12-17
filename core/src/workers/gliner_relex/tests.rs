@@ -723,7 +723,7 @@ fn manifest_disabled_when_enable_flag_absent() {
 }
 
 #[test]
-fn manifest_misconfigured_when_weights_dir_env_missing() {
+fn manifest_misconfigured_when_weights_dir_unresolvable() {
     let get_env =
         |k: &str| (k == "KASTELLAN_GLINER_RELEX_ENABLE").then(|| "1".to_string());
     let is_dir = |_p: &Path| false;
@@ -733,7 +733,7 @@ fn manifest_misconfigured_when_weights_dir_env_missing() {
         Resolution::Misconfigured { detail } => {
             assert!(detail.contains("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR"), "detail: {detail}");
         }
-        _ => panic!("expected Misconfigured when weights dir env missing"),
+        _ => panic!("expected Misconfigured when the weights dir has no default"),
     }
 }
 

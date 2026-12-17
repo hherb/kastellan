@@ -123,20 +123,25 @@ impl crate::worker_manifest::WorkerManifest for GlinerRelexManifest {
     }
 }
 
-/// Human-readable detail for a non-`Disabled` skip reason. Mirrors the
-/// messages the deleted `registry_build::log_gliner_relex_skip` emitted, so
-/// the operator log wording is unchanged.
+/// Human-readable detail for a non-`Disabled` skip reason, for the operator
+/// log.
 fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
     match reason {
         ResolveSkipReason::Disabled => {
             // Handled by the Disabled arm above; included for exhaustiveness.
             "KASTELLAN_GLINER_RELEX_ENABLE is not truthy (1|true|yes|on)".to_string()
         }
-        ResolveSkipReason::WeightsDirEnvMissing => {
-            "KASTELLAN_GLINER_RELEX_WEIGHTS_DIR unset".to_string()
+        ResolveSkipReason::WeightsDirUnresolvable => {
+            "weights dir unresolvable (KASTELLAN_GLINER_RELEX_WEIGHTS_DIR unset, and no \
+             default: HOME is unset or KASTELLAN_GLINER_RELEX_MODEL is not a model \
+             install.sh downloads)"
+                .to_string()
         }
         ResolveSkipReason::WeightsDirNotADir { path } => {
-            format!("weights dir missing on disk: {}", path.display())
+            format!(
+                "weights dir missing on disk: {} (run scripts/workers/gliner-relex/install.sh)",
+                path.display()
+            )
         }
         ResolveSkipReason::VenvDirUnresolvable => {
             "venv dir unresolvable (KASTELLAN_GLINER_RELEX_VENV_DIR \
@@ -144,7 +149,10 @@ fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
                 .to_string()
         }
         ResolveSkipReason::ScriptShimMissing { path } => {
-            format!("venv shim missing: {}", path.display())
+            format!(
+                "venv shim missing: {} (run scripts/workers/gliner-relex/install.sh)",
+                path.display()
+            )
         }
     }
 }

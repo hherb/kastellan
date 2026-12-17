@@ -81,10 +81,43 @@ fn resolve_env_trims_whitespace_on_enable() {
 }
 
 #[test]
-fn resolve_env_returns_weights_env_missing() {
-    let env = env_map_of(&[("KASTELLAN_GLINER_RELEX_ENABLE", "1")]);
-    let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
-    assert_eq!(r, Err(ResolveSkipReason::WeightsDirEnvMissing));
+fn resolve_env_returns_weights_unresolvable_without_a_default() {
+    // No `HOME` to anchor the default, or a model `install.sh` does not
+    // download: there is no default to fall back to (#1081).
+    for rest in [
+        &[("KASTELLAN_DATA_DIR", "/srv/pg/data")][..],
+        &[("HOME", "/home/op"), ("KASTELLAN_GLINER_RELEX_MODEL", "someone/else")],
+    ] {
+        let mut env = env_map_of(rest);
+        env.insert("KASTELLAN_GLINER_RELEX_ENABLE".into(), "1".into());
+        let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
+        assert_eq!(r, Err(ResolveSkipReason::WeightsDirUnresolvable), "{rest:?}");
+    }
+}
+
+#[test]
+fn resolve_env_defaults_the_weights_to_the_models_snapshot_under_home() {
+    // `ENABLE=1` and `HOME` are enough (#1081). The snapshot follows the
+    // model, so asking for the large one never loads the other's weights.
+    for (model, snapshot) in [
+        (None, "multi-v1.0"),
+        (Some("knowledgator/gliner-relex-multi-v1.0"), "multi-v1.0"),
+        (Some("knowledgator/gliner-relex-large-v0.5"), "large-v0.5"),
+    ] {
+        let mut env =
+            env_map_of(&[("KASTELLAN_GLINER_RELEX_ENABLE", "1"), ("HOME", "/home/op")]);
+        if let Some(m) = model {
+            env.insert("KASTELLAN_GLINER_RELEX_MODEL".into(), m.into());
+        }
+        let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true)
+            .expect("defaults resolve");
+        assert_eq!(
+            r.weights_dir,
+            Path::new("/home/op/.local/share/kastellan/workers/gliner-relex/weights")
+                .join(snapshot),
+            "{model:?}"
+        );
+    }
 }
 
 #[test]

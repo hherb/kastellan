@@ -23,11 +23,12 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
 # The installer's share root (core::install::plan::assets_dir_for). The
-# test-side weights lookups default to it; the daemon takes the weights path
-# only from KASTELLAN_GLINER_RELEX_WEIGHTS_DIR. Not $KASTELLAN_DATA_DIR: the
+# daemon's defaults for the venv and the weights are the two paths below it
+# (core/src/workers/gliner_relex/resolve.rs). Not $KASTELLAN_DATA_DIR: the
 # installed env sets that to the Postgres cluster dir, and nothing belongs
 # inside it (#976).
 SHARE_DIR="$HOME/.local/share/kastellan"
+VENV_DIR="$SHARE_DIR/workers/gliner-relex/.venv"
 WEIGHTS_DIR="$SHARE_DIR/workers/gliner-relex/weights"
 
 if [ ! -d "$WORKER_DIR" ]; then
@@ -35,8 +36,24 @@ if [ ! -d "$WORKER_DIR" ]; then
   exit 1
 fi
 
+# The checkout's venv: editable, with the dev tools. The test suites use it.
 echo ">>> uv sync in $WORKER_DIR"
 (cd "$WORKER_DIR" && uv sync --all-extras)
+
+# The daemon's venv (#1081). --no-editable copies the worker into the venv, so
+# the jail needs no read access to the checkout. --reinstall-package because
+# the version never changes (0.0.1): without it a re-run keeps the old copy of
+# the worker's code (measured). uv links packages from its cache, so the second
+# venv costs little disk when the cache is on the same filesystem.
+echo ">>> uv sync (non-editable) to $VENV_DIR"
+(cd "$WORKER_DIR" && UV_PROJECT_ENVIRONMENT="$VENV_DIR" \
+  uv sync --locked --no-editable --reinstall-package kastellan-worker-gliner-relex)
+
+SHIM="$VENV_DIR/bin/kastellan-worker-gliner-relex"
+if [ ! -x "$SHIM" ]; then
+  echo "error: console-script shim not found at $SHIM - uv sync failed" >&2
+  exit 2
+fi
 
 echo ">>> ensuring $WEIGHTS_DIR"
 mkdir -p "$WEIGHTS_DIR"
@@ -63,10 +80,8 @@ done
 
 echo
 echo "ok: gliner-relex weights at $WEIGHTS_DIR"
-echo "ok: venv at $WORKER_DIR/.venv"
-# All three: the daemon has no weights default, and its venv default is a
-# share-root path this script does not build (issue #1081).
-echo "To enable in the daemon, add these to ~/.config/kastellan/kastellan.env.local and restart kastellan:"
-echo "  KASTELLAN_GLINER_RELEX_ENABLE=1"
-echo "  KASTELLAN_GLINER_RELEX_WEIGHTS_DIR=$WEIGHTS_DIR/multi-v1.0"
-echo "  KASTELLAN_GLINER_RELEX_VENV_DIR=$WORKER_DIR/.venv"
+echo "ok: venv at $VENV_DIR (tests use $WORKER_DIR/.venv)"
+echo "To enable in the daemon, add KASTELLAN_GLINER_RELEX_ENABLE=1 to"
+echo "~/.config/kastellan/kastellan.env.local and restart kastellan."
+echo "Both paths above are the daemon's defaults; a KASTELLAN_GLINER_RELEX_VENV_DIR or"
+echo "_WEIGHTS_DIR line from an earlier install still wins, and can be removed."

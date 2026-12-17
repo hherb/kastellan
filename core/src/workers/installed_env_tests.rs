@@ -7,10 +7,10 @@
 //! env file the real installer writes and check that both resolvers land
 //! under the installer's `assets_dir`.
 //!
-//! That is where `scripts/workers/browser-driver/install.sh` puts its venv.
-//! The gliner-relex script builds its venv in the checkout, so an installed
-//! host still sets `KASTELLAN_GLINER_RELEX_VENV_DIR` (issue #1081) and the
-//! gliner test here pins only the default.
+//! That is where the two `scripts/workers/*/install.sh` scripts put them, so
+//! the worker's `*_ENABLE=1` is the only key an operator sets (issue #1081).
+//! That the scripts really write there is pinned in `kastellan-tests-common`
+//! (`worker_install_script_tests.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,18 +52,16 @@ fn the_installed_env_still_names_the_cluster_as_data_dir() {
 }
 
 #[test]
-fn gliner_relex_resolves_its_venv_under_the_installers_share_root() {
+fn gliner_relex_resolves_under_the_installers_share_root_with_only_enable_set() {
     let layout = test_layout();
-    let env = installed_env(
-        &layout,
-        &[
-            ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
-            ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/w"),
-        ],
-    );
+    let env = installed_env(&layout, &[("KASTELLAN_GLINER_RELEX_ENABLE", "1")]);
     let got = gliner_relex::resolve_env(|k| env.get(k).cloned(), |_| true, |_| true)
         .expect("resolves with every path present");
     assert_eq!(got.venv_dir, layout.assets_dir.join("workers/gliner-relex/.venv"));
+    assert_eq!(
+        got.weights_dir,
+        layout.assets_dir.join("workers/gliner-relex/weights/multi-v1.0")
+    );
 }
 
 #[test]

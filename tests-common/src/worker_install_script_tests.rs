@@ -43,6 +43,49 @@ fn install_scripts_take_their_root_from_home_not_the_cluster_variable() {
     }
 }
 
+/// The gliner script builds and downloads where the daemon looks when only
+/// `KASTELLAN_GLINER_RELEX_ENABLE=1` is set (issue #1081). The expected paths
+/// come from the production resolver, so moving either side alone fails here.
+#[test]
+fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
+    use kastellan_core::workers::gliner_relex::resolve_env;
+
+    let path = workspace_root().join(SCRIPTS[0]);
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let code = code_body(&source);
+    let share = assets_dir_for(Path::new("$HOME"));
+    // A default path, spelled the way the script spells it.
+    let spelled = |p: &Path| format!("\"$SHARE_DIR/{}\"", p.strip_prefix(&share).unwrap().display());
+
+    for (model, snapshot) in [
+        ("knowledgator/gliner-relex-multi-v1.0", "multi-v1.0"),
+        ("knowledgator/gliner-relex-large-v0.5", "large-v0.5"),
+    ] {
+        let env = resolve_env(
+            |k| match k {
+                "KASTELLAN_GLINER_RELEX_ENABLE" => Some("1".into()),
+                "KASTELLAN_GLINER_RELEX_MODEL" => Some(model.into()),
+                "HOME" => Some("$HOME".into()),
+                _ => None,
+            },
+            |_| true,
+            |_| true,
+        )
+        .expect("the defaults resolve");
+        assert!(env.weights_dir.ends_with(snapshot));
+        for want in [
+            format!("VENV_DIR={}", spelled(&env.venv_dir)),
+            "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"".to_string(),
+            format!("WEIGHTS_DIR={}", spelled(env.weights_dir.parent().unwrap())),
+            format!("download {model} "),
+            format!("--local-dir \"$WEIGHTS_DIR/{snapshot}\""),
+        ] {
+            assert!(code.contains(&want), "install.sh has no `{want}`");
+        }
+    }
+}
+
 #[test]
 fn the_scan_names_a_planted_violation() {
     let good = "# Not $KASTELLAN_DATA_DIR (#976).\nSHARE_DIR=\"$HOME/.local/share/kastellan\"\n";

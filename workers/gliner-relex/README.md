@@ -15,9 +15,15 @@ Optionally also supports `knowledgator/gliner-relex-large-v0.5` (~2.5 GB) when `
 ```
 
 This:
-1. Runs `uv sync` in `workers/gliner-relex/` to create `.venv` with pinned deps.
-2. Downloads `gliner-relex-multi-v1.0` weights to `~/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0/`.
-3. (Optional) Downloads `gliner-relex-large-v0.5` when the env knob is set.
+1. Runs `uv sync` in `workers/gliner-relex/` to create `.venv` with pinned deps. The test suites use this one; it is editable.
+2. Builds the daemon's venv at `~/.local/share/kastellan/workers/gliner-relex/.venv`, with a copy of the worker inside. Re-run the script after updating the checkout, or the daemon keeps the old copy.
+3. Downloads `gliner-relex-multi-v1.0` weights to `~/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0/`.
+4. (Optional) Downloads `gliner-relex-large-v0.5` beside it when the env knob is set.
+
+The daemon looks in those two share-root paths by default, so
+`KASTELLAN_GLINER_RELEX_ENABLE=1` in `~/.config/kastellan/kastellan.env.local`
+is the only setting it needs. `KASTELLAN_GLINER_RELEX_VENV_DIR` and
+`KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` override them.
 
 Required tools on PATH: `uv`, `hf` (or `huggingface-cli`), `python3`.
 
@@ -73,6 +79,8 @@ A consumer that wants the entity type from the triple's head/tail can read `head
 Triple-level deduplication is NOT performed by the worker — consumers decide their own policy.
 
 ## Environment variables
+
+What the worker process reads. The daemon sets all of them.
 
 | Name | Required | Description |
 |------|----------|-------------|

@@ -116,13 +116,18 @@ pub fn gliner_relex_entry(
 /// `fs_read`, the RW set is the `/tmp` scratch granted via
 /// `KASTELLAN_LANDLOCK_RW` below.
 fn host_mode_entry(env: &GlinerRelexEnv, lockdown_shim: Option<PathBuf>) -> ToolEntry {
-    // The venv uses an editable install (uv's default for hatchling
-    // workspace projects); `.venv/.../_editable_impl_*.pth` points at
-    // `<worker_dir>/src`. Mounting only `.venv` would let Python start
-    // but fail on `from kastellan_worker_gliner_relex.__main__ import
-    // main` with ModuleNotFoundError. Compute the sibling `src/` from
-    // the documented `<worker_dir>/.venv` contract on `venv_dir` and
+    // The checkout's venv (the test suites, or an explicit
+    // KASTELLAN_GLINER_RELEX_VENV_DIR) uses an editable install:
+    // `.venv/.../_editable_impl_*.pth` points at `<worker_dir>/src`.
+    // Mounting only `.venv` would let Python start but fail on `from
+    // kastellan_worker_gliner_relex.__main__ import main` with
+    // ModuleNotFoundError. Compute the sibling `src/` from `venv_dir` and
     // bind it read-only too.
+    //
+    // The installed venv under the share root holds a copy of the worker and
+    // has no `src` beside it (#1081). Listing the missing path is harmless:
+    // bwrap binds with `--ro-bind-try`, and Seatbelt and Landlock both accept
+    // a read path that does not exist.
     //
     // Path::parent() only returns None when the path is the root `/`
     // or a single relative component like `foo`. A venv_dir that
