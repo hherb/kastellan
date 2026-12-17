@@ -161,10 +161,13 @@ rather than a degraded `Block`:
 1. The inner loop computes a **plan digest** (`plan_digest.rs`) — a hash
    of everything in the plan except four narration fields the planner
    rewrites on every call (`context`, `rationale`, per-step `returns` and
-   `done_when`). It is written as an *exclusion* list on purpose, so a new
-   `Plan` field is counted by default. The `Escalate` arm also clears
-   `floor_request` first: the raise is already applied, and the resumed
-   run starts at the raised floor.
+   `done_when`), and the wording of `decision` on a plan that has steps,
+   where it is a copy of such text. Whether the plan is a sift's reads
+   still counts, because the planner never sees what those return. It is
+   written as an *exclusion* list on purpose, so a new `Plan` field is
+   counted by default. The `Escalate` arm also clears `floor_request`
+   first: the raise is already applied, and the resumed run starts at the
+   raised floor.
 2. `asks::raise_and_suspend` writes an `asks` row (kind, body, closed
    option set, deadline), parks the task in `awaiting_operator` with its
    run history and its classification, and audits `ask.raised`.

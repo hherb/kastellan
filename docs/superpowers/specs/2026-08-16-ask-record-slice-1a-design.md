@@ -58,6 +58,10 @@ Everything else counts. `Plan` has **twelve** fields, so that is: `decision`, `r
 `data_ceiling`, `refused`, `floor_request`, `l1_insight`, `l3_skill`, `invoke_skill`,
 `python_skill`, and per step `tool`, `method`, `parameters`, `classification`.
 
+> **AMENDED 2026-12-17 ([issue 1082](https://github.com/hherb/kastellan/issues/1082)).** `decision`
+> counts in full only on a plan without steps. On a plan with steps its wording is narration (a copy of
+> the call's `returns`, or of a sift's criterion); only whether the plan is a sift's reads counts.
+
 The last four earn their place and are not merely swept in by the rule. `invoke_skill` drives L3
 expansion at `inner_loop` step 1b, which stamps every expanded step's classification — it is as
 executable as `steps` itself. `l3_skill` and `python_skill` crystallise **persistent, reusable

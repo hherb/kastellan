@@ -37,6 +37,8 @@ use kastellan_tests_common::{
     bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor, unique_suffix, PgCluster,
 };
 
+#[path = "scheduler_ask_path_e2e/reworded_replan.rs"]
+mod reworded_replan;
 #[path = "scheduler_ask_path_e2e/resumed_floor.rs"]
 mod resumed_floor;
 
