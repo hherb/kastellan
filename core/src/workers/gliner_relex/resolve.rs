@@ -25,12 +25,13 @@ use crate::worker_lifecycle::force_route::env_flag_enabled;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlinerRelexEnv {
     /// Absolute path to the uv-generated console-script shim:
-    /// `<worker_dir>/.venv/bin/kastellan-worker-gliner-relex`. This is
+    /// `<venv_dir>/bin/kastellan-worker-gliner-relex`. This is
     /// the binary the dispatcher spawns under sandbox; `pyproject.toml`
     /// declares `[project.scripts] kastellan-worker-gliner-relex` so
     /// `uv sync` creates the file.
     pub script_path: PathBuf,
-    /// Absolute path to the worker venv root: `<worker_dir>/.venv/`.
+    /// Absolute path to the worker venv root: the share root's `.venv` on an
+    /// installed host, the checkout's in the test suites.
     /// Mounted read-only into the sandbox via `policy.fs_read` so the
     /// Python interpreter + site-packages are visible from inside the
     /// jail.
@@ -130,11 +131,11 @@ pub enum ResolveSkipReason {
     /// that hasn't run `scripts/workers/gliner-relex/install.sh` and
     /// explicitly enabled the worker lands here.
     Disabled,
-    /// `KASTELLAN_GLINER_RELEX_ENABLE=1` but
-    /// `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` is unset.
-    WeightsDirEnvMissing,
-    /// `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` is set but the path doesn't
-    /// resolve to a directory on disk at daemon-startup time.
+    /// `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` is unset and there is no default:
+    /// `HOME` is unset too, or the model is one `install.sh` does not download.
+    WeightsDirUnresolvable,
+    /// The weights path (set or defaulted) isn't a directory on disk at
+    /// daemon-startup time.
     WeightsDirNotADir { path: PathBuf },
     /// Neither `KASTELLAN_GLINER_RELEX_VENV_DIR` nor `HOME` is set — there
     /// is no anchor to default the venv path against. This is the failure
@@ -160,8 +161,10 @@ pub enum ResolveSkipReason {
 ///   (`1`/`true`/`yes`/`on`, trimmed, case-insensitive) to register the
 ///   worker. Anything else (unset / empty / `0` / `off`) returns
 ///   [`ResolveSkipReason::Disabled`].
-/// - `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` — required; absolute path to the
-///   model snapshot.
+/// - `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR` — optional; absolute path to the
+///   model snapshot. Defaults to the chosen model's snapshot under
+///   `<home>/.local/share/kastellan/workers/gliner-relex/weights/`, where
+///   `install.sh` downloads it.
 /// - `KASTELLAN_GLINER_RELEX_MODEL` — optional; default
 ///   `knowledgator/gliner-relex-multi-v1.0`.
 /// - `KASTELLAN_GLINER_RELEX_DEVICE` — optional; default `auto`.
@@ -177,16 +180,17 @@ pub enum ResolveSkipReason {
 /// - `KASTELLAN_GLINER_RELEX_VENV_DIR` — optional; if set, used verbatim.
 /// - `HOME` — the default anchor: the venv defaults to
 ///   `<home>/.local/share/kastellan/workers/gliner-relex/.venv`, under the
-///   installer's share root ([`assets_dir_for`]). No script puts a venv
-///   there (`install.sh` builds it in the checkout), so a host-mode
-///   install sets `KASTELLAN_GLINER_RELEX_VENV_DIR` or gets
-///   [`ResolveSkipReason::ScriptShimMissing`] (issue #1081).
+///   installer's share root ([`assets_dir_for`]). `install.sh` builds a
+///   venv there, so `KASTELLAN_GLINER_RELEX_ENABLE=1` is enough on an
+///   installed host (issue #1081).
 ///   `KASTELLAN_DATA_DIR` is deliberately not read: it names the Postgres
 ///   cluster (#976). If `HOME` is unset and the operator didn't pass
 ///   `KASTELLAN_GLINER_RELEX_VENV_DIR`, returns
 ///   [`ResolveSkipReason::VenvDirUnresolvable`] rather than silently
 ///   defaulting to `/tmp` — that earlier silent fallback hid
 ///   misconfiguration on minimal-env hosts (containers, system services).
+///
+/// A blank `…_WEIGHTS_DIR`, `…_MODEL`, `…_VENV_DIR` or `HOME` counts as unset.
 pub fn resolve_env<EnvLookup, IsDir, Exists>(
     env_lookup: EnvLookup,
     is_dir: IsDir,
@@ -205,16 +209,22 @@ where
         return Err(ResolveSkipReason::Disabled);
     }
 
-    let weights_dir = match env_lookup("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR") {
-        Some(v) => PathBuf::from(v),
-        None => return Err(ResolveSkipReason::WeightsDirEnvMissing),
-    };
+    // A blank value (`KEY=`, the way operators retire an old override) counts
+    // as unset, so it falls back to the default instead of naming path `""`.
+    // `tests-common`'s `weights_dir_candidate` also skips an empty value.
+    let set = |k: &str| env_lookup(k).filter(|v| !v.trim().is_empty());
+
+    let model_id = set("KASTELLAN_GLINER_RELEX_MODEL")
+        .unwrap_or_else(|| "knowledgator/gliner-relex-multi-v1.0".to_string());
+
+    let weights_dir = set("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR")
+        .map(PathBuf::from)
+        .or_else(|| default_weights_dir(&set("HOME")?, &model_id))
+        .ok_or(ResolveSkipReason::WeightsDirUnresolvable)?;
     if !is_dir(&weights_dir) {
         return Err(ResolveSkipReason::WeightsDirNotADir { path: weights_dir });
     }
 
-    let model_id = env_lookup("KASTELLAN_GLINER_RELEX_MODEL")
-        .unwrap_or_else(|| "knowledgator/gliner-relex-multi-v1.0".to_string());
     let device = env_lookup("KASTELLAN_GLINER_RELEX_DEVICE")
         .unwrap_or_else(|| "auto".to_string());
 
@@ -245,9 +255,9 @@ where
         // under `HOME`. Not `KASTELLAN_DATA_DIR`: that names the Postgres
         // cluster (#976). No `/tmp` fallback — see
         // ResolveSkipReason::VenvDirUnresolvable for the rationale.
-        let venv_dir = if let Some(v) = env_lookup("KASTELLAN_GLINER_RELEX_VENV_DIR") {
+        let venv_dir = if let Some(v) = set("KASTELLAN_GLINER_RELEX_VENV_DIR") {
             PathBuf::from(v)
-        } else if let Some(home) = env_lookup("HOME") {
+        } else if let Some(home) = set("HOME") {
             assets_dir_for(Path::new(&home)).join("workers/gliner-relex/.venv")
         } else {
             return Err(ResolveSkipReason::VenvDirUnresolvable);
@@ -273,6 +283,18 @@ where
         interpreter_root: None,
         interpreter_lib_dirs: Vec::new(),
     })
+}
+
+/// Where `scripts/workers/gliner-relex/install.sh` downloads `model_id`'s
+/// snapshot, or `None` for a model it does not download. Keyed on the model so
+/// that picking another one never loads the default's weights under its name.
+fn default_weights_dir(home: &str, model_id: &str) -> Option<PathBuf> {
+    let snapshot = match model_id {
+        "knowledgator/gliner-relex-multi-v1.0" => "multi-v1.0",
+        "knowledgator/gliner-relex-large-v0.5" => "large-v0.5",
+        _ => return None,
+    };
+    Some(assets_dir_for(Path::new(home)).join("workers/gliner-relex/weights").join(snapshot))
 }
 
 /// Resolve the host-mode interpreter binds for the worker venv (issue #284).
