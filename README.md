@@ -186,9 +186,16 @@ What works today:
   - a token cap (`max_tokens`) and a call timeout on every call;
   - a `turn_budget` the model can see;
   - a 15-minute ceiling on the fast lane;
-  - a re-ask when the model's reply cannot be used.
+  - a re-ask when the model's reply cannot be used, once: an empty reply, a
+    reply that does not parse (shown back with the line it broke on), or a
+    thinking turn that ran out of tokens (asked again without thinking).
 
+  A model refusal is not asked again and is reported in its own words. When
+  the budget runs out the model gets one forced-answer turn, and if that
+  fails too, code writes a partial answer from the findings, marked as such.
   The thinking/reasoning switch is per backend (`KASTELLAN_LLM_THINKING_SWITCH`).
+  Sampling is the model server's: the planner sends no `temperature`, so set
+  the model vendor's recommended values on the backend.
 - **The task notebook planner**: external working memory for the planner.
   The model writes its own step list and works one step per turn. It ticks
   off each step with a note and keeps *findings*: facts together with their
@@ -205,7 +212,10 @@ What works today:
   Inbox**. You answer it in your Matrix room or with `kastellan-cli inbox`.
   Answers come from a closed set (approve / deny), are matched by an
   unforgeable per-ask nonce, and carry a mandatory deadline: an unanswered ask
-  fails the task closed.
+  fails the task closed. An approval binds to a digest of what the plan
+  *does*, not how the planner words it, so a reworded replan is still
+  covered and any other change asks again. A resumed task keeps the
+  classification floor it was suspended at.
 - **Guard tier (optional, advisory).** A small local safety model (Shieldstral
   via `llama-server`) gives a second opinion on tool output that the pattern
   screen let through. It can run as a supervised `kastellan-guard` unit that
@@ -220,7 +230,9 @@ What works today:
   quarantine-review CLI. A handoff cache stashes oversized tool results whole.
 - **L3 skill arc.** Crystallise a successful trajectory → operator approve/pin →
   surface in `<skills>` → re-invoke, with trust tiers and live re-validation at
-  dispatch.
+  dispatch. A Python skill declares its parameters, and an invocation must
+  send exactly those; a Python skill is crystallised only from code that
+  `python-exec` actually ran cleanly in that task.
 - **Workers.**
   - `shell-exec`: argv-allowlisted execve.
   - `web-fetch`: HTTPS-only, host-allowlisted, redirect- and size-capped
@@ -230,7 +242,9 @@ What works today:
   - `mail`: read-only tools over a local [localmail](https://github.com/hherb/localmail)
     archive (API 1.6+) — search with attachment names, read, and attachments
     delivered to a durable per-task folder.
-  - `gliner-relex`: Python entity/relation extraction under the sandbox.
+  - `gliner-relex`: Python entity/relation extraction under the sandbox
+    (opt-in: `scripts/workers/gliner-relex/install.sh`, then
+    `KASTELLAN_GLINER_RELEX_ENABLE=1`).
   - `browser-driver`: opt-in, read-only Playwright render worker.
   - `python-exec`: the strictest jail of any worker — `Net::Deny`, ephemeral
     scratch only, curated stdlib; acceptance-green on Linux and macOS.
@@ -411,7 +425,10 @@ default endpoint is per-platform: **oMLX** at `http://127.0.0.1:8000` on macOS
 `http://127.0.0.1:11434` on Linux — where the default models are also pulled
 automatically if missing (`--no-start` skips the pull). oMLX manages its own
 model library, so on macOS install the models there first. A memory-fit check
-runs on every platform and refuses a model this host cannot hold.
+runs on every platform and refuses a model this host cannot hold. Kastellan
+sends no sampling settings, so give the model its vendor's recommended
+sampling on the server (an Ollama Modelfile, oMLX's model settings) — see
+[`docs/deploy/operator-env.md`](docs/deploy/operator-env.md).
 
 ```sh
 bash scripts/build-release.sh                   # the ONLY supported release build — see below
@@ -455,8 +472,9 @@ installer and its values win. See
 Check health with `systemctl --user status kastellan.target` and
 `kastellan-cli secret list`.
 
-The overlay also holds the optional settings: `KASTELLAN_TIMEZONE` and the
-guard model's `KASTELLAN_LLM_GUARD_*` keys. Set
+The overlay also holds the optional settings: `KASTELLAN_TIMEZONE`, the
+worker switches (`KASTELLAN_PYTHON_EXEC_ENABLE`, `KASTELLAN_GLINER_RELEX_ENABLE`,
+…) and the guard model's `KASTELLAN_LLM_GUARD_*` keys. Set
 `KASTELLAN_GUARD_SERVER_{BIN,MODEL}` as well and the next `install` adds a
 supervised `kastellan-guard` unit.
 

@@ -147,7 +147,11 @@ scripts/workers/browser-driver/install.sh   # needs python3
 ```
 
 `gliner-relex` is set up with [`uv`](https://docs.astral.sh/uv/) and
-downloads its model weights (~1.3 GB). `browser-driver` deliberately uses the
+downloads its model weights (~1.3 GB) under
+`~/.local/share/kastellan/workers/gliner-relex/`. It builds two venvs: the
+checkout's editable one for the tests, and a non-editable one under that
+share root for the daemon (re-run the script after changing the worker's
+Python; `kastellan-cli install` does not touch it). `browser-driver` deliberately uses the
 system `python3 -m venv` instead of `uv` (a uv venv points at an interpreter
 outside the venv, which the jail cannot read) and stages Chromium inside the
 venv. Without them, the tests that drive the real workers `[SKIP]`.

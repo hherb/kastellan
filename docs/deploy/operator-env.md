@@ -111,6 +111,59 @@ scrapbook, and lets the answer show them as a table built by code. Two knobs:
 A bad value of either stops the daemon at boot, naming the key. A key set to
 the empty string (`KASTELLAN_SIFT_MAX_READS=`) is a bad value, not unset.
 
+## Model sampling lives on the backend
+
+The planner and the sift sorter send **no `temperature`** (since #1068), so
+each model runs with whatever sampling its server is configured with. Set the
+model vendor's recommended values there, not in kastellan:
+
+- **Ollama:** in the model's Modelfile (`PARAMETER temperature …`,
+  `top_p`, `top_k`, `min_p`), then `ollama create` a tag from it and name that
+  tag in `KASTELLAN_LLM_LOCAL_MODEL`. The same Modelfile is where a larger
+  context (`num_ctx`) goes.
+- **oMLX:** in the model's settings in oMLX's admin UI.
+- **vLLM / SGLang / llama.cpp:** the server's own sampling defaults or flags.
+
+Greedy decoding (`temperature: 0`) is what made one reasoning model loop
+until it ran out of tokens; at the vendor's sampling it stopped. The guard
+tier is the exception and keeps `temperature: 0`: its score is read from the
+probabilities of a single token, and must be reproducible.
+
+Two related keys, both in this file:
+
+- `KASTELLAN_LLM_DISABLE_THINKING` (default `1`) and
+  `KASTELLAN_LLM_THINKING_SWITCH` (`chat_template_kwargs`, or
+  `reasoning_effort` — **the only one Ollama honours**). The reference hosts
+  run with thinking on (`KASTELLAN_LLM_DISABLE_THINKING=0`).
+- `KASTELLAN_LLM_TIMEOUT_MS` (default `180000`). With thinking on, raise it a
+  lot; the reference hosts use `600000`.
+
+## Python worker environments
+
+The two Python workers find their environments under the installer's share
+root, `~/.local/share/kastellan/`, by default:
+
+| worker | default venv | default weights | set up by |
+| --- | --- | --- | --- |
+| gliner-relex | `workers/gliner-relex/.venv` | `workers/gliner-relex/weights/<model>` (`multi-v1.0` by default) | `scripts/workers/gliner-relex/install.sh` |
+| browser-driver | `workers/browser-driver/.venv` (Chromium inside it) | — | `scripts/workers/browser-driver/install.sh` |
+
+So once its install script has run, `KASTELLAN_GLINER_RELEX_ENABLE=1` (or
+`KASTELLAN_BROWSER_DRIVER_ENABLE=1` plus an allowlist) is all the overlay
+needs. `KASTELLAN_GLINER_RELEX_VENV_DIR`, `KASTELLAN_GLINER_RELEX_WEIGHTS_DIR`
+and `KASTELLAN_BROWSER_DRIVER_VENV_DIR` override the defaults; a blank value
+(`KEY=`) counts as unset. Choosing `KASTELLAN_GLINER_RELEX_MODEL=
+knowledgator/gliner-relex-large-v0.5` needs its weights, which the script
+downloads only with `KASTELLAN_GLINER_RELEX_INSTALL_LARGE=1`; any other model
+has no default weights directory and needs `…_WEIGHTS_DIR`.
+
+⚠️ **Re-run the install script after updating kastellan.** `kastellan-cli
+install` does not touch these venvs, and nothing yet warns that one holds an
+older copy of the worker ([issue 1087](https://github.com/hherb/kastellan/issues/1087)).
+
+`KASTELLAN_DATA_DIR` names the **Postgres cluster** (`<share root>/pg/data`)
+and nothing else (#976); no worker environment belongs inside it.
+
 ## When it takes effect
 
 | platform | mechanism | an edit takes effect |

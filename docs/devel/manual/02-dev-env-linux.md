@@ -169,9 +169,15 @@ scripts/workers/gliner-relex/install.sh     # needs `uv` and the Hugging Face CL
 scripts/workers/browser-driver/install.sh   # needs python3 (with venv)
 ```
 
-`gliner-relex` is set up with [`uv`](https://docs.astral.sh/uv/) (`uv sync`)
-and downloads the model weights (~1.3 GB) into
-`~/.local/share/kastellan/workers/gliner-relex/weights`. `browser-driver`
+`gliner-relex` is set up with [`uv`](https://docs.astral.sh/uv/) and
+downloads the model weights (~1.3 GB) into
+`~/.local/share/kastellan/workers/gliner-relex/weights`. It builds **two**
+venvs: the checkout's editable `workers/gliner-relex/.venv` (with the dev
+extras), which the test suites use, and a non-editable one at
+`~/.local/share/kastellan/workers/gliner-relex/.venv`, which the daemon uses
+by default, so the jail needs no read access to the checkout. Re-run the
+script after changing the worker's Python: `kastellan-cli install` does not
+touch that venv. `browser-driver`
 deliberately uses the **system** `python3 -m venv` rather than `uv` (a uv venv
 points at an interpreter outside the venv, which the jail cannot read),
 installs from a hash-pinned `requirements.lock`, and stages Chromium inside

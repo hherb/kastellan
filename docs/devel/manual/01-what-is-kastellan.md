@@ -49,7 +49,7 @@ record to the wrong person". CASSANDRA reviews each *plan*, not each syscall.
 
 ## Current status
 
-The project is in active development. As of early November 2026 (workspace
+The project is in active development. As of mid-December 2026 (workspace
 version 0.2.0, 27 crates):
 
 - **Sandboxing.** The full parent-side sandbox stack works on both Linux
@@ -67,7 +67,10 @@ version 0.2.0, 27 crates):
   continuity**: a follow-up in the same conversation sees the last few turns.
   The planner loop is the **task notebook** (the model keeps its own step
   list and findings, plus a `sift` step for going through long lists); the
-  older `classic` loop retired in #993.
+  older `classic` loop retired in #993. A failed model call is recovered
+  where it can be (one re-ask, a forced-answer turn, and a code-written
+  partial answer as the last resort), and every failed call leaves a
+  `plan.formulate_failed` audit row saying which attempt it was.
 - **CASSANDRA.** Constitutional and deterministic data-classification stages,
   a per-tool worker-output prompt-injection guard, and an **escalation path**:
   a step that needs a human is asked of the operator (in their Matrix room,

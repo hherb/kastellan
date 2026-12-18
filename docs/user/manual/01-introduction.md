@@ -166,7 +166,7 @@ will happen and is built to contain it.
 
 ## Current status (honest snapshot)
 
-Kastellan is under active development. As of early November 2026 (latest
+Kastellan is under active development. As of mid-December 2026 (latest
 published release: **v0.2.0**; everything below describes the current
 development line):
 
@@ -176,7 +176,10 @@ development line):
   optional, stronger **micro-VM** cell (a lightweight virtual machine) on
   each platform for the workers that need the tightest isolation.
 - The planning loop, the CASSANDRA reviewer, the long-term memory, the
-  audit log, and the AI-model router are all functional.
+  audit log, and the AI-model router are all functional. When a task runs
+  out of time or turns, the agent answers from what it found so far and says
+  plainly that the answer is partial; when the model refuses, you are told
+  so in those words.
 - The tools work end to end: running allow-listed commands, fetching and
   reading web pages, web search, one-call web research, reading your local
   mail archive (read-only), running Python, and headless browsing (opt-in).
@@ -194,7 +197,8 @@ development line):
   is there, and it is off unless you set it up.
 - **Learned skills**, including agent-written Python skills, work under
   your approval: the agent proposes, you approve (and optionally pin)
-  from the command line.
+  from the command line. A Python skill declares the inputs it takes, and
+  the agent may pass it exactly those and nothing else.
 - Email can reach the agent as a strictly **gated backup channel**: an
   emailed instruction is accepted only when your own mail server's
   anti-spoofing verdict and a secret pairing token both check out. It is
@@ -205,9 +209,13 @@ development line):
 
 **Experimental or opt-in**
 
-- **Notebook mode** and its "sweep a whole list" step, called `sift`, are
-  still being tuned on real questions. (The older classic planner has been
-  retired.)
+- **The notebook planner** — now the only planner — and its "sweep a whole
+  list" step, called `sift`, are still being tuned on real questions, a
+  fixed set of them measured run after run on the main host. (The older
+  classic planner has been retired.)
+- The **entity extractor** (which picks out people, places and the links
+  between them) is off until you run its install script and switch it on
+  with one setting.
 
 **Not built yet**
 
