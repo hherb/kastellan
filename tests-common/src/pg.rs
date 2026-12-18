@@ -40,6 +40,8 @@ use crate::guards::{PathGuard, ServiceGuard};
 use crate::temp::{current_username, unique_temp_root};
 use crate::wait::{wait_for_socket, wait_for_status};
 
+mod ready;
+
 /// Polling cap for the per-test Postgres cluster bring-up.
 ///
 /// Applied to both `wait_for_status(... Active ...)` and
@@ -384,15 +386,16 @@ impl PgInit {
         // host that outlasts the 500 ms above, and a full Mac sweep
         // (2026-11-01) failed 54 tests across 4 suites on exactly that, all
         // green when re-run alone. So wait the way the daemon's boot does
-        // (#909). On its own thread with its own runtime, because a caller may
-        // already be inside one, where `block_on` would panic.
+        // (#909), except that an unanswered dial is dialled again (issue
+        // 1085, `ready`). On its own thread with its own runtime, because a
+        // caller may already be inside one, where `block_on` would panic.
         let spec_for_wait = conn_spec.clone();
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("runtime for the readiness wait")
-                .block_on(kastellan_db::boot_wait::wait_for_postgres(&spec_for_wait))
+                .block_on(ready::wait_for_test_postgres(&spec_for_wait))
         })
         .join()
         .expect("readiness-wait thread panicked")

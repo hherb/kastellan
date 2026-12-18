@@ -288,7 +288,7 @@ async fn a_postmaster_that_never_answers_ends_the_wait() {
         .unwrap_err()
         .to_string();
     server.abort();
-    assert!(err.contains("no answer within"), "{err}");
+    assert!(err.contains(NO_ANSWER), "{err}");
 }
 
 #[tokio::test]

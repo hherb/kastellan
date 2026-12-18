@@ -71,6 +71,10 @@ pub const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// accepts the socket and never answers would hang boot past any budget.
 pub const BOOT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How the error of a dial cut off by [`BOOT_DIAL_TIMEOUT`] begins. The test
+/// harness recognises that case by it and dials again (issue 1085).
+pub const NO_ANSWER: &str = "no answer within";
+
 /// SQLSTATE `cannot_connect_now`: "the database system is starting up",
 /// "… is not yet accepting connections", "… is shutting down".
 const CANNOT_CONNECT_NOW: &str = "57P03";
@@ -178,7 +182,7 @@ pub async fn wait_for_postgres(spec: &ConnectSpec) -> Result<(), DbError> {
                 .map_err(|_| {
                     sqlx::Error::Io(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        format!("no answer within {} s", BOOT_DIAL_TIMEOUT.as_secs()),
+                        format!("{NO_ANSWER} {} s", BOOT_DIAL_TIMEOUT.as_secs()),
                     ))
                 })??;
             // Closing politely is not part of the answer, so its error is ignored.
