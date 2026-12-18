@@ -79,8 +79,11 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
 - `boot_wait::NO_ANSWER` is the error text both sides match on; the boot-wait test that drives a silent postmaster
   asserts on it. 3 of 3 mutants of the retry loop red (one needed a yielding, capped fake to be red, not hung).
 - `db/src/boot_wait.rs` 499 → **200** (tests moved to `boot_wait/tests.rs`, movement only, proven identical).
-- ⚠️ A genuinely wedged test cluster now costs ~65 s before its panic, not 5 s. A `no answer within 5 s` panic at
-  bring-up now means a minute of silence: read it as real.
+- ⚠️ A genuinely wedged test cluster now costs ~60 s before its panic, not 5 s (worst case ~2 min: the budget only
+  stops a new run, and the last run can take a full boot wait). A `no answer within 5 s` panic at bring-up now means
+  a minute of silence: read it as real.
+- Review round: `pg::ready` gained an end-to-end test (a real silent postmaster's `wait_for_postgres` error is the one
+  the retry matches; 5 s of real time), and its fixture now carries sqlx's `error communicating with database:` prefix.
 - ⚠️ A killed sweep left a KeepAlive launchd test agent (`kastellan-postgres-cli-tools-allowlist-e2e-…`); booted out
   by hand before the re-run [[mac-sysv-shm-exhaustion-from-killed-postgres]].
 

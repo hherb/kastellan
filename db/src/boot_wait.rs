@@ -71,8 +71,9 @@ pub const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// accepts the socket and never answers would hang boot past any budget.
 pub const BOOT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How the error of a dial cut off by [`BOOT_DIAL_TIMEOUT`] begins. The test
-/// harness recognises that case by it and dials again (issue 1085).
+/// Text the error of a dial cut off by [`BOOT_DIAL_TIMEOUT`] contains (after
+/// sqlx's own prefix). The test harness recognises that case by it and dials
+/// again (issue 1085).
 pub const NO_ANSWER: &str = "no answer within";
 
 /// SQLSTATE `cannot_connect_now`: "the database system is starting up",
