@@ -9,8 +9,8 @@
 //!
 //! That is where the two `scripts/workers/*/install.sh` scripts put them, so
 //! the worker's `*_ENABLE=1` is the only key an operator sets (issue #1081).
-//! That the scripts really write there is pinned in `kastellan-tests-common`
-//! (`worker_install_script_tests.rs`).
+//! `kastellan-tests-common` (`worker_install_script_tests.rs`) pins both
+//! scripts' share root, and the gliner script's exact venv and weights paths.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

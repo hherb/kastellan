@@ -138,8 +138,14 @@ fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
                 .to_string()
         }
         ResolveSkipReason::WeightsDirNotADir { path } => {
+            // install.sh fetches the large snapshot only on request.
+            let knob = if path.ends_with("large-v0.5") {
+                "KASTELLAN_GLINER_RELEX_INSTALL_LARGE=1 "
+            } else {
+                ""
+            };
             format!(
-                "weights dir missing on disk: {} (run scripts/workers/gliner-relex/install.sh)",
+                "weights dir missing on disk: {} (run {knob}scripts/workers/gliner-relex/install.sh)",
                 path.display()
             )
         }

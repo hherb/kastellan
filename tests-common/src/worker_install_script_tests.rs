@@ -53,7 +53,9 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
     let path = workspace_root().join(SCRIPTS[0]);
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let code = code_body(&source);
+    // Continuation lines joined, so a command reads as one line whatever its
+    // indentation.
+    let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
     let share = assets_dir_for(Path::new("$HOME"));
     // A default path, spelled the way the script spells it.
     let spelled =
@@ -82,8 +84,8 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
             // keeps the old copy of its code.
             "--no-editable --reinstall-package kastellan-worker-gliner-relex".to_string(),
             format!("WEIGHTS_DIR={}", spelled(env.weights_dir.parent().unwrap())),
-            format!("download {model} "),
-            format!("--local-dir \"$WEIGHTS_DIR/{snapshot}\""),
+            // One string, so swapping two models' targets fails too.
+            format!("download {model} --local-dir \"$WEIGHTS_DIR/{snapshot}\""),
         ] {
             assert!(code.contains(&want), "install.sh has no `{want}`");
         }

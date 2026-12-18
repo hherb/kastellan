@@ -80,7 +80,7 @@ Triple-level deduplication is NOT performed by the worker — consumers decide t
 
 ## Environment variables
 
-What the worker process reads. The daemon sets all of them.
+The model-related variables the worker process reads. The daemon sets all of them.
 
 | Name | Required | Description |
 |------|----------|-------------|

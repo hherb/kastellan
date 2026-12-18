@@ -23,7 +23,7 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
 # The installer's share root (core::install::plan::assets_dir_for). The
-# daemon's defaults for the venv and the weights are the two paths below it
+# daemon defaults to VENV_DIR and to the model's snapshot under WEIGHTS_DIR
 # (core/src/workers/gliner_relex/resolve.rs). Not $KASTELLAN_DATA_DIR: the
 # installed env sets that to the Postgres cluster dir, and nothing belongs
 # inside it (#976).
@@ -79,9 +79,11 @@ for required in gliner_config.json model.safetensors; do
 done
 
 echo
-echo "ok: gliner-relex weights at $WEIGHTS_DIR"
-echo "ok: venv at $VENV_DIR (tests use $WORKER_DIR/.venv)"
+echo "ok: daemon venv at $VENV_DIR (tests use $WORKER_DIR/.venv)"
+echo "ok: weights at $WEIGHTS_DIR/multi-v1.0"
 echo "To enable in the daemon, add KASTELLAN_GLINER_RELEX_ENABLE=1 to"
 echo "~/.config/kastellan/kastellan.env.local and restart kastellan."
-echo "Both paths above are the daemon's defaults; a KASTELLAN_GLINER_RELEX_VENV_DIR or"
+echo "The daemon defaults to both paths above; a KASTELLAN_GLINER_RELEX_VENV_DIR or"
 echo "_WEIGHTS_DIR line from an earlier install still wins, and can be removed."
+echo "The daemon venv holds a copy of the worker: re-run this script after updating"
+echo "the checkout, or the daemon keeps running the old code."

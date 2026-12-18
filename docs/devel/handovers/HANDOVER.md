@@ -87,10 +87,17 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
 - ⚠️ After a worker change, an installed host needs `install.sh` again: `kastellan-cli install` does not touch this venv.
 - Filed: [issue 1085](https://github.com/hherb/kastellan/issues/1085) (a sweep flake: one unanswered 5 s dial fails a test cluster).
 - `gliner_relex/tests.rs` 1229 → **883** (`tests/resolve_env.rs`).
+- Review round (+3 core lib):
+  - A blank `*_WEIGHTS_DIR=` / `*_VENV_DIR=` / `*_MODEL=` / `HOME=` now counts as unset, the way `tests-common` already
+    read it, so an operator who blanks an old line instead of deleting it gets the default.
+  - A missing `large-v0.5` snapshot names `KASTELLAN_GLINER_RELEX_INSTALL_LARGE=1`.
+  - The script pin now ties each model to its own `--local-dir`; a swap of the two was caught.
+  - Filed: [issue 1087](https://github.com/hherb/kastellan/issues/1087) (nothing detects a stale installed venv) and
+    [issue 1088](https://github.com/hherb/kastellan/issues/1088) (no e2e spawns the non-editable venv shape).
 
 ### Previous (2026-12-16 → 17): issue 1082 (PR #1084, merged 2026-12-17, not deployed) — an approval covers a reworded replan: `plan_digest` counts `decision` only on a plan **without steps**, plus the code-written `sift reads: ` prefix (approving a sift's reads must not approve the same call made directly); `CANONICAL_FORM_VERSION` **2**. ⚠️ Anything that starts to **act** on the wording of `decision` for a plan with steps must put it back into the digest. ⚠️ An ask approved across the deploy is asked again once. Full section: this file at #1084 in git history.
 
-### Previous (2026-12-15): issue 713 (PR #1083, merged 2026-12-15, not deployed) — a resumed task keeps its classification floor: `asks.resume_state` also holds `classification_floor`, `classification_floor_source` and `touched_class` (JSONB, no migration); plan history lost → `touched_class` is the floor; a class that does not decode, or only some class keys → the task **fails closed**; `RestoredRun::floor_over` never lowers the payload's floor. ⚠️ The `Escalate` arm digests the plan without its `floor_request`, so the digest does **not** tell two floors apart; `resume_state` carries the floor. ⚠️ An ask raised before this change takes the floor from its plans' `floor_request`s and may be asked again once. `asks/resume.rs` **484**, near the cap. Full section: this file at #1083 in git history.
+### Previous (2026-12-15): issue 713 (PR #1083, merged 2026-12-16, not deployed) — a resumed task keeps its classification floor: `asks.resume_state` also holds `classification_floor`, `classification_floor_source` and `touched_class` (JSONB, no migration); plan history lost → `touched_class` is the floor; a class that does not decode, or only some class keys → the task **fails closed**; `RestoredRun::floor_over` never lowers the payload's floor. ⚠️ The `Escalate` arm digests the plan without its `floor_request`, so the digest does **not** tell two floors apart; `resume_state` carries the floor. ⚠️ An ask raised before this change takes the floor from its plans' `floor_request`s and may be asked again once. `asks/resume.rs` **484**, near the cap. Full section: this file at #1083 in git history.
 
 ### Previous (2026-12-12 → 15): issue 976 (PR #1080, merged 2026-12-15, not deployed) — `KASTELLAN_DATA_DIR` means the Postgres cluster only; the gliner-relex and browser-driver venv resolvers default to `core::install::plan::assets_dir_for(HOME)` (explicit `*_VENV_DIR` wins), the test weights finders to the same root; `installed_env_tests.rs` and `worker_install_script_tests.rs` pin it. Full section: this file at #1080 in git history.
 

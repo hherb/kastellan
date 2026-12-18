@@ -189,6 +189,8 @@ pub enum ResolveSkipReason {
 ///   [`ResolveSkipReason::VenvDirUnresolvable`] rather than silently
 ///   defaulting to `/tmp` — that earlier silent fallback hid
 ///   misconfiguration on minimal-env hosts (containers, system services).
+///
+/// A blank `…_WEIGHTS_DIR`, `…_MODEL`, `…_VENV_DIR` or `HOME` counts as unset.
 pub fn resolve_env<EnvLookup, IsDir, Exists>(
     env_lookup: EnvLookup,
     is_dir: IsDir,
@@ -207,12 +209,17 @@ where
         return Err(ResolveSkipReason::Disabled);
     }
 
-    let model_id = env_lookup("KASTELLAN_GLINER_RELEX_MODEL")
+    // A blank value (`KEY=`, the way operators retire an old override) counts
+    // as unset, so it falls back to the default instead of naming path `""`.
+    // `tests-common`'s `weights_dir_candidate` also skips an empty value.
+    let set = |k: &str| env_lookup(k).filter(|v| !v.trim().is_empty());
+
+    let model_id = set("KASTELLAN_GLINER_RELEX_MODEL")
         .unwrap_or_else(|| "knowledgator/gliner-relex-multi-v1.0".to_string());
 
-    let weights_dir = env_lookup("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR")
+    let weights_dir = set("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR")
         .map(PathBuf::from)
-        .or_else(|| default_weights_dir(&env_lookup("HOME")?, &model_id))
+        .or_else(|| default_weights_dir(&set("HOME")?, &model_id))
         .ok_or(ResolveSkipReason::WeightsDirUnresolvable)?;
     if !is_dir(&weights_dir) {
         return Err(ResolveSkipReason::WeightsDirNotADir { path: weights_dir });
@@ -248,9 +255,9 @@ where
         // under `HOME`. Not `KASTELLAN_DATA_DIR`: that names the Postgres
         // cluster (#976). No `/tmp` fallback — see
         // ResolveSkipReason::VenvDirUnresolvable for the rationale.
-        let venv_dir = if let Some(v) = env_lookup("KASTELLAN_GLINER_RELEX_VENV_DIR") {
+        let venv_dir = if let Some(v) = set("KASTELLAN_GLINER_RELEX_VENV_DIR") {
             PathBuf::from(v)
-        } else if let Some(home) = env_lookup("HOME") {
+        } else if let Some(home) = set("HOME") {
             assets_dir_for(Path::new(&home)).join("workers/gliner-relex/.venv")
         } else {
             return Err(ResolveSkipReason::VenvDirUnresolvable);

@@ -50,8 +50,8 @@ fn resolve_env_disabled_only_for_falsy_enable_values() {
             "enable={v:?} (falsy) must be Disabled"
         );
     }
-    // …while truthy aliases now pass the opt-in gate (they then fail later for
-    // the missing weights dir, not with Disabled).
+    // …while truthy aliases now pass the opt-in gate (they then fail later, on
+    // the weights dir having no default without `HOME`, not with Disabled).
     for v in ["1", "true", "yes", "on", " TRUE "] {
         let env = env_map_of(&[("KASTELLAN_GLINER_RELEX_ENABLE", v)]);
         let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
@@ -381,4 +381,91 @@ fn resolve_env_picks_up_container_image_override() {
         Some("kastellan/gliner-relex:v0.0.1"),
         "KASTELLAN_GLINER_RELEX_IMAGE override must flow into GlinerRelexEnv.container_image"
     );
+}
+
+#[test]
+fn resolve_env_treats_blank_overrides_as_unset() {
+    // install.sh says an old `_VENV_DIR`/`_WEIGHTS_DIR` line "can be removed";
+    // an operator who blanks it instead must get the defaults, not path `""`.
+    let env = env_map_of(&[
+        ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
+        ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", ""),
+        ("KASTELLAN_GLINER_RELEX_VENV_DIR", " "),
+        ("KASTELLAN_GLINER_RELEX_MODEL", ""),
+        ("HOME", "/home/op"),
+    ]);
+    let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true)
+        .expect("blank overrides fall back to the defaults");
+    let share = Path::new("/home/op/.local/share/kastellan/workers/gliner-relex");
+    assert_eq!(r.weights_dir, share.join("weights/multi-v1.0"));
+    assert_eq!(r.venv_dir, share.join(".venv"));
+    assert_eq!(r.model_id, "knowledgator/gliner-relex-multi-v1.0");
+
+    // A blank HOME is no anchor either: never a relative share root.
+    let env = env_map_of(&[("KASTELLAN_GLINER_RELEX_ENABLE", "1"), ("HOME", "")]);
+    let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true);
+    assert_eq!(r, Err(ResolveSkipReason::WeightsDirUnresolvable));
+}
+
+#[test]
+fn resolve_env_takes_an_explicit_weights_dir_for_any_model() {
+    // Only the *default* is limited to the models install.sh downloads.
+    let env = env_map_of(&[
+        ("KASTELLAN_GLINER_RELEX_ENABLE", "1"),
+        ("KASTELLAN_GLINER_RELEX_MODEL", "someone/else"),
+        ("KASTELLAN_GLINER_RELEX_WEIGHTS_DIR", "/srv/else"),
+        ("HOME", "/home/op"),
+    ]);
+    let r = resolve_env(|k| env.get(k).cloned(), always_true, always_true)
+        .expect("an explicit dir needs no default");
+    assert_eq!(r.weights_dir, PathBuf::from("/srv/else"));
+    assert_eq!(r.model_id, "someone/else");
+}
+
+/// A host where only `ENABLE=1` is set and install.sh never ran (#1081): the
+/// defaulted paths are still checked on disk, and the operator log says what
+/// to run — naming the opt-in knob for the large model.
+#[test]
+fn manifest_on_a_host_without_install_names_the_script_to_run() {
+    use crate::worker_manifest::{ResolveCtx, Resolution, WorkerManifest};
+
+    let share = Path::new("/home/op/.local/share/kastellan/workers/gliner-relex");
+    let multi = share.join("weights/multi-v1.0");
+    let detail = |model: Option<&str>, dirs: &[&Path]| {
+        let get_env = |k: &str| match k {
+            "KASTELLAN_GLINER_RELEX_ENABLE" => Some("1".to_string()),
+            "KASTELLAN_GLINER_RELEX_MODEL" => model.map(str::to_string),
+            "HOME" => Some("/home/op".to_string()),
+            _ => None,
+        };
+        let is_dir = |p: &Path| dirs.contains(&p);
+        let exists = |_: &Path| false;
+        let ctx = ResolveCtx {
+            get_env: &get_env,
+            exists: &exists,
+            is_dir: &is_dir,
+            exe_dir: None,
+            canonicalize: &|_p| None,
+            allowlist: &|_t| Vec::new(),
+        };
+        match GlinerRelexManifest.resolve(&ctx) {
+            Resolution::Misconfigured { detail } => detail,
+            _ => panic!("expected Misconfigured for model {model:?}"),
+        }
+    };
+    let hint = "(run scripts/workers/gliner-relex/install.sh)";
+
+    let d = detail(None, &[]);
+    assert!(d.contains(&multi.display().to_string()) && d.ends_with(hint), "{d}");
+
+    let d = detail(Some("knowledgator/gliner-relex-large-v0.5"), &[&multi]);
+    assert!(d.contains("weights/large-v0.5"), "{d}");
+    assert!(
+        d.ends_with("(run KASTELLAN_GLINER_RELEX_INSTALL_LARGE=1 scripts/workers/gliner-relex/install.sh)"),
+        "{d}"
+    );
+
+    let d = detail(None, &[&multi]);
+    let shim = share.join(".venv/bin/kastellan-worker-gliner-relex");
+    assert!(d.contains(&shim.display().to_string()) && d.ends_with(hint), "{d}");
 }
