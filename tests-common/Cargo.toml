@@ -91,3 +91,6 @@ rustls-pki-types = { version = "1",    features = ["std"] }
 # deleted in an unrelated PR.
 [dev-dependencies]
 libc = { workspace = true }
+# `pg/ready.rs`'s retry tests run on a paused clock (`start_paused`), as
+# `kastellan-db`'s boot-wait tests do.
+tokio = { workspace = true, features = ["test-util"] }
