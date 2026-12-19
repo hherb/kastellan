@@ -40,7 +40,7 @@ Per-item detail and commit hashes: [`archive/roadmap_phase0.md`](archive/roadmap
 - [x] **One-command operator install** — [#568](https://github.com/hherb/kastellan/pull/568), [#316](https://github.com/hherb/kastellan/pull/316), [#458](https://github.com/hherb/kastellan/issues/458) `2519e4eb` — 2026-08-15
 - [x] **`KASTELLAN_DATA_DIR` names the Postgres cluster only**; worker venvs default under the installer's share root (`assets_dir_for`), and the gliner weights tests and `install.sh` use it — [#976](https://github.com/hherb/kastellan/issues/976), PR [#1080](https://github.com/hherb/kastellan/pull/1080) — 2026-12-12
 - [x] **gliner-relex needs only `KASTELLAN_GLINER_RELEX_ENABLE=1` on an installed host**: `install.sh` builds the daemon's venv at the share root, and the weights default there — [issue 1081](https://github.com/hherb/kastellan/issues/1081), PR [#1086](https://github.com/hherb/kastellan/pull/1086) — 2026-12-17
-- [x] **A stale installed worker venv is refused at boot**: each worker `install.sh` stamps its venv with the sources it was built from, and the daemon compares them with the checkout (gliner-relex, browser-driver) — [issue 1087](https://github.com/hherb/kastellan/issues/1087), [#1091](https://github.com/hherb/kastellan/pull/1091) — 2026-12-19
+- [x] **A stale installed worker venv is refused at boot**: each worker `install.sh` stamps its venv with the sources it was built from, and the daemon compares them with the checkout (gliner-relex, browser-driver) — [issue 1087](https://github.com/hherb/kastellan/issues/1087), PR [#1091](https://github.com/hherb/kastellan/pull/1091) — 2026-12-19
 
 ## Phase 1 — Memory & Loop
 
