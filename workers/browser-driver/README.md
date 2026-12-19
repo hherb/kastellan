@@ -12,7 +12,9 @@ case-insensitive — the unified dialect). Stage it with
 with the **system** `python3 -m venv` (deliberately not `uv`: a uv venv symlinks
 to an external CPython whose libpython the jail blocks), installs this package
 **non-editable** so it is copied into site-packages, and runs
-`playwright install chromium`.
+`playwright install chromium`. It stamps the venv with the sources it was built
+from; re-run it after updating the checkout, because until then the daemon
+refuses the worker as stale (issue 1087).
 
 **Egress.** When force-routed, the worker starts an in-jail `ProxyShim`
 (`shim.py`) and points Chromium at it with `--proxy-server` +

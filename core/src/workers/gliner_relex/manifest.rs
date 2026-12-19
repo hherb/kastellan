@@ -12,6 +12,11 @@
 use super::client::Client;
 use super::entry::gliner_relex_entry;
 use super::resolve::{resolve_env, ResolveSkipReason};
+use crate::workers::venv_freshness;
+
+/// The script that builds the worker's venv and downloads its weights: the fix
+/// every venv and weights refusal below names.
+const INSTALL_SCRIPT: &str = "scripts/workers/gliner-relex/install.sh";
 
 /// gliner-relex's host-side manifest. Wraps the existing pure `resolve_env`
 /// (env → `GlinerRelexEnv`) + `gliner_relex_entry` (env → `ToolEntry`),
@@ -72,6 +77,16 @@ impl crate::worker_manifest::WorkerManifest for GlinerRelexManifest {
             |p| (ctx.exists)(p),
         ) {
             Ok(mut env) => {
+                // Host mode: an installed venv holds a copy of the worker, so a
+                // `git pull` changes nothing it runs. Refuse one built from other
+                // sources than its checkout holds now (issue 1087).
+                if !env.use_container_backend {
+                    if let Some(detail) =
+                        venv_freshness::refusal(&env.venv_dir, INSTALL_SCRIPT, Client::TOOL_NAME)
+                    {
+                        return Resolution::Misconfigured { detail };
+                    }
+                }
                 // Host mode: bind the venv's external interpreter prefix + its
                 // out-of-prefix shared-lib dirs (issue #284) so CPython
                 // dyld-loads in the jail. Needs `canonicalize` + the otool/ldd
@@ -145,7 +160,7 @@ fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
                 ""
             };
             format!(
-                "weights dir missing on disk: {} (run {knob}scripts/workers/gliner-relex/install.sh)",
+                "weights dir missing on disk: {} (run {knob}{INSTALL_SCRIPT})",
                 path.display()
             )
         }
@@ -156,7 +171,7 @@ fn gliner_skip_detail(reason: &ResolveSkipReason) -> String {
         }
         ResolveSkipReason::ScriptShimMissing { path } => {
             format!(
-                "venv shim missing: {} (run scripts/workers/gliner-relex/install.sh)",
+                "venv shim missing: {} (run {INSTALL_SCRIPT})",
                 path.display()
             )
         }

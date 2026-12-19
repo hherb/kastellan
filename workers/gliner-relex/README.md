@@ -16,7 +16,7 @@ Optionally also supports `knowledgator/gliner-relex-large-v0.5` (~2.5 GB) when `
 
 This:
 1. Runs `uv sync` in `workers/gliner-relex/` to create `.venv` with pinned deps. The test suites use this one; it is editable.
-2. Builds the daemon's venv at `~/.local/share/kastellan/workers/gliner-relex/.venv`, with a copy of the worker inside. Re-run the script after updating the checkout, or the daemon keeps the old copy.
+2. Builds the daemon's venv at `~/.local/share/kastellan/workers/gliner-relex/.venv`, with a copy of the worker inside, and stamps it with the sources it was built from. Re-run the script after updating the checkout: until then the daemon refuses the worker as stale (issue 1087).
 3. Downloads `gliner-relex-multi-v1.0` weights to `~/.local/share/kastellan/workers/gliner-relex/weights/multi-v1.0/`.
 4. (Optional) Downloads `gliner-relex-large-v0.5` beside it when the env knob is set.
 

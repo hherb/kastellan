@@ -96,6 +96,12 @@ if [ ! -f "$SITE_PACKAGES/kastellan_worker_browser_driver/shim.py" ]; then
   exit 2
 fi
 
+# Record what this venv was built from: the daemon refuses the worker at boot
+# once the checkout's copy of these differs (issue 1087). The shim.py tripwire
+# above catches one stale install; this catches every later one.
+bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" \
+  "$WORKER_DIR" "$VENV_DIR" src pyproject.toml requirements.lock
+
 echo
 echo "ok: venv at $VENV_DIR"
 echo "ok: browsers at $BROWSERS_DIR"

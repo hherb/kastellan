@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The script that builds the worker's venv: the fix a stale venv's refusal names.
+const INSTALL_SCRIPT: &str = "scripts/workers/browser-driver/install.sh";
+
 /// browser-driver's host-side manifest. Reads its operator allowlist from the
 /// `tool_allowlists` table (keyed `"browser-driver"`) and injects it into the
 /// worker policy; maps the resolver's skip reasons onto [`Resolution`].
@@ -80,6 +83,15 @@ impl WorkerManifest for BrowserDriverManifest {
             crate::workers::interpreter_deps::resolve_deps_via_tool,
         ) {
             Ok(env) => {
+                // The venv holds a copy of the worker (a non-editable install),
+                // so a `git pull` changes nothing it runs: refuse one built from
+                // other sources than its checkout holds now (issue 1087; #287 was
+                // this, found by hand).
+                if let Some(detail) =
+                    crate::workers::venv_freshness::refusal(&env.venv_dir, INSTALL_SCRIPT, TOOL_NAME)
+                {
+                    return Resolution::Misconfigured { detail };
+                }
                 // Enforcement is kind-blind (see #541).
                 let allowlist = kastellan_db::tool_allowlists::allowlist_values(
                     &(ctx.allowlist)(TOOL_NAME),
