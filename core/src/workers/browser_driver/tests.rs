@@ -1,4 +1,6 @@
 use super::*;
+
+mod stale_venv;
     use crate::worker_manifest::domain_rows;
     use crate::workers::interpreter_deps::InterpreterRoot;
 

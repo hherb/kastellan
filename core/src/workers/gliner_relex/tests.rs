@@ -18,6 +18,7 @@ use crate::workers::interpreter_deps::InterpreterRoot;
 use kastellan_sandbox::{Net, Profile};
 
 mod resolve_env;
+mod stale_venv;
 
 #[test]
 fn extract_request_serialises_with_expected_keys() {
