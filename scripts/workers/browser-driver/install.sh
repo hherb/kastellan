@@ -65,12 +65,16 @@ echo ">>> installing the worker into the venv (non-editable)"
 #      --force-reinstall keeps this robust on older pip that skips "already
 #      satisfied". A NEW runtime dep must be added to pyproject.toml AND the lock
 #      regenerated, or step 1 will not know about it. The shim.py tripwire below
-#      catches any source staleness.)
+#      catches the #287 install; the build stamp after it catches later ones.)
 LOCK="$WORKER_DIR/requirements.lock"
 if [ ! -f "$LOCK" ]; then
   echo "error: $LOCK not found — the hash-pinned dependency lock is required" >&2
   exit 1
 fi
+# Snapshot the build inputs BEFORE pip reads them, so the stamp committed below
+# records what the venv was built from even if the checkout changes mid-install.
+bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" snapshot \
+  "$WORKER_DIR" "$VENV_DIR" src pyproject.toml requirements.lock
 "$VENV_DIR/bin/pip" install --require-hashes --only-binary=:all: -r "$LOCK"
 "$VENV_DIR/bin/pip" install --force-reinstall --no-deps "$WORKER_DIR"
 
@@ -96,11 +100,11 @@ if [ ! -f "$SITE_PACKAGES/kastellan_worker_browser_driver/shim.py" ]; then
   exit 2
 fi
 
-# Record what this venv was built from: the daemon refuses the worker at boot
-# once the checkout's copy of these differs (issue 1087). The shim.py tripwire
-# above catches one stale install; this catches every later one.
-bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" \
-  "$WORKER_DIR" "$VENV_DIR" src pyproject.toml requirements.lock
+# Record what this venv was built from (the snapshot taken before pip): the
+# daemon refuses the worker at boot once the checkout's copy of these differs
+# (issue 1087). The shim.py tripwire above catches one stale install; this
+# catches every later one.
+bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" commit "$VENV_DIR"
 
 echo
 echo "ok: venv at $VENV_DIR"

@@ -1,5 +1,5 @@
 //! browser-driver's [`WorkerManifest`] impl, split out of `browser_driver.rs`
-//! (movement only) so the parent stays under the size cap.
+//! so the parent stays under the size cap.
 
 use super::*;
 

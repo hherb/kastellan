@@ -15,7 +15,7 @@ use super::resolve::{resolve_env, ResolveSkipReason};
 use crate::workers::venv_freshness;
 
 /// The script that builds the worker's venv and downloads its weights: the fix
-/// every venv and weights refusal below names.
+/// the venv-shim, weights-dir and stale-venv refusals below name.
 const INSTALL_SCRIPT: &str = "scripts/workers/gliner-relex/install.sh";
 
 /// gliner-relex's host-side manifest. Wraps the existing pure `resolve_env`

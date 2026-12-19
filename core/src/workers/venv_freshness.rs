@@ -2,17 +2,19 @@
 //! (issue 1087)
 //!
 //! An installed host runs a Python worker from a **non-editable** venv under
-//! the share root: `uv sync --no-editable` *copies* the worker's code into the
-//! venv. A later `git pull` therefore changes nothing the daemon runs until the
-//! worker's `install.sh` is run again — and before this module nothing said so.
+//! the share root: a non-editable install (`uv sync --no-editable`, a plain
+//! `pip install`) *copies* the worker's code into the venv. A later `git pull`
+//! therefore changes nothing the daemon runs until the worker's `install.sh`
+//! is run again — and before this module nothing said so.
 //!
 //! The fix has two halves that meet in one directory inside the venv,
 //! [`STAMP_DIR`]:
 //!
 //! - **Install time** — `scripts/workers/stamp-venv-source.sh` copies the
-//!   inputs the venv was built from (the worker's `src`, `pyproject.toml`,
-//!   lock file) into `<venv>/kastellan-built-from/tree/`, and writes the
-//!   checkout's absolute worker dir into `<venv>/kastellan-built-from/source`.
+//!   runtime-relevant inputs (the worker's `src`, `pyproject.toml`, lock file)
+//!   *before* the venv is built from them, and once the build succeeds moves
+//!   that copy to `<venv>/kastellan-built-from/tree/`, with the checkout's
+//!   absolute worker dir in `<venv>/kastellan-built-from/source`.
 //! - **Boot time** — [`check`] compares that copy, byte for byte, against the
 //!   same paths in the checkout now. Any difference means the venv is stale.
 //!
@@ -68,7 +70,7 @@ impl Freshness {
             Freshness::Unstamped | Freshness::Fresh => None,
             Freshness::SourceGone { source } => Some(format!(
                 "the venv was built from {}, which no longer exists; cannot tell whether \
-                 it is current",
+                 it is current (run {install_script} from the checkout's new location)",
                 source.display()
             )),
             Freshness::Stale { source, differing } => {
@@ -87,7 +89,9 @@ impl Freshness {
                 ))
             }
             Freshness::Unreadable { detail } => {
-                Some(format!("cannot read the venv's build stamp: {detail} (run {install_script})"))
+                Some(format!(
+                    "cannot check the venv's build stamp: {detail} (run {install_script})"
+                ))
             }
         }
     }
@@ -97,9 +101,19 @@ impl Freshness {
 /// `None` to register it. The one decision both venv workers' manifests share:
 /// a stale or unreadable stamp refuses the worker (the operator runs
 /// `install_script`); a gone checkout only warns, because the venv holds its
-/// own copy and runs without one (issue 1081).
+/// own copy and runs without one.
 pub fn refusal(venv_dir: &Path, install_script: &str, worker: &str) -> Option<String> {
     let freshness = check(venv_dir);
+    if freshness == Freshness::Unstamped {
+        // Says why nothing was checked: a venv installed before issue 1087 may
+        // be exactly the stale one.
+        tracing::info!(
+            worker,
+            "venv {} has no build stamp, so it is not checked for staleness (an \
+             editable venv needs none; an installed one gets it from {install_script})",
+            venv_dir.display()
+        );
+    }
     let detail = freshness.detail(install_script)?;
     if matches!(freshness, Freshness::SourceGone { .. }) {
         tracing::warn!(worker, "{detail}");
@@ -111,12 +125,17 @@ pub fn refusal(venv_dir: &Path, install_script: &str, worker: &str) -> Option<St
 /// Whether a path (relative to a compared root) takes part in the comparison.
 ///
 /// Pure. Bytecode caches are written by whoever last ran the code (a test run
-/// in the checkout leaves `__pycache__/` beside the sources), and dotfiles are
-/// editor or OS litter (`.DS_Store`): neither is an input to the build.
+/// in the checkout leaves `__pycache__/` beside the sources), and dotfiles and
+/// editor backups (`.DS_Store`, `x.py~`, `#x.py#`) are editor or OS litter:
+/// none is an input to the build.
 pub fn compared(rel: &Path) -> bool {
     rel.components().all(|c| {
         let name = c.as_os_str().to_string_lossy();
-        name != "__pycache__" && !name.starts_with('.') && !name.ends_with(".pyc")
+        name != "__pycache__"
+            && !name.starts_with('.')
+            && !name.starts_with('#')
+            && !name.ends_with('~')
+            && !name.ends_with(".pyc")
     })
 }
 
@@ -124,7 +143,7 @@ pub fn compared(rel: &Path) -> bool {
 /// what the checkout holds `now`, including paths present on one side only.
 ///
 /// Pure; both maps are keyed by path relative to the worker dir. The result is
-/// sorted (it comes from walking two `BTreeMap`s).
+/// sorted.
 pub fn differing(
     built: &BTreeMap<PathBuf, Vec<u8>>,
     now: &BTreeMap<PathBuf, Vec<u8>>,
@@ -144,12 +163,17 @@ pub fn differing(
 /// Reads the filesystem; the decision itself is [`differing`].
 pub fn check(venv_dir: &Path) -> Freshness {
     let stamp = venv_dir.join(STAMP_DIR);
-    if !stamp.exists() {
-        return Freshness::Unstamped;
-    }
     let unreadable = |what: &str, e: io::Error| Freshness::Unreadable {
         detail: format!("{what} in {}: {e}", stamp.display()),
     };
+    // Only a stamp that is truly absent means "not checked": any other stat
+    // error is a broken stamp, which refuses. (`symlink_metadata`, so a dangling
+    // link counts as present and then fails to read below.)
+    match std::fs::symlink_metadata(&stamp) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Freshness::Unstamped,
+        Err(e) => return unreadable(STAMP_DIR, e),
+        Ok(_) => {}
+    }
 
     let source = match std::fs::read_to_string(stamp.join(SOURCE_FILE)) {
         Ok(s) => PathBuf::from(s.strip_suffix('\n').unwrap_or(&s)),
@@ -162,8 +186,22 @@ pub fn check(venv_dir: &Path) -> Freshness {
             detail: format!("{SOURCE_FILE} in {} is not an absolute path", stamp.display()),
         };
     }
-    if !source.is_dir() {
-        return Freshness::SourceGone { source };
+    // Only a checkout that is truly gone (NotFound) warns and registers. One the
+    // daemon cannot stat (EACCES, a macOS privacy-protected folder) is
+    // unreadable, which refuses.
+    match std::fs::metadata(&source) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Freshness::Unreadable {
+                detail: format!("{} is not a directory", source.display()),
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Freshness::SourceGone { source },
+        Err(e) => {
+            return Freshness::Unreadable {
+                detail: format!("reading {}: {e}", source.display()),
+            }
+        }
     }
 
     let tree = stamp.join(TREE_DIR);
@@ -207,9 +245,11 @@ fn read_inputs(root: &Path, inputs: &[OsString]) -> io::Result<BTreeMap<PathBuf,
     Ok(files)
 }
 
-/// Add `root/rel` to `files`: a file's bytes, or every compared file below a
-/// directory. Symlinked directories are not followed, so a link cannot make
-/// the walk loop or leave the tree.
+/// Add `root/rel` to `files`: a regular file's bytes, or every compared file
+/// below a directory. Symlinked directories are not followed, so the walk
+/// cannot loop or descend outside the tree; a symlinked file is read through.
+/// Anything else (a FIFO, a socket) is skipped: reading a FIFO would block the
+/// daemon's boot forever.
 fn collect(root: &Path, rel: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
     if !compared(rel) {
         return Ok(());
@@ -224,7 +264,7 @@ fn collect(root: &Path, rel: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> i
         for entry in std::fs::read_dir(&path)? {
             collect(root, &rel.join(entry?.file_name()), files)?;
         }
-    } else if !(meta.file_type().is_symlink() && path.is_dir()) {
+    } else if meta.is_file() || (meta.file_type().is_symlink() && path.is_file()) {
         files.insert(rel.to_path_buf(), std::fs::read(&path)?);
     }
     Ok(())

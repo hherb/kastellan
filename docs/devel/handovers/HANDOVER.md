@@ -74,14 +74,16 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
 
 ### This session (2026-12-19): issue 1087 ([#1091](https://github.com/hherb/kastellan/pull/1091)) — a stale installed worker venv is refused at boot
 
-- `scripts/workers/stamp-venv-source.sh <worker_dir> <venv_dir> <input>...` copies the build inputs into
-  `<venv>/kastellan-built-from/tree/` and the checkout path into `…/source`; both worker `install.sh`s call
-  it after building (gliner: `src pyproject.toml uv.lock`; browser-driver: `src pyproject.toml requirements.lock`).
+- `scripts/workers/stamp-venv-source.sh snapshot <worker_dir> <venv_dir> <input>...` copies the build inputs
+  to a staging dir beside the venv **before** the build; `… commit <venv_dir>` moves it to
+  `<venv>/kastellan-built-from/{tree,source}` after the build succeeds — so a checkout edited mid-install reads
+  stale, never fresh (gliner: `src pyproject.toml uv.lock`; browser-driver: `src pyproject.toml requirements.lock`).
 - `core/src/workers/venv_freshness.rs`: `check` compares that copy with the checkout **byte for byte** (no
-  digest, so the shell and Rust halves share no format; `__pycache__`, `*.pyc`, dotfiles skipped);
-  `refusal` is the one decision both host-mode manifests take: stale or unreadable stamp →
-  `Resolution::Misconfigured` (ERROR, worker not registered, daemon runs) naming ≤ 5 changed files and the
-  script; checkout gone → WARN and register. Pinned end to end by
+  digest, so the shell and Rust halves share no format; `__pycache__`, `*.pyc`, dotfiles, editor backups and
+  non-regular files such as FIFOs skipped); `refusal` is the one decision both host-mode manifests take:
+  stale or unreadable stamp, or a checkout the daemon cannot stat → `Resolution::Misconfigured` (ERROR, worker
+  not registered, daemon runs) naming ≤ 5 changed files and the script; checkout gone (NotFound only) → WARN
+  and register; no stamp → INFO and register. Pinned end to end by
   `tests-common` `a_venv_stamped_by_the_script_reads_fresh_until_its_checkout_changes` (runs the real script).
 - ⚠️ **An unstamped venv is not checked**: the checkouts' editable venvs (every gliner e2e) and **both hosts'
   installed venvs today**. Re-run each `install.sh` once to arm the check. ⚠️ On a dev host, editing the
