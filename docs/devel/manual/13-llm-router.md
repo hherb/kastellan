@@ -14,7 +14,7 @@ for the core to reach a model.
 
 > The crate-level doc comments in `llm-router/src/lib.rs` and
 > `llm-router/src/config.rs` are the live source of truth; this chapter is
-> the developer tour, as of early November 2026.
+> the developer tour, as of mid-December 2026.
 
 ---
 
@@ -104,6 +104,21 @@ off is a measured choice per deployment: on the reference hosts planning complet
 more reliably with thinking on, so they run `KASTELLAN_LLM_DISABLE_THINKING=0`
 with a much longer `KASTELLAN_LLM_TIMEOUT_MS` than the default.
 
+### Sampling is the backend's
+
+The planner (`scheduler/agent.rs`) and the sift sorter
+(`notebook/sift/router_sorter.rs`) send **no `temperature`** (#1068), so the
+model runs at whatever sampling its server is configured with. **Policy
+(operator): each model runs on its vendor's sampling, set on the backend** —
+an Ollama Modelfile, oMLX's model settings — not in code. Greedy decoding
+(`temperature: 0`) was what made one reasoning model loop in its hidden
+thinking until `max_tokens`: a replayed runaway looped at 0 in 2 of 2 runs and
+stopped at the model's own sampling in 3 of 3
+([experiments](../notes/notebook-experiments.md) #46–#48). The **guard tier
+keeps `temperature: Some(0.0)`** (`cassandra/guard_model`): it reads one
+token's logprobs and needs them reproducible. Don't add a `temperature` to a
+planner-side request without a measured reason.
+
 ### Timeouts and output caps
 
 - **Client-wide**: `KASTELLAN_LLM_TIMEOUT_MS`, set on the HTTP client.
@@ -113,7 +128,9 @@ with a much longer `KASTELLAN_LLM_TIMEOUT_MS` than the default.
   above the configured timeout — so a slow call cannot outlive its task.
 - **Per reply**: `ChatRequest.max_tokens`. The planner caps a reply at
   `PLANNER_MAX_TOKENS` (16 384); a reply cut off there is recovered the
-  same way as a timeout. How the planner spends these budgets is in
+  same way as a timeout. The sorter's cap is `SORTER_MAX_TOKENS` (4096):
+  some models reason hidden even when asked not to, and a smaller cap cut
+  their verdicts off. How the planner spends these budgets is in
   [chapter 15](./15-planner.md).
 - **Response body**: any model, embedding or `/props` response larger than
   `MAX_RESPONSE_BODY_BYTES` (64 MiB) is refused rather than buffered.
@@ -121,11 +138,41 @@ with a much longer `KASTELLAN_LLM_TIMEOUT_MS` than the default.
   error rather than flattening it into an HTTP-status error (the guard's
   boot probe depends on telling them apart).
 
+### What a reply can look like
+
+`ChatResponse` is read leniently where backends differ, and strictly about
+what the text is:
+
+- **`content: null` or missing reads as `""`** (#939): an empty answer,
+  which the callers already recover from (chapter 15), not a decode failure.
+  A response with no `choices` at all is `AgentError::Decode` "the backend
+  returned no choices".
+- **`refusal` and `tool_calls`** are kept as raw JSON, deserialise-only,
+  and only so they can be *named*: Kastellan never asks for tool calls and
+  nothing runs one. `ChatMessage::instead_of_text` returns the key's name and
+  the first 200 chars of what came in the text's place. The planner turns
+  that into its own failure wording and does **not** ask again (issue 1076:
+  re-asking a refusal just gets the refusal); the sorter counts it under the
+  key's name in `sift.finished`'s `undecided_reasons`.
+- **Blank means `messages::is_blank`**: whitespace *and* the zero-width
+  characters `str::trim` keeps (U+200B–U+200D, U+2060, U+FEFF). Every
+  "did the model say anything?" test in the planner and the sorter must use
+  it, and nothing checks that they do.
+- **`reasoning` / `reasoning_content`** are read only to measure thinking
+  (length, the leak check); the text is never logged nor sent back.
+
 ### Usage accounting
 
 Every `agent / plan.formulate` audit row carries `llm_usage` from
 `CompletionStats`: prompt, cached, completion and reasoning tokens,
-reasoning length, finish reason. `null` means "the backend did not
+reasoning length, finish reason. A failed call writes
+`plan.formulate_failed` instead, with `elapsed_ms`, `thinking` (whether the
+call let the model think), `retry` (the turn's second call) and
+`thinking_suppressed_retry`, plus `raw_head` / `raw_at_error` when a reply
+came back but could not be used.
+⚠️ `AgentError::Decode` sits at 120 bytes and clippy's `result_large_err`
+refuses 128: a new field there or in `CompletionStats` needs a `Box`, and
+only a cold clippy run says so. `null` means "the backend did not
 report", never zero. Only counts, never text — the reasoning restates the
 user's data. This is the first place to look when planning gets slow.
 
@@ -214,7 +261,10 @@ not a change at call sites.
   is the seam it plugs into.
 - **Streaming.** No `stream: true` / SSE handling.
 - **Native tool-call schemas.** The planner emits its plan as JSON in the
-  reply text; `tool_calls` argument schemas are not used.
+  reply text; `tool_calls` argument schemas are not used, and a `tool_calls`
+  reply is reported, never run (above).
+- **A token count for a timed-out call.** Without streaming, a call that
+  timed out reports nothing about how far it got.
 
 ---
 
@@ -234,7 +284,7 @@ cargo test -p kastellan-llm-router
 Live-model instruments live in `core/tests/` behind `#[ignore]` (e.g. the
 Shieldstral checks in `guard_model_e2e.rs`, and `observation_capture.rs`)
 and need a backend you started yourself — see
-[chapter 3](./03-dev-env-macos.md#optional-local-llm-for-integration-tests)
+[chapter 3](./03-dev-env-macos.md#optional-local-llm)
 for a local recipe.
 
 ---

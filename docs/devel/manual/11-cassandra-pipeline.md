@@ -10,7 +10,7 @@ path), and how to add a rule.
 
 > **Source of truth.** `docs/cassandra_design_plan.md` is the full design
 > document; it describes more than is built. This chapter describes what
-> is in the tree as of early November 2026.
+> is in the tree as of mid-December 2026.
 
 ---
 

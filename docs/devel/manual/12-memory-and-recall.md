@@ -83,6 +83,23 @@ untrusted ──memory l3 approve──► user_approved ──memory l3 pin─�
 - The agent can **invoke** only `pinned` skills, via a plan's
   `invoke_skill`; the invocation is expanded into ordinary steps *before*
   CASSANDRA review, so the expanded steps are reviewed like any others.
+- A Python skill **declares its parameters**
+  (`PythonSkillCandidate.parameters`, checked by the templated skills'
+  `l3_crystallise::validate_params` when `l3py_crystallise` stores it);
+  `<skills>` tags it `[python]` with a `params:` line. An agent invocation is
+  refused (`l3.invoke_rejected`, the reason shown back to the planner) unless
+  it sends exactly the declared names as `params`; a templated skill takes
+  `args` and refuses `params`, a Python skill the reverse
+  (`invoke_expand::stray_input`). `InvokeDirective` and
+  `PythonSkillCandidate` are both `deny_unknown_fields`.
+  `l3py_crystallise::canonical_json` writes `parameters` only when non-empty,
+  so skills stored before keep their hash and their approval — but they
+  declare none, so the agent can pass them nothing: re-crystallise and
+  re-approve one that needs input.
+- A terminal plan's `python_skill` candidate is kept only when a
+  `python-exec` call in that task ran exactly its `code` and exited 0
+  (`execute::ran_by_python_exec`): a Python exception is a *successful*
+  call with a nonzero `exit_code`, and a stashed output grounds nothing.
 - Every invocation (agent or operator, `kastellan-cli memory l3 run`)
   re-validates the stored template against the live tool registry,
   re-scans for `secret://` refs and re-hashes before dispatch.

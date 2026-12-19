@@ -47,7 +47,10 @@ def test_manifest_stems_includes_index_and_all_chapters():
     assert "index" in stems
     assert "01-what-is-kastellan" in stems
     assert "13-llm-router" in stems
-    assert len(stems) == 14
+    # One stem per Markdown file in the manual dir (index included): a fixed
+    # count rotted silently, as this test is not in CI.
+    manual = Path(__file__).resolve().parents[2] / "docs" / "devel" / "manual"
+    assert len(stems) == len(list(manual.glob("*.md")))
 
 
 def test_validate_manifest_passes_on_real_manual():

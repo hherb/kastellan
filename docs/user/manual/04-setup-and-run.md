@@ -4,7 +4,7 @@ This chapter walks you through getting Kastellan onto your machine, starting
 it, talking to it, and watching what it does. At the end there is a
 reference list of every command a day-to-day operator uses.
 
-> **A note on where things stand (early November 2026; the source tree
+> **A note on where things stand (mid-December 2026; the source tree
 > carries version 0.2.0).** Kastellan is in active development, so today's
 > setup is still "build it from source", not "double-click an installer".
 > The good news: once built, a **single command** (`kastellan-cli install`,
@@ -190,6 +190,17 @@ heard of.
 
 On a Linux GPU host running vLLM or SGLang, the model server usually listens
 on port `8000`; pass that URL with the model name it serves.
+
+**Set the model's sampling on the model server.** Kastellan does not tell
+the model how adventurous to be (its "temperature"): it leaves that to the
+server, so the model runs the way its maker recommends — *if* the server is
+set up that way. Look up the recommended sampling values on the model's page
+and put them in Ollama's Modelfile for that model, or in the model's settings
+in oMLX. One model tested here, run with the temperature forced to zero, got
+stuck thinking in circles until it ran out of room; at its maker's settings it
+did not. The details are in
+[Operator environment settings](../../deploy/operator-env.md), "Model sampling
+lives on the backend".
 
 Frontier (cloud) models are deliberately *not* reachable yet — that path is
 gated behind a future policy layer and is not built. Kastellan runs
@@ -421,10 +432,35 @@ kastellan-cli tasks correct <id> "<text>"   # steer a running notebook-mode task
 ```
 
 `tasks correct` adds a correction the agent sees on its next turn and that
-the reviewer checks every later step against; it only has an effect in
-`notebook` planner mode (the command warns you when it may not).
-`tasks fail <id>` marks a running task as crashed by hand, for one that is
-stuck.
+the reviewer checks every later step against. `tasks fail <id>` marks a
+running task as crashed by hand, for one that is stuck.
+
+**What an answer can look like.** Most tasks end with an ordinary answer.
+A few other endings are worth recognising, because each one tells you
+something:
+
+- **A table.** When the agent went through a list (your invoices from last
+  quarter, say), the table in its answer is drawn by Kastellan's own code
+  from what it kept, not typed by the model, and says when a column is empty
+  or an item could not be read.
+- **"No answer was written before this task stopped, so this is what it
+  found, not checked against the question."** The task ran out of time or
+  turns, and its last attempt to write an answer failed too. Instead of
+  failing with nothing, Kastellan lists the facts the agent had noted (each
+  with where it came from) and any tables it had built. Treat it as notes,
+  not an answer: ask again with a narrower question.
+- **"The language model refused to answer, so this task produced none."**
+  The model itself declined. Kastellan does not ask it again; reword the
+  request if you think the refusal was wrong.
+- **"…used its whole reply budget … without finishing"** or a timeout
+  message. The question was too big for one go; asking for fewer items at
+  once usually fits.
+
+Behind the scenes the agent recovers from a few hiccups on its own before
+any of this: an empty reply is asked for again once, a reply it cannot read
+is shown back to the model with the reason, and a model that "thought" until
+it ran out of room is asked again once without thinking. Every one of these
+is in the audit log.
 
 **For a front end (or a script):** `kastellan-cli session` keeps one
 connection open instead of one command per task. It reads JSON-RPC requests on
@@ -478,6 +514,15 @@ kastellan-cli inbox resolve <ask-id> approve  # or: deny   [--note "<why>"]
 ```
 
 An unanswered question expires after 24 hours and the task stops.
+
+After you approve, the agent plans the step again, and your approval covers
+it when it is the **same action** — the same tools, the same inputs, at the
+same sensitivity. Rewording its own explanation does not count as a change;
+anything else does, and you get a new question. A task that was paused keeps
+the sensitivity level it had reached, so resuming never lowers the bar.
+(A question answered just before an upgrade may be asked once more after it,
+when the upgrade changed how plans are compared — it last did in December
+2026. Approve it again.)
 
 ---
 

@@ -4,7 +4,7 @@ This is the most important chapter. Letting a piece of software act on your
 behalf — read your mail, browse the web, run code, hold your credentials —
 is a genuine risk. This chapter is the honest account of *what could go
 wrong* and *what specifically stops each thing*, as the system stands in
-early November 2026.
+mid-December 2026.
 
 We'll start with the one promise everything else serves, then go threat by
 threat, and finish by being equally clear about what Kastellan does **not**
@@ -240,7 +240,10 @@ concludes that *you* must decide, the task does not simply fail: it pauses,
 the agent sends you the question in your Matrix room, and you answer with
 `/approve` or `/deny` and the code in the message (or from the command line,
 Chapter 4). On approval, the task goes ahead with **exactly** the plan you
-saw; a different plan means a new question. An unanswered question expires
+saw; a different plan means a new question (the agent rewording its own
+explanation is not a different plan; different tools, inputs or sensitivity
+are). A paused task resumes at the sensitivity level it had reached, never
+lower. An unanswered question expires
 after a day and the task is stopped.
 
 To be clear about where this stands: the path is built and wired end to

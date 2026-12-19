@@ -81,6 +81,7 @@ Per-item detail and commit hashes: [`archive/roadmap_phase0.md`](archive/roadmap
 - [x] **Opaque secret references (slice 1)** — `bc36e4c` — 2026-05-29
 - [x] **L3 skill arc** — `6eb966e` — 2026-05-31
 - [x] **Developer onboarding manual** — `99bbfab` — 2026-05-25
+- [x] **User + developer manuals, README and operator env caught up with #1020 → #1086** (model sampling on the backend, failed-call recovery, partial answers, approvals across rewording, worker venvs) — PR [#1090](https://github.com/hherb/kastellan/pull/1090) — 2026-12-18
 - [x] **Large-tool-result handoff cache** — [#198](https://github.com/hherb/kastellan/issues/198), [#200](https://github.com/hherb/kastellan/pull/200) — 2026-06-08
 - [x] **Registry-driven `<tools>` planner block** — [#437](https://github.com/hherb/kastellan/pull/437), [#533](https://github.com/hherb/kastellan/issues/533), [#543](https://github.com/hherb/kastellan/issues/543) `bc9c9a67` — 2026-07-11
 - [x] **Memory two-tier write path: `put_doc()` vs `put_doc_light()`** — [#195](https://github.com/hherb/kastellan/pull/195), [#196](https://github.com/hherb/kastellan/issues/196) `39a036a` — 2026-06-07

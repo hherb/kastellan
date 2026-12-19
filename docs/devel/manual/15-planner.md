@@ -33,15 +33,21 @@ core/src/scheduler/
   inner_loop.rs        TaskContext, Outcome, StepDispatcher
   inner_loop/
     execute.rs         review_and_dispatch: every plan, call and sift read
-    llm_failure.rs     the decisions when a planning call fails (retry/forced answer)
+    execute/escalate.rs  the Escalate arm: covered by an approval, or raise an ask
+    invoke_expand.rs   invoke_skill -> ordinary steps, before review
+    llm_failure.rs     the decisions when a planning call fails (pure)
     ceiling.rs         plan cap + fast-lane wall-clock ceiling
     result_view.rs     the planner's pruned, labelled view of one tool result
     summary.rs, summary/  a recorded call's screened render (PlanRecord)
   inner_loop_audit.rs  plan.formulate / plan.outcome / verdict audit rows
   tool_dispatch.rs     production StepDispatcher over tool_host::dispatch
   asks/                operator-ask (escalation) raise, deliver, resume
+    resume.rs          the suspended run's state (plans, floor), restored
   conversation/        conversational continuity for channel tasks (turn_record)
   notebook/            the notebook loop (see below)
+    ask.rs             one turn's model call, checked, with its recoveries
+    partial.rs         the code-written answer when the forced answer fails
+    thinking.rs        which turns think
     sift/              the `sift` built-in and the scrapbook
 core/src/handoff.rs    per-task cache for oversized tool results
 prompts/               agent_notebook.md, sift_sorter.md
@@ -88,7 +94,13 @@ method namespaces are completed against the registry *before* review, so
 review, audit and dispatch all see the name that goes on the wire. A
 `Verdict::Escalate` raises an operator ask and returns the non-terminal
 `Outcome::AwaitingOperator` (see
-[chapter 16](./16-channels.md#operator-asks-escalation)). An answer is a
+[chapter 16](./16-channels.md#operator-asks-escalation)). On resume
+`asks::resume` restores the run's completed plans, advisories and blocks and
+its **classification floor** (`asks.resume_state`: `classification_floor`,
+`classification_floor_source`, `touched_class`, #713); a stored class that
+does not decode fails the task closed, and a restored floor is never
+lowered. An approval covers the replan when its digest matches
+([chapter 11](./11-cassandra-pipeline.md#the-operator-ask-path-escalate)). An answer is a
 terminal plan → `Outcome::Completed`; a self-declared refusal → `Refused`;
 a reviewer block → `Blocked`.
 
@@ -146,11 +158,45 @@ growing prompt with external working memory:
   `plan.discarded` row and the model is told why.
 - **Thinking** (`thinking.rs`): planning, replanning and writing the answer
   think; routine turns follow `KASTELLAN_LLM_DISABLE_THINKING`; the forced
-  answer and the re-ask never think.
+  answer never thinks, nor does any re-ask but the plain retry of an empty
+  answer (below).
 - **Trust.** Notes, findings, summary and replans are model-written from tool
   output, so they carry tool-output trust and are re-screened on every
   render. The answer's data ceiling is the highest class of *every* step the
   task dispatched, not only the findings the model cites.
+
+### When a model call fails (`notebook::ask`, `inner_loop::llm_failure`)
+
+`notebook::ask` is the thin async shell around one turn's call; every
+decision it makes is a pure function in `llm_failure.rs`. **At most one
+retry of any kind per turn**, and a retry's own failure is never retried:
+
+| What came back | What happens |
+|---|---|
+| An **empty** answer (no text, not cut off; `content: null` counts, #939) | Asked again once, the same request, thinking as it was. |
+| A thinking turn **cut off at `max_tokens` having said nothing** (a runaway, #1047) | Asked again once, the same turn, **thinking suppressed**. If that fails too, the turn is out of room (next row). |
+| **Cut off at `max_tokens`**, or a **request timeout**, after something was gathered | Jump to the forced-answer turn now. With nothing gathered the task fails in words ("used its whole reply budget…" / the timeout detail). |
+| A reply that **does not parse** or breaks a rule (#945) | Shown back once with the reason, thinking suppressed. A syntax error's re-ask quotes the line it is on (`line_at_error`, #1024). |
+| A **refusal** or a **`tool_calls`** in the text's place (issue 1076) | Not asked again. The task fails with `no_text_failure_detail` ("The language model refused to answer…"). |
+| An answer with **no table** after a sift kept rows, or a table naming no scrapbook ref (#960/#973) | Shown back once; if that fails, the answer is kept as it was. (A forced answer is not shown back: code attaches the table.) |
+| Any other router error (HTTP status, refused connection, missing prompt) | `llm: <error>`, no retry. |
+
+If the **forced-answer turn itself** fails and something was found, code
+writes the answer (`partial::partial_answer`, #1044): `PARTIAL_HEAD` ("No
+answer was written before this task stopped…"), one line per ticked finding
+with its source, and the table of every sift that kept rows
+(`sift::answer::forced_table`). It is reviewed like any answer, its
+`plan.discarded` row reads `forced_answer_failed_partial_used`, and only
+findings the notebook actually **took** count. With nothing found the task
+fails as before.
+
+Every failed call writes one `plan.formulate_failed` row: `retry`,
+`thinking_suppressed_retry`, `thinking`, `elapsed_ms`, `request_timeout`,
+and, when text came back, `raw_head` / `raw_chars` / `raw_at_error`.
+⚠️ `AgentError::Decode` is at 120 bytes against clippy's 128-byte
+`result_large_err`: box any new field. ⚠️ `sent_instead_of_text` reads the
+key name back out of the error text; change that spelling only in
+`agent::no_text_detail`.
 
 The notebook is the `task_notebook` table (migration `0028`): one row per
 event (`steps`, `tick`, `failed_step`, `correction`, `answer`, `infeasible`,
@@ -189,7 +235,42 @@ the kept items with their extracted fields land in `task_scrapbook`
 (migration `0029`, append-only like the notebook). The planner sees only
 counts and a sample. An answer can name a scrapbook (`sb:<task_id>:<sift>`)
 and **code** renders it as a table. A follow-up may read an earlier turn's
-scrapbook only if that turn is in its conversation window.
+scrapbook only if that turn is in its conversation window (`sift::may_read`).
+
+What binds when you change it:
+
+- **The sift number is the turn** (`plan_count`), and a sift runs only under
+  a turn the check has recorded (`sift/run/check.rs`: if the `plan_count`
+  write fails, the sift is refused). A resumed run seeds its turn past the
+  scrapbook's highest sift, so a number is not reused.
+- **A long list takes a chain.** One sift looks at most
+  `KASTELLAN_SIFT_MAX_READS` items; the next goes on `from` the last one's
+  `next_from` and `continues` it, and an answer's table naming the last ref
+  shows the whole chain (an earlier turn's too, from its turn record,
+  `chain::expand` / `chain::recorded`). `over: {"step": n}` continues an
+  earlier sift only while step n's list is the one it went over; a re-run of
+  that step ends the chain. `SiftParams::list_key` identifies a list, so two
+  sifts over one list are counted once.
+- **The summary says why, in counts**: `kept` / `withheld` counted by
+  **item**, `undecided` with `undecided_reasons` (`no_choice`, `length`,
+  `unparsed`, `empty`, `content_filter`, or `refusal` / `tool_calls`),
+  `failed_reads` with
+  `read_errors` by code, `unread_why` when nothing could be read, `over_older`
+  when a newer call on the listed step failed, and `stopped`
+  (`summary::Stop`: `time`, `cancelled`, `sorter_failed`, `reads_failed`,
+  `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
+  the same.
+- **A refused sift is not a reviewer block**: it records `SIFT_REFUSED`
+  (`sift.refused` row), a rejected skill invoke `INVOKE_REJECTED`, a reviewer
+  block `BLOCKED` — the planner sees the reason, never the code.
+- **Tables are code** (`sift/table/`): one source is one row, rows group the
+  way `distinct` counts them (in stored order), a date column sorts by date
+  whatever shape names the day (`table::dates`), `1.200,00` and `12,50` read
+  as European amounts (`1,200` / `1.200` keep the English reading), and a
+  `columns` name no kept row fills is said, not dropped.
+- **A follow-up sift reads its rows' source**: a placeholder resolves against
+  the item, then a scrapbook row's `source`, then its `fields`
+  (`template::item_at`).
 
 ---
 
@@ -263,12 +344,16 @@ bash scripts/run-e2e-gate.sh pg                              # PG tier as eviden
 bash scripts/run-e2e-gate.sh pg-lib                          # the notebook + sift loop tests as evidence
 ```
 
-The notebook loop's own tests (`notebook/run/tests.rs`,
-`notebook/sift/tests.rs`) use `notebook/test_harness.rs` — a scripted
-model, a recording reviewer and scripted tools — against a real Postgres
-cluster, and **skip-as-pass without one**; read `--nocapture` output or use
-the `pg-lib` gate profile (they are unit tests, so the `pg` profile does not
-run them).
+The notebook loop's own tests (`notebook/run/tests.rs` and its siblings
+`run/*_tests.rs`, `notebook/sift/tests.rs` and `sift/tests/*.rs`) use
+`notebook/test_harness.rs` — a scripted model, a recording reviewer and
+scripted tools — against a real Postgres cluster, and **skip-as-pass without
+one**; read `--nocapture` output or use the `pg-lib` gate profile (they are
+unit tests, so the `pg` profile does not run them). ⚠️ A deadline test
+uses the harness's `Script::late_turn` / `late_sort` hooks (`reply_late`),
+which answer after the deadline whatever the host's load — never a fixed
+`turn_delay` / `sort_delay`, which raced a busy host. The files are near the
+500-line cap: put a new leg in its own `*_tests.rs` / `*_findings.rs` file.
 
 A green suite says the loop's logic holds, not that the planner answers
 well. **Planner behaviour is measured live**: the operator's fixed set of

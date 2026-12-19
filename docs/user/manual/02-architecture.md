@@ -206,8 +206,11 @@ not guess and does not quietly refuse. Instead:
    `/deny 7f3a9c2e1b` — or answer from the
    command line with `kastellan-cli inbox`;
 4. on approval the task resumes, and goes ahead **only with exactly the plan
-   you approved** — if the agent then comes up with a different plan, you
-   are asked again.
+   you approved** — the same tools, the same inputs, at the same
+   sensitivity. The agent rewording its own explanation of the plan does not
+   count as a change; anything else does, and you are asked again. A paused
+   task also keeps the sensitivity level it had reached, so resuming it
+   never lowers the bar.
 
 Some details that keep this safe: the code is random and single-use, so
 nobody else in a chat can answer for you by guessing; your reply is treated
