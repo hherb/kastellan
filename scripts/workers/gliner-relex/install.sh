@@ -28,11 +28,23 @@ WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
 # installed env sets that to the Postgres cluster dir, and nothing belongs
 # inside it (#976).
 SHARE_DIR="$HOME/.local/share/kastellan"
-VENV_DIR="$SHARE_DIR/workers/gliner-relex/.venv"
+# An exported override wins, as it does for the daemon, so the venv it runs is
+# the one stamped below (issue 1092). A blank one counts as unset, as there.
+VENV_DIR="${KASTELLAN_GLINER_RELEX_VENV_DIR:-$SHARE_DIR/workers/gliner-relex/.venv}"
 WEIGHTS_DIR="$SHARE_DIR/workers/gliner-relex/weights"
 
 if [ ! -d "$WORKER_DIR" ]; then
   echo "error: $WORKER_DIR not found; run from a checkout of the kastellan repo" >&2
+  exit 1
+fi
+
+# An override naming the checkout's own editable venv (the install shape before
+# #1081) must not be rebuilt non-editable: the test suites need it editable.
+if [ -d "$VENV_DIR" ] && [ -d "$WORKER_DIR/.venv" ] &&
+  [ "$(cd "$VENV_DIR" && pwd -P)" = "$(cd "$WORKER_DIR/.venv" && pwd -P)" ]; then
+  echo "error: KASTELLAN_GLINER_RELEX_VENV_DIR names the checkout's editable venv" >&2
+  echo "  ($VENV_DIR). Unset it to build the daemon's venv at the default, and remove" >&2
+  echo "  its line from kastellan.env.local so the daemon uses that one." >&2
   exit 1
 fi
 
@@ -93,6 +105,7 @@ echo "ok: weights at $WEIGHTS_DIR/multi-v1.0"
 echo "To enable in the daemon, add KASTELLAN_GLINER_RELEX_ENABLE=1 to"
 echo "~/.config/kastellan/kastellan.env.local and restart kastellan."
 echo "The daemon defaults to both paths above; a KASTELLAN_GLINER_RELEX_VENV_DIR or"
-echo "_WEIGHTS_DIR line from an earlier install still wins, and can be removed."
+echo "_WEIGHTS_DIR line from an earlier install still wins, and can be removed (or"
+echo "export the VENV_DIR one before running this script, so it builds there)."
 echo "The daemon venv holds a copy of the worker: re-run this script after a checkout"
 echo "update that changes the worker. Until then the daemon refuses it (ERROR: the venv is stale)."

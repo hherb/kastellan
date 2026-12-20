@@ -163,10 +163,15 @@ copy of the sources it was built from (`<venv>/kastellan-built-from/`); at boot
 the daemon compares that copy with the checkout and, when they differ, refuses
 the worker with an ERROR naming the changed files and the script to run
 ([issue 1087](https://github.com/hherb/kastellan/issues/1087)). This applies in
-host mode only, not to a container or micro-VM worker. A venv installed before
-that change has no stamp and is not checked (the boot log says so at INFO) until
-the script runs again; a stamp whose checkout was moved or deleted only warns.
-A checkout the daemon cannot read refuses the worker.
+host mode only, not to a container or micro-VM worker. A venv with no stamp is
+not checked: the boot log says so at INFO for an editable venv (a checkout's
+own, which cannot go stale) and at WARN for any other, such as one installed
+before that change, until the script runs again. Each script builds where the
+daemon looks, an exported `…_VENV_DIR` included
+([issue 1092](https://github.com/hherb/kastellan/issues/1092)): export the
+overlay's override before running it, or remove the line. A stamp whose checkout
+was moved or deleted only warns. A checkout the daemon cannot read refuses the
+worker.
 
 `KASTELLAN_DATA_DIR` names the **Postgres cluster** (`<share root>/pg/data`)
 and nothing else (#976); no worker environment belongs inside it.

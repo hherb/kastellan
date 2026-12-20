@@ -204,3 +204,42 @@ fn editor_backups_are_not_compared() {
     assert!(!compared(Path::new("src/pkg/server.py~")));
     assert!(!compared(Path::new("src/pkg/#server.py#")));
 }
+
+#[test]
+fn direct_url_says_editable_only_for_a_true_editable_flag() {
+    // The shapes uv and pip write (PEP 610), read off this Mac's venvs.
+    let uv_editable = r#"{"url":"file:///co/w","dir_info":{"editable":true}}"#;
+    let uv_installed = r#"{"url":"file:///co/w","dir_info":{"editable":false}}"#;
+    let pip_installed = r#"{"dir_info": {}, "url": "file:///co/w"}"#;
+    assert!(direct_url_is_editable(uv_editable));
+    assert!(!direct_url_is_editable(uv_installed));
+    assert!(!direct_url_is_editable(pip_installed));
+    assert!(!direct_url_is_editable(r#"{"dir_info":{"editable":"true"}}"#));
+    assert!(!direct_url_is_editable("not json"));
+}
+
+/// Write `json` as the `direct_url.json` of dist `dist` in a venv at `venv`.
+fn plant_direct_url(venv: &Path, dist: &str, json: &str) {
+    let info = venv.join("lib/python3.12/site-packages").join(format!("{dist}-0.0.1.dist-info"));
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("direct_url.json"), json).unwrap();
+}
+
+#[test]
+fn a_venv_is_editable_only_when_its_worker_package_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let editable = r#"{"url":"file:///co/w","dir_info":{"editable":true}}"#;
+
+    let worker = tmp.path().join("worker");
+    plant_direct_url(&worker, "kastellan_worker_gliner_relex", editable);
+    assert!(is_editable(&worker));
+
+    // An editable dependency does not make the worker's own install editable.
+    let dep = tmp.path().join("dep");
+    plant_direct_url(&dep, "some_dependency", editable);
+    plant_direct_url(&dep, "kastellan_worker_gliner_relex", r#"{"dir_info":{}}"#);
+    assert!(!is_editable(&dep));
+
+    // A venv with no site-packages at all (a bare shim) cannot be shown editable.
+    assert!(!is_editable(&tmp.path().join("bare")));
+}

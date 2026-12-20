@@ -77,8 +77,12 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
         )
         .expect("the defaults resolve");
         assert!(env.weights_dir.ends_with(snapshot));
+        // The daemon's override wins in the script too, so the venv it runs is
+        // the one the script stamps (issue 1092).
+        let venv_default = spelled(&env.venv_dir);
+        let venv_default = venv_default.trim_matches('"');
         for want in [
-            format!("VENV_DIR={}", spelled(&env.venv_dir)),
+            format!("VENV_DIR=\"${{KASTELLAN_GLINER_RELEX_VENV_DIR:-{venv_default}}}\""),
             "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"".to_string(),
             // Without these the jail cannot import the worker, or a re-run
             // keeps the old copy of its code.

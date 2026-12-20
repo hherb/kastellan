@@ -24,7 +24,8 @@
 //! A venv **without** a stamp is not checked: the checkout's own editable venv
 //! (the test suites use it) runs the checkout's code directly and cannot go
 //! stale this way, and a venv installed before this change has none until
-//! `install.sh` runs again.
+//! `install.sh` runs again. [`refusal`] still registers an unstamped venv, but
+//! warns unless [`is_editable`] shows it is the editable kind (issue 1092).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -105,14 +106,25 @@ impl Freshness {
 pub fn refusal(venv_dir: &Path, install_script: &str, worker: &str) -> Option<String> {
     let freshness = check(venv_dir);
     if freshness == Freshness::Unstamped {
-        // Says why nothing was checked: a venv installed before issue 1087 may
-        // be exactly the stale one.
-        tracing::info!(
-            worker,
-            "venv {} has no build stamp, so it is not checked for staleness (an \
-             editable venv needs none; an installed one gets it from {install_script})",
-            venv_dir.display()
-        );
+        // Says why nothing was checked. An editable venv runs the checkout's
+        // code and needs no stamp; any other may be exactly the stale one (one
+        // installed before issue 1087, or a `*_VENV_DIR` override the install
+        // script never stamped, issue 1092), so that one warns.
+        if is_editable(venv_dir) {
+            tracing::info!(
+                worker,
+                "venv {} is an editable install, so it is not checked for staleness",
+                venv_dir.display()
+            );
+        } else {
+            tracing::warn!(
+                worker,
+                "venv {} has no build stamp, so nothing checks that it is current: run \
+                 {install_script} (export this worker's *_VENV_DIR first if the daemon's \
+                 env sets it)",
+                venv_dir.display()
+            );
+        }
     }
     let detail = freshness.detail(install_script)?;
     if matches!(freshness, Freshness::SourceGone { .. }) {
@@ -120,6 +132,33 @@ pub fn refusal(venv_dir: &Path, install_script: &str, worker: &str) -> Option<St
         return None;
     }
     Some(detail)
+}
+
+/// Whether `venv_dir` holds the worker as an **editable** install, read from
+/// the `direct_url.json` (PEP 610) that uv and pip write into each
+/// `kastellan_worker_*` dist-info under `lib/*/site-packages`. `false` when
+/// none says so, including a venv whose layout cannot be read: an unknown venv
+/// is treated as one that can go stale.
+pub fn is_editable(venv_dir: &Path) -> bool {
+    let Ok(libs) = std::fs::read_dir(venv_dir.join("lib")) else { return false };
+    libs.flatten()
+        .filter_map(|lib| std::fs::read_dir(lib.path().join("site-packages")).ok())
+        .flat_map(|dists| dists.flatten())
+        .filter(|d| {
+            let name = d.file_name().to_string_lossy().into_owned();
+            name.starts_with("kastellan_worker_") && name.ends_with(".dist-info")
+        })
+        .filter_map(|d| std::fs::read_to_string(d.path().join("direct_url.json")).ok())
+        .any(|json| direct_url_is_editable(&json))
+}
+
+/// Whether a PEP 610 `direct_url.json` records an editable install. Pure; only
+/// a JSON `true` at `dir_info.editable` counts.
+pub fn direct_url_is_editable(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.pointer("/dir_info/editable").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
 }
 
 /// Whether a path (relative to a compared root) takes part in the comparison.
