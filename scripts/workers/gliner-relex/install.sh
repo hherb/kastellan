@@ -45,6 +45,10 @@ echo ">>> uv sync in $WORKER_DIR"
 # the version never changes (0.0.1): without it a re-run keeps the old copy of
 # the worker's code (measured). uv links packages from its cache, so the second
 # venv costs little disk when the cache is on the same filesystem.
+# Snapshot the build inputs BEFORE uv reads them, so the stamp committed below
+# records what the venv was built from even if the checkout changes mid-install.
+bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" snapshot \
+  "$WORKER_DIR" "$VENV_DIR" src pyproject.toml uv.lock
 echo ">>> uv sync (non-editable) to $VENV_DIR"
 (cd "$WORKER_DIR" && UV_PROJECT_ENVIRONMENT="$VENV_DIR" \
   uv sync --locked --no-editable --reinstall-package kastellan-worker-gliner-relex)
@@ -54,6 +58,11 @@ if [ ! -x "$SHIM" ]; then
   echo "error: console-script shim not found at $SHIM - uv sync failed" >&2
   exit 2
 fi
+
+# Record what this venv was built from (the snapshot taken before uv): the
+# daemon refuses the worker at boot once the checkout's copy of these differs
+# (issue 1087).
+bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" commit "$VENV_DIR"
 
 echo ">>> ensuring $WEIGHTS_DIR"
 mkdir -p "$WEIGHTS_DIR"
@@ -85,5 +94,5 @@ echo "To enable in the daemon, add KASTELLAN_GLINER_RELEX_ENABLE=1 to"
 echo "~/.config/kastellan/kastellan.env.local and restart kastellan."
 echo "The daemon defaults to both paths above; a KASTELLAN_GLINER_RELEX_VENV_DIR or"
 echo "_WEIGHTS_DIR line from an earlier install still wins, and can be removed."
-echo "The daemon venv holds a copy of the worker: re-run this script after updating"
-echo "the checkout, or the daemon keeps running the old code."
+echo "The daemon venv holds a copy of the worker: re-run this script after a checkout"
+echo "update that changes the worker. Until then the daemon refuses it (ERROR: the venv is stale)."

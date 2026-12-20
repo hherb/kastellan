@@ -103,3 +103,111 @@ fn the_scan_names_a_planted_violation() {
     let other_root = "SHARE_DIR=\"$HOME/.kastellan\"\n";
     assert!(root_problem(other_root).is_some_and(|p| p.contains("has no `SHARE_DIR=")));
 }
+
+/// Run the real `stamp-venv-source.sh` with `args`; its exit status.
+fn stamp_script(args: &[&std::ffi::OsStr]) -> std::process::ExitStatus {
+    let out = std::process::Command::new("bash")
+        .arg(workspace_root().join("scripts/workers/stamp-venv-source.sh"))
+        .args(args)
+        .output()
+        .unwrap();
+    if !out.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    out.status
+}
+
+/// The stamp the shell writes is the one the daemon reads (issue 1087): run the
+/// real `stamp-venv-source.sh` on a temp worker, then the real
+/// [`venv_freshness::check`](kastellan_core::workers::venv_freshness::check).
+#[test]
+fn a_venv_stamped_by_the_script_reads_fresh_until_its_checkout_changes() {
+    use kastellan_core::workers::venv_freshness::{check, Freshness};
+
+    let tmp = crate::temp::unique_temp_root("stamp");
+    let worker = tmp.join("worker");
+    let venv = tmp.join("venv");
+    std::fs::create_dir_all(worker.join("src/pkg/__pycache__")).unwrap();
+    std::fs::write(worker.join("src/pkg/server.py"), "v1\n").unwrap();
+    std::fs::write(worker.join("src/pkg/__pycache__/server.pyc"), "bc1").unwrap();
+    std::fs::write(worker.join("uv.lock"), "lock\n").unwrap();
+    std::fs::create_dir_all(&venv).unwrap();
+
+    let snapshot = || {
+        stamp_script(&[
+            "snapshot".as_ref(),
+            worker.as_os_str(),
+            venv.as_os_str(),
+            "src".as_ref(),
+            "uv.lock".as_ref(),
+        ])
+    };
+    let commit = || stamp_script(&["commit".as_ref(), venv.as_os_str()]);
+    let stamp = || assert!(snapshot().success() && commit().success());
+
+    stamp();
+    assert_eq!(check(&venv), Freshness::Fresh);
+    // A test run rewriting bytecode is not a change to the sources.
+    std::fs::write(worker.join("src/pkg/__pycache__/server.pyc"), "bc2").unwrap();
+    assert_eq!(check(&venv), Freshness::Fresh);
+
+    std::fs::write(worker.join("src/pkg/server.py"), "v2\n").unwrap();
+    std::fs::write(worker.join("uv.lock"), "lock2\n").unwrap();
+    let stale = vec![Path::new("src/pkg/server.py").to_path_buf(), Path::new("uv.lock").into()];
+    match check(&venv) {
+        Freshness::Stale { differing, .. } => assert_eq!(differing, stale),
+        other => panic!("expected Stale, got {other:?}"),
+    }
+
+    // A rejected snapshot (a nested input, a missing one) and a commit with
+    // nothing staged all fail and leave the stamp as it was.
+    for bad in ["src/pkg", "nope"] {
+        let args = ["snapshot".as_ref(), worker.as_os_str(), venv.as_os_str(), bad.as_ref()];
+        let status = stamp_script(&args);
+        assert_eq!(status.code(), Some(2), "snapshot of {bad}");
+    }
+    assert_eq!(commit().code(), Some(2));
+    assert!(matches!(check(&venv), Freshness::Stale { .. }));
+
+    // The snapshot is what gets committed: a checkout edited mid-build (after
+    // the snapshot) reads as stale, never as fresh.
+    assert!(snapshot().success());
+    std::fs::write(worker.join("src/pkg/server.py"), "v3\n").unwrap();
+    assert!(commit().success());
+    match check(&venv) {
+        Freshness::Stale { differing, .. } => {
+            assert_eq!(differing, vec![Path::new("src/pkg/server.py").to_path_buf()])
+        }
+        other => panic!("expected Stale, got {other:?}"),
+    }
+
+    // Re-running the install (here: its stamp steps) is the fix the refusal names.
+    stamp();
+    assert_eq!(check(&venv), Freshness::Fresh);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Each `install.sh` snapshots the inputs listed here before building the
+/// daemon's venv from them, and commits the stamp after the build (issue 1087).
+#[test]
+fn each_install_script_snapshots_before_building_and_stamps_after() {
+    for (script, inputs, built_by) in [
+        (SCRIPTS[0], "src pyproject.toml uv.lock", "--no-editable"),
+        (SCRIPTS[1], "src pyproject.toml requirements.lock", "--require-hashes"),
+    ] {
+        let path = workspace_root().join(script);
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
+        let find = |needle: &str| {
+            code.find(needle).unwrap_or_else(|| panic!("{script} has no `{needle}`"))
+        };
+        let snapshot = find(&format!(
+            "stamp-venv-source.sh\" snapshot \"$WORKER_DIR\" \"$VENV_DIR\" {inputs}"
+        ));
+        let build = find(built_by);
+        let commit = find("stamp-venv-source.sh\" commit \"$VENV_DIR\"");
+        assert!(snapshot < build, "{script} must snapshot the inputs before the build");
+        assert!(build < commit, "{script} must commit the stamp after the build");
+    }
+}
