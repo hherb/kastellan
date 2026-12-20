@@ -167,11 +167,13 @@ host mode only, not to a container or micro-VM worker. A venv with no stamp is
 not checked: the boot log says so at INFO for an editable venv (a checkout's
 own, which cannot go stale) and at WARN for any other, such as one installed
 before that change, until the script runs again. Each script builds where the
-daemon looks, an exported `…_VENV_DIR` included
-([issue 1092](https://github.com/hherb/kastellan/issues/1092)): export the
-overlay's override before running it, or remove the line. A stamp whose checkout
-was moved or deleted only warns. A checkout the daemon cannot read refuses the
-worker.
+daemon looks, an exported `…_VENV_DIR` included (an empty one counts as unset in
+both; [issue 1092](https://github.com/hherb/kastellan/issues/1092)): remove the
+overlay's override line, or export it before running the script. The gliner
+script refuses a relative override and one that holds an editable install (a
+checkout's test venv, the line an install before #1081 wrote), so remove that
+one. A stamp whose checkout was moved or deleted only warns. A checkout the
+daemon cannot read refuses the worker.
 
 `KASTELLAN_DATA_DIR` names the **Postgres cluster** (`<share root>/pg/data`)
 and nothing else (#976); no worker environment belongs inside it.

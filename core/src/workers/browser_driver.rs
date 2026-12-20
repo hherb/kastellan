@@ -144,8 +144,10 @@ where
 
     // Anchor priority: explicit override > the installer's share root under
     // `HOME`. Not `KASTELLAN_DATA_DIR`: that names the Postgres cluster
-    // (#976). No `/tmp` fallback.
-    let venv_dir = if let Some(v) = env_lookup("KASTELLAN_BROWSER_DRIVER_VENV_DIR") {
+    // (#976). No `/tmp` fallback. A blank override counts as unset, as it does
+    // for `install.sh`'s `:-`, so the two agree on the venv (issue 1092).
+    let venv_override = env_lookup("KASTELLAN_BROWSER_DRIVER_VENV_DIR");
+    let venv_dir = if let Some(v) = venv_override.filter(|v| !v.trim().is_empty()) {
         PathBuf::from(v)
     } else if let Some(h) = env_lookup("HOME") {
         crate::install::plan::assets_dir_for(Path::new(&h)).join("workers/browser-driver/.venv")

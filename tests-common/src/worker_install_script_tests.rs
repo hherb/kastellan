@@ -215,3 +215,82 @@ fn each_install_script_snapshots_before_building_and_stamps_after() {
         assert!(build < commit, "{script} must commit the stamp after the build");
     }
 }
+
+/// Run the real gliner `install.sh` in a fake checkout at `repo`, with stub
+/// `uv`/`hf` on `PATH` and `KASTELLAN_GLINER_RELEX_VENV_DIR=override_dir`; its
+/// exit code and stderr. The stub `uv sync` without `UV_PROJECT_ENVIRONMENT`
+/// writes the checkout's venv as uv does, editable (PEP 610); with it, nothing.
+fn run_gliner_install(repo: &Path, override_dir: &str) -> (Option<i32>, String) {
+    let bin = repo.join("stub-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let uv = r#"#!/bin/sh
+[ -n "${UV_PROJECT_ENVIRONMENT:-}" ] && exit 0
+d=.venv/lib/python3.12/site-packages/kastellan_worker_gliner_relex-0.0.1.dist-info
+mkdir -p "$d" && printf '%s' '{"url":"file:///co","dir_info":{"editable":true}}' > "$d/direct_url.json"
+"#;
+    for (name, body) in [("uv", uv), ("hf", "#!/bin/sh\nexit 0\n")] {
+        std::fs::write(bin.join(name), body).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join(name), mode).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = std::process::Command::new("bash")
+        .arg(workspace_root().join(SCRIPTS[0]))
+        .current_dir(repo)
+        .env("PATH", path)
+        .env("HOME", repo.join("home"))
+        .env("KASTELLAN_GLINER_RELEX_VENV_DIR", override_dir)
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// The script never rebuilds an editable venv non-editable, wherever it sits,
+/// and refuses a relative override (issue 1092). The override names the
+/// checkout's own venv before it exists: the shape a guard run before the first
+/// `uv sync` missed.
+#[test]
+fn the_gliner_script_refuses_an_editable_or_relative_override() {
+    let tmp = crate::temp::unique_temp_root("gliner-install");
+    let repo = tmp.join("repo");
+    let worker = repo.join("workers/gliner-relex");
+    std::fs::create_dir_all(worker.join("src")).unwrap();
+    for input in ["src/w.py", "pyproject.toml", "uv.lock"] {
+        std::fs::write(worker.join(input), "x\n").unwrap();
+    }
+    std::fs::create_dir_all(repo.join("scripts/workers")).unwrap();
+    std::fs::copy(
+        workspace_root().join("scripts/workers/stamp-venv-source.sh"),
+        repo.join("scripts/workers/stamp-venv-source.sh"),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    // Another checkout's editable venv, reached through a symlink.
+    let other = tmp.join("other-checkout-venv");
+    let info = other.join("lib/python3.11/site-packages/kastellan_worker_gliner_relex-0.0.1.dist-info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("direct_url.json"), r#"{"dir_info": {"editable": true}, "url": "x"}"#)
+        .unwrap();
+    std::os::unix::fs::symlink(&other, tmp.join("link")).unwrap();
+
+    let own = worker.join(".venv");
+    for (override_dir, code, says) in [
+        (own.display().to_string(), 1, "holds an editable install"),
+        (tmp.join("link").display().to_string(), 1, "holds an editable install"),
+        ("rel/.venv".to_string(), 1, "must be an absolute path"),
+        (" ".to_string(), 1, "must be an absolute path"),
+        // Control: a fresh dir passes both checks and reaches the build, which
+        // the stub leaves without a shim.
+        (tmp.join("daemon-venv").display().to_string(), 2, "console-script shim not found"),
+    ] {
+        let (got, stderr) = run_gliner_install(&repo, &override_dir);
+        assert_eq!(got, Some(code), "override {override_dir:?}: {stderr}");
+        assert!(stderr.contains(says), "override {override_dir:?}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

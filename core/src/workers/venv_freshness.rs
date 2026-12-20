@@ -24,7 +24,7 @@
 //! A venv **without** a stamp is not checked: the checkout's own editable venv
 //! (the test suites use it) runs the checkout's code directly and cannot go
 //! stale this way, and a venv installed before this change has none until
-//! `install.sh` runs again. [`refusal`] still registers an unstamped venv, but
+//! `install.sh` runs again. [`refusal`] does not refuse an unstamped venv, but
 //! warns unless [`is_editable`] shows it is the editable kind (issue 1092).
 
 use std::collections::BTreeMap;

@@ -75,15 +75,19 @@ inkling reasons in every mode, so the router's reasoning-leak warning logs once 
 ### This session (2026-12-20): issue 1092 ([#1093](https://github.com/hherb/kastellan/pull/1093)) — an overridden gliner venv is stamped; an unstamped installed venv warns
 
 - `scripts/workers/gliner-relex/install.sh` builds at `${KASTELLAN_GLINER_RELEX_VENV_DIR:-<share root default>}`, as
-  browser-driver's already did, and **exits 1** when the override names the checkout's own editable `.venv`
-  (rebuilding it non-editable would break the test suites). Hand-checked: refused via the path and via a symlink;
-  an override to a scratch dir built and stamped there.
+  browser-driver's already did. It **exits 1** on a relative override, and (checked *after* the checkout's
+  `uv sync`, so a fresh checkout is caught) on one whose venv holds an editable worker install (PEP 610 flag, any
+  checkout's; rebuilding it non-editable would break the test suites). Pinned by `tests-common`
+  `the_gliner_script_refuses_an_editable_or_relative_override` (the real script, stub `uv`/`hf`; guard-off mutant
+  killed). `browser_driver.rs` resolver now treats a blank `…_VENV_DIR` as unset, as gliner's and both scripts do
+  (→ **493** lines).
 - `venv_freshness::is_editable` reads PEP 610 `direct_url.json` in `lib/*/site-packages/kastellan_worker_*.dist-info`
   (`dir_info.editable == true`, pure `direct_url_is_editable`). An **unstamped** venv: editable → INFO, anything else
   (an unknown layout included) → **WARN** naming the install script. Still registers either way.
 - ⚠️ **Both hosts' installed venvs are unstamped today, so both daemons will now WARN at boot** until each
   `install.sh` runs again (intended: it arms the issue 1087 check). ⚠️ The script reads only its shell env, not
-  `kastellan.env.local`: an operator with an override line must export it (or remove the line); the WARN says so.
+  `kastellan.env.local`: an operator with an override line must export it (or remove the line; remove it when it names a checkout's
+  `.venv`, which the script refuses); the WARN says so.
 
 ### Previous (2026-12-19): issue 1087 (PR #1091, merged 2026-12-20, not deployed) — each worker `install.sh` stamps its venv (`scripts/workers/stamp-venv-source.sh snapshot` before the build, `commit` after → `<venv>/kastellan-built-from/{tree,source}`); `core/src/workers/venv_freshness.rs` compares the copy with the checkout byte for byte at boot: stale/unreadable stamp or an unstat-able checkout → `Misconfigured` (worker not registered), checkout gone → WARN, no stamp → see issue 1092 above. Pinned by `tests-common` `a_venv_stamped_by_the_script_reads_fresh_until_its_checkout_changes`. `browser_driver.rs` → **491**. Full section: this file at #1091 in git history.
 
@@ -378,7 +382,7 @@ Per-PR growth history: the [`785` snapshot](archive/handover_20260929_785_pre-pr
 
 | Host | Commit | Result | clippy `-D warnings` | `[SKIP]` |
 | --- | --- | --- | --- | --- |
-| **Mac** (issue 1092) | branch `fix/1092-gliner-venv-override`, primary checkout | **5665 / 0 / 51**, **202** summaries, `TEST_EXIT=0`, `[WARN]` 0; `KASTELLAN_PG_BIN_DIR` set, `--no-fail-fast`, `--test-threads=4`, `--nocapture`; log `~/sweep-logs/sweep-1092.log`. Vs the row below: core lib +2 (`venv_freshness` editable detection). `gliner` gate profile passed as evidence (5 tests, `[E2E]` gliner-relex 3) | **cold** `CARGO_TARGET_DIR=~/.cargo-clippy-1092`, exit 0, 27 `Checking kastellan` | **23** (as below) |
+| **Mac** (issue 1092) | branch `fix/1092-gliner-venv-override`, primary checkout | **5667 / 0 / 51**, **202** summaries, `TEST_EXIT=0`, `[WARN]` 0; `KASTELLAN_PG_BIN_DIR` set, `--no-fail-fast`, `--test-threads=4`, `--nocapture`; log `~/sweep-logs/sweep-1093.log` (after the review fixes). Vs the row below: core lib +3 (2 `venv_freshness` editable detection, 1 browser-driver blank override), `tests-common` lib +1 (the gliner script's refusals). `gliner` gate profile passed as evidence (5 tests, `[E2E]` gliner-relex 3; 1 `[SKIP]`: Apple `container` service not running) | **cold** `CARGO_TARGET_DIR=~/.cargo-clippy-1092`, exit 0, 27 `Checking kastellan`; after the review fixes, warm `--locked` exit 0 | **23** (as below) |
 | **Mac** (issue 1087, [#1091](https://github.com/hherb/kastellan/pull/1091)) | branch `fix/1087-stale-installed-venv`, primary checkout | **5663 / 0 / 51**, **202** summaries, `TEST_EXIT=0`; `KASTELLAN_PG_BIN_DIR` set, `--no-fail-fast`, `--nocapture`; log `~/sweep-1087-final.log` (after the review fixes). Vs #1089's review row: core lib 2880 → 2896 (+16: 13 `venv_freshness`, 2 gliner, 1 browser-driver), `tests-common` lib 501 → 503 (+2). `gliner` gate profile passed as evidence (5 tests, `[E2E]` gliner-relex 3) | **cold** `CARGO_TARGET_DIR=~/.cargo-clippy-1087 cargo clippy --workspace --all-targets --locked -D warnings` exit 0, 27 `Checking kastellan` | **23** (as below) |
 | cloud container (PR #1090) | docs only | no cargo sweep (no Rust or Python worker code changed); `test_build_manual.py` 16 passed; the built developer manual's anchors checked | not run | — |
 | **DGX** (#909) | #909's PR on `f59e6cb2` | **5366 / 0 / 84**, **196** summaries, `TEST_EXIT=0`, worktree `~/src/kastellan-wt-896` (detached at `origin/main` + the 4 changed files, sha256-checked), `KASTELLAN_PG_BIN_DIR` set, `--test-threads=4`, `--no-fail-fast`, `--nocapture`; `[WARN]` 0; log `~/sweep-909.log`. Per-suite vs `~/sweep-609.log`: `kastellan_db` lib 251 → 258 (+7 `boot_wait`), new `boot_waits_for_postgres_e2e` 1, core lib 2576 → 2584 (+8: #908's review round, which the #609 sweep predated — the same +8 on the Mac) | not re-run (Mac cold clippy covers the change; nothing Linux-only) | **7** (as before) |
