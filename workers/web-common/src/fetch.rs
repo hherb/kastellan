@@ -78,7 +78,19 @@ impl From<HopDenied> for FetchError {
 }
 
 /// Decide whether `url` may be requested under `policy`. The order of the checks
-/// is the rule.
+/// is the rule:
+///
+/// 1. a username or password is [`HopDenied::Userinfo`];
+/// 2. `http` to a declared local endpoint is allowed;
+/// 3. any other non-`https` scheme is [`HopDenied::NonHttps`];
+/// 4. no host is [`HopDenied::HostMissing`];
+/// 5. a host off the allowlist is [`HopDenied::HostDenied`];
+/// 6. a port other than 443 is [`HopDenied::PortDenied`].
+///
+/// The scheme is judged before the host is required so that a hostless
+/// non-`https` target (`data:`, `mailto:`) stays a policy refusal: handlers
+/// report `NonHttps` as policy-denied but `HostMissing` (a bad URL) as an
+/// operational failure.
 ///
 /// A declared local endpoint is matched on the literal address the URL parsed to
 /// (never a name, so nothing is resolved) and grants plain `http` only: `https`
@@ -87,14 +99,12 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<(), HopDenied> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(HopDenied::Userinfo);
     }
-    let (Some(host), Some(host_str)) = (url.host(), url.host_str()) else {
-        return Err(HopDenied::HostMissing);
-    };
     if url.scheme() == "http" {
-        let ip = match host {
-            Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
-            Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
-            Host::Domain(_) => None,
+        // A URL with no host, or a named one, simply does not match here.
+        let ip = match url.host() {
+            Some(Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            Some(Host::Domain(_)) | None => None,
         };
         // `port_or_known_default` is 80 for an `http` URL that names no port.
         if let (Some(ip), Some(port)) = (ip, url.port_or_known_default()) {
@@ -106,6 +116,7 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<(), HopDenied> {
     if url.scheme() != "https" {
         return Err(HopDenied::NonHttps(url.scheme().to_string()));
     }
+    let host_str = url.host_str().ok_or(HopDenied::HostMissing)?;
     if !policy.allowlist.is_allowed(host_str) {
         return Err(HopDenied::HostDenied(host_str.to_string()));
     }
@@ -272,12 +283,26 @@ mod tests {
     }
 
     #[test]
-    fn userinfo_is_refused_first_and_a_hostless_url_is_host_missing() {
+    fn userinfo_is_refused_first() {
         let p = policy(&["example.com"], &[]);
         // Before the scheme and the allowlist are looked at.
         assert!(matches!(hop(&p, "ftp://user@other.org/"), Err(HopDenied::Userinfo)));
         assert!(matches!(hop(&p, "https://:pw@example.com/"), Err(HopDenied::Userinfo)));
-        assert!(matches!(hop(&p, "data:text/plain,x"), Err(HopDenied::HostMissing)));
+    }
+
+    #[test]
+    fn a_hostless_non_https_url_is_a_scheme_refusal_as_before() {
+        // A policy refusal must not turn into a "bad url" operational failure.
+        for locals in [&[][..], &["127.0.0.1:18711"][..]] {
+            let p = policy(&["example.com"], locals);
+            for u in ["data:text/plain,hi", "mailto:a@example.com"] {
+                assert!(matches!(hop(&p, u), Err(HopDenied::NonHttps(_))), "{u} {locals:?}");
+            }
+            let t = FakeGet::new(vec![redirect_to("data:text/plain,hi")]);
+            let res = drive(&t, &p, Url::parse("https://example.com/").unwrap());
+            assert!(matches!(res, Err(FetchError::NonHttps(s)) if s == "data"), "{locals:?}");
+            assert_eq!(t.calls(), 1);
+        }
     }
 
     #[test]
