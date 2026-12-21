@@ -11,6 +11,7 @@ use crate::worker_manifest::{
     argv0_rows, domain_rows, AllowlistDecl, ResolveCtx, Resolution, WorkerManifest,
 };
 use kastellan_db::tool_allowlists::EntryKind;
+use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 use std::path::{Path, PathBuf};
 
 /// A fake worker for assembly tests. `outcome` selects which arm `resolve`
@@ -45,6 +46,9 @@ enum FakeOutcome {
     /// EMPTY Net::Allowlist (the broker/zero-egress posture) — exercises the
     /// #459 resolve-time broker-presence refuse.
     RegisterBrokerSearch,
+    /// Register with these local endpoints (the env JSON) in BOTH
+    /// `policy.env` and `Net::Allowlist`, as the real web manifests do.
+    RegisterWithLocalEndpoints(&'static str),
     Disabled,
     Misconfigured,
 }
@@ -107,6 +111,16 @@ impl WorkerManifest for FakeManifest {
                 entry.broker = Some(crate::broker::BrokerSpec::search(
                     "https://searx.example.org/search",
                 ));
+                Resolution::Register(entry)
+            }
+            FakeOutcome::RegisterWithLocalEndpoints(json) => {
+                let mut entry = crate::workers::shell_exec::shell_exec_entry(
+                    PathBuf::from(format!("/fake/{}", self.name)),
+                    &[],
+                );
+                let local = LocalEndpoints::parse(Some(json)).expect("valid declaration");
+                entry.policy.net = kastellan_sandbox::Net::Allowlist(local.net_entries());
+                crate::workers::web_fetch::push_local_endpoints_env(&mut entry.policy.env, &local);
                 Resolution::Register(entry)
             }
             FakeOutcome::Disabled => Resolution::Disabled { detail: "off".into() },
@@ -904,4 +918,83 @@ fn the_cli_resolves_the_declared_kind_for_every_allowlist_worker() {
             decl.tool
         );
     }
+}
+
+/// The env JSON one declared local endpoint travels as.
+const ONE_LOCAL: &str = r#"["127.0.0.1:18711"]"#;
+
+#[test]
+fn a_declared_local_endpoint_is_advertised_from_the_entrys_own_env() {
+    let allowlist = |_t: &str| Vec::new();
+    let ctx = test_ctx(&allowlist); // the daemon env carries nothing
+    let m = FakeManifest {
+        name: "domainy",
+        outcome: FakeOutcome::RegisterWithLocalEndpoints(ONE_LOCAL),
+        allowlist: Some(AllowlistDecl { tool: "domainy", kind: EntryKind::Domain }),
+        advertise_doc: true,
+    };
+    let (_reg, _loaded, docs) = assemble_registry(&[&m], &ctx);
+
+    assert_eq!(
+        docs[0].allowed().expect("declared => advertised"),
+        "no public host is currently permitted; reachable over plain http (not https) at exactly \
+         these local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn a_local_endpoint_only_in_the_daemon_env_is_not_advertised() {
+    let allowlist = |_t: &str| Vec::new();
+    let get_env = |k: &str| (k == LOCAL_ENDPOINTS_ENV).then(|| ONE_LOCAL.to_string());
+    let ctx = ResolveCtx { get_env: &get_env, ..test_ctx(&allowlist) };
+    let m = FakeManifest {
+        name: "domainy",
+        outcome: FakeOutcome::Register,
+        allowlist: Some(AllowlistDecl { tool: "domainy", kind: EntryKind::Domain }),
+        advertise_doc: true,
+    };
+    let (_reg, _loaded, docs) = assemble_registry(&[&m], &ctx);
+
+    let unchanged = AdvertisedTool::with_allowlist(
+        m.tool_doc().expect("doc"),
+        EntryKind::Domain,
+        &[],
+    );
+    assert_eq!(docs[0].allowed(), unchanged.allowed());
+}
+
+/// The real manifest, through `assemble_registry`, with one public host row
+/// and one declared local endpoint: the planner is told about both.
+fn assert_advertises_host_and_local_endpoint(manifest: &dyn WorkerManifest, method: &str) {
+    let exe_dir = PathBuf::from("/install/bin");
+    let allowlist = |_t: &str| domain_rows(&["en.wikipedia.org"]);
+    let get_env = |k: &str| (k == LOCAL_ENDPOINTS_ENV).then(|| ONE_LOCAL.to_string());
+    let ctx = ResolveCtx {
+        get_env: &get_env,
+        exists: &|_p: &Path| true,
+        exe_dir: Some(exe_dir.as_path()),
+        ..test_ctx(&allowlist)
+    };
+    let (_reg, _loaded, docs) = assemble_registry(&[manifest], &ctx);
+
+    let doc = docs.iter().find(|d| d.doc.method == method).expect("registered and advertised");
+    let line = doc.allowed().expect("declared => advertised");
+    assert!(line.contains("`en.wikipedia.org`"), "public host: {line}");
+    assert!(line.contains("`http://127.0.0.1:18711`"), "local endpoint: {line}");
+}
+
+#[test]
+fn web_fetch_with_a_declared_endpoint_advertises_it_end_to_end() {
+    assert_advertises_host_and_local_endpoint(
+        &crate::workers::web_fetch::WebFetchManifest,
+        "web.fetch",
+    );
+}
+
+#[test]
+fn web_research_with_a_declared_endpoint_advertises_it_end_to_end() {
+    assert_advertises_host_and_local_endpoint(
+        &crate::workers::web_research::WebResearchManifest,
+        "web.research",
+    );
 }

@@ -28,8 +28,9 @@
 //!
 //! That routing is enforced by the type, not by convention: `allowed` is a
 //! private field and [`render_allowed_values`] is module-private, so the only
-//! constructors that put values on the line ([`AdvertisedTool::with_allowlist`]
-//! and [`AdvertisedTool::with_permitted`]) escape each one;
+//! ways to put values on the line ([`AdvertisedTool::with_allowlist`],
+//! [`AdvertisedTool::with_permitted`] and the builder
+//! [`AdvertisedTool::and_local_endpoints`]) escape each one;
 //! [`AdvertisedTool::with_opaque_allowlist`] renders a count, no values. A
 //! caller cannot hand the prompt raw `tool_allowlists` text even by mistake.
 //! `with_permitted`'s `lead` is the one unescaped string: callers pass a
@@ -91,6 +92,9 @@ pub const ADVERTISED_ALLOWLIST_MAX_BYTES: usize = 4096;
 /// byte accounting in [`select_advertised`].
 const ENTRY_SEPARATOR: &str = ", ";
 
+/// Introduces the declared local endpoints on an `allowed:` line.
+const LOCAL_LEAD: &str = "reachable over plain http (not https) at exactly these local addresses";
+
 /// One advertised tool: its compiled-in doc plus, when the worker declares an
 /// operator allowlist, the escaped rendering of the permitted value set.
 ///
@@ -125,6 +129,10 @@ pub struct AdvertisedTool {
     /// property of the type rather than a rule a future caller must notice —
     /// see the module doc. Read it via [`Self::allowed`].
     allowed: Option<String>,
+    /// True iff `allowed` is the zero-rows line of a domain allowlist, which
+    /// [`Self::and_local_endpoints`] has to replace rather than extend.
+    /// Recorded at construction so no one has to read it back from the text.
+    no_host_rows: bool,
 }
 
 impl AdvertisedTool {
@@ -135,7 +143,8 @@ impl AdvertisedTool {
     /// "every call will be refused" warning) — emptiness is a state of the
     /// list, not an absence of the declaration.
     pub fn with_allowlist(doc: ToolDoc, kind: EntryKind, entries: &[String]) -> Self {
-        Self { doc, allowed: Some(render_allowed_values(kind, entries)) }
+        let no_host_rows = kind == EntryKind::Domain && entries.is_empty();
+        Self { doc, allowed: Some(render_allowed_values(kind, entries)), no_host_rows }
     }
 
     /// Advertise a tool whose allowlist HAS `configured` rows, not one of which
@@ -155,7 +164,7 @@ impl AdvertisedTool {
     /// exactly what is unsafe here; naming how many exist is what tells the
     /// planner the restriction is real.
     pub fn with_opaque_allowlist(doc: ToolDoc, configured: usize) -> Self {
-        Self { doc, allowed: Some(render_opaque_allowlist(configured)) }
+        Self { doc, allowed: Some(render_opaque_allowlist(configured)), no_host_rows: false }
     }
 
     /// Advertise a built-in whose permitted values come from a boot-time knob,
@@ -164,13 +173,53 @@ impl AdvertisedTool {
     /// values are already checked against the advertised methods.
     pub fn with_permitted(doc: ToolDoc, lead: &str, values: &[String]) -> Self {
         let quoted: Vec<String> = values.iter().map(|v| format!("`{}`", escape_untrusted_body(v))).collect();
-        Self { doc, allowed: Some(format!("{lead}: {}", quoted.join(ENTRY_SEPARATOR))) }
+        let allowed = Some(format!("{lead}: {}", quoted.join(ENTRY_SEPARATOR)));
+        Self { doc, allowed, no_host_rows: false }
     }
 
     /// Advertise a tool whose worker declares no allowlist at all — no
     /// `allowed:` line is rendered for it.
     pub fn without_allowlist(doc: ToolDoc) -> Self {
-        Self { doc, allowed: None }
+        Self { doc, allowed: None, no_host_rows: false }
+    }
+
+    /// Add the operator's declared loopback endpoints to the permitted-set
+    /// line. They are not `tool_allowlists` rows, so without this the line
+    /// denies reach the worker has.
+    ///
+    /// `local` holds `ip:port` strings as `LocalEndpoints::net_entries` gives
+    /// them; each is shown as an `http://` URL prefix, under the same caps,
+    /// escaping and quoting as every other advertised value. An empty slice
+    /// changes nothing. Only for a tool that declares an allowlist.
+    pub fn and_local_endpoints(mut self, local: &[String]) -> Self {
+        if local.is_empty() {
+            return self;
+        }
+        debug_assert!(self.allowed.is_some(), "local endpoints on a tool with no allowlist");
+        let Some(line) = self.allowed.take() else {
+            return self;
+        };
+
+        let urls: Vec<String> = local.iter().map(|entry| format!("http://{entry}")).collect();
+        let selection = select_advertised(&urls);
+        let truncation = if selection.withheld.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "showing {} of {} permitted values; ",
+                selection.shown.len(),
+                selection.total()
+            )
+        };
+        let addresses = selection.shown.join(ENTRY_SEPARATOR);
+
+        self.allowed = Some(if self.no_host_rows {
+            // The zero-rows line says nothing is reachable, which is now false.
+            format!("no public host is currently permitted; {truncation}{LOCAL_LEAD}: {addresses}")
+        } else {
+            format!("{line}; {truncation}also {LOCAL_LEAD}: {addresses}")
+        });
+        self
     }
 
     /// The escaped permitted-set line, or `None` when no allowlist is
@@ -264,6 +313,11 @@ fn render_allowed_values(kind: EntryKind, entries: &[String]) -> String {
     if entries.is_empty() {
         // Deliberately not "the allowlist is empty" — that reads as
         // UNRESTRICTED to a model, inverting the meaning.
+        //
+        // A domain tool at zero rows can still have declared local endpoints.
+        // Those are not rows and are not known here: the caller composes them
+        // with [`AdvertisedTool::and_local_endpoints`], which replaces this
+        // line's "reach nothing" claim.
         //
         // The consequence is stated per kind because it genuinely differs, and
         // this line is live on the DGX today for the three domain workers
