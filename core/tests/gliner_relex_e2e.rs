@@ -10,6 +10,9 @@
 //! → JSON-RPC over stdio → Python `extract` dispatch → response decode
 //! through [`kastellan_core::workers::gliner_relex::ExtractResponse`].
 //!
+//! One test, `installed_venv`, builds its own non-editable venv and spawns
+//! that instead; it also needs `uv` on `PATH`.
+//!
 //! Without the venv + weights (and without a running Postgres, and
 //! without bwrap/Seatbelt), every test in this file `[SKIP]`s cleanly.
 //! That matches the default deployment posture: operators run

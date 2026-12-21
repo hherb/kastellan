@@ -37,20 +37,28 @@ WORKER_DIR="$REPO_ROOT/workers/gliner-relex"
 # Never rebuild an editable venv non-editable: it is a checkout's test venv
 # (this one's, synced by install.sh just before, or another's), named by an
 # override in the install shape before #1081. Read from the PEP 610 flag the
-# daemon reads (venv_freshness::is_editable).
-if grep -qsE '"editable": *true' \
-  "$VENV_DIR"/lib/*/site-packages/kastellan_worker_gliner_relex-*.dist-info/direct_url.json; then
+# daemon reads (venv_freshness::is_editable). One that cannot be read (grep's
+# exit 2) is refused too: it does not say the venv is safe to rebuild.
+for flag in "$VENV_DIR"/lib/*/site-packages/kastellan_worker_gliner_relex-*.dist-info/direct_url.json; do
+  [ -e "$flag" ] || continue
+  rc=0
+  grep -qE '"editable": *true' "$flag" || rc=$?
+  [ "$rc" -eq 1 ] && continue
+  if [ "$rc" -ne 0 ]; then
+    echo "error: cannot read $flag, so cannot tell whether $VENV_DIR is a checkout's venv" >&2
+    exit 1
+  fi
   echo "error: $VENV_DIR holds an editable install of the worker (a checkout's test" >&2
   echo "  venv). Unset KASTELLAN_GLINER_RELEX_VENV_DIR to build the daemon's venv at the" >&2
   echo "  default, and remove its line from kastellan.env.local so the daemon uses that one." >&2
   exit 1
-fi
+done
 
 # --no-editable copies the worker into the venv, so the jail needs no read
 # access to the checkout (#1081). --reinstall-package because the version never
 # changes (0.0.1): without it a re-run keeps the old copy of the worker's code
-# (measured). uv links packages from its cache, so the second venv costs little
-# disk when the cache is on the same filesystem.
+# (measured). uv links packages from its cache, so this venv costs little disk
+# beside the checkout's when the cache is on the same filesystem.
 # Snapshot the build inputs BEFORE uv reads them, so the stamp committed below
 # records what the venv was built from even if the checkout changes mid-build.
 bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" snapshot \

@@ -39,8 +39,8 @@ if [ ! -d "$WORKER_DIR" ]; then
   exit 1
 fi
 
-# The daemon needs an absolute path, and uv would resolve a relative one
-# against $WORKER_DIR while every other line here uses the caller's cwd.
+# The daemon needs an absolute path. build-daemon-venv.sh refuses a relative one
+# too; refused here first, before the checkout's sync and by the variable's name.
 case "$VENV_DIR" in
   /*) ;;
   *)
