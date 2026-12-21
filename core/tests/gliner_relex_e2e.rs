@@ -64,6 +64,11 @@ use kastellan_tests_common::{
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
+// The installed (non-editable) venv shape, in its own file: this one is over
+// the 500-line cap already (issue 1088).
+#[path = "gliner_relex_e2e/installed_venv.rs"]
+mod installed_venv;
+
 /// Slice 2.5: gate container-mode e2e on the operator having built the
 /// image. Mirrors the venv-staged skip pattern in
 /// `kastellan_tests_common::gliner_e2e`.

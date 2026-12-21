@@ -53,41 +53,11 @@ esac
 echo ">>> uv sync in $WORKER_DIR"
 (cd "$WORKER_DIR" && uv sync --all-extras)
 
-# Never rebuild an editable venv non-editable: it is a checkout's test venv
-# (this one, just synced, or another's), named by an override in the install
-# shape before #1081. Checked after the sync so a fresh checkout is caught too,
-# by the PEP 610 flag the daemon reads (venv_freshness::is_editable).
-if grep -qsE '"editable": *true' \
-  "$VENV_DIR"/lib/*/site-packages/kastellan_worker_gliner_relex-*.dist-info/direct_url.json; then
-  echo "error: $VENV_DIR holds an editable install of the worker (a checkout's test" >&2
-  echo "  venv). Unset KASTELLAN_GLINER_RELEX_VENV_DIR to build the daemon's venv at the" >&2
-  echo "  default, and remove its line from kastellan.env.local so the daemon uses that one." >&2
-  exit 1
-fi
-
-# The daemon's venv (#1081). --no-editable copies the worker into the venv, so
-# the jail needs no read access to the checkout. --reinstall-package because
-# the version never changes (0.0.1): without it a re-run keeps the old copy of
-# the worker's code (measured). uv links packages from its cache, so the second
-# venv costs little disk when the cache is on the same filesystem.
-# Snapshot the build inputs BEFORE uv reads them, so the stamp committed below
-# records what the venv was built from even if the checkout changes mid-install.
-bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" snapshot \
-  "$WORKER_DIR" "$VENV_DIR" src pyproject.toml uv.lock
-echo ">>> uv sync (non-editable) to $VENV_DIR"
-(cd "$WORKER_DIR" && UV_PROJECT_ENVIRONMENT="$VENV_DIR" \
-  uv sync --locked --no-editable --reinstall-package kastellan-worker-gliner-relex)
-
-SHIM="$VENV_DIR/bin/kastellan-worker-gliner-relex"
-if [ ! -x "$SHIM" ]; then
-  echo "error: console-script shim not found at $SHIM - uv sync failed" >&2
-  exit 2
-fi
-
-# Record what this venv was built from (the snapshot taken before uv): the
-# daemon refuses the worker at boot once the checkout's copy of these differs
-# (issue 1087).
-bash "$REPO_ROOT/scripts/workers/stamp-venv-source.sh" commit "$VENV_DIR"
+# The daemon's venv (#1081): non-editable and stamped. Its own script, so the
+# e2e that boots this shape builds it with the same lines (issue 1088). Run
+# after the sync above: the script refuses a venv that holds an editable
+# install, and on a fresh checkout that sync is what creates one.
+bash "$REPO_ROOT/scripts/workers/gliner-relex/build-daemon-venv.sh" "$VENV_DIR"
 
 echo ">>> ensuring $WEIGHTS_DIR"
 mkdir -p "$WEIGHTS_DIR"

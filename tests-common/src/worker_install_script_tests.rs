@@ -20,6 +20,16 @@ const SCRIPTS: [&str; 2] = [
     "scripts/workers/browser-driver/install.sh",
 ];
 
+/// The script the gliner `install.sh` calls to build the daemon's venv. The
+/// e2e that boots the installed shape calls it too (issue 1088).
+const GLINER_BUILD: &str = "scripts/workers/gliner-relex/build-daemon-venv.sh";
+
+/// A script's source, read from the workspace.
+fn read_script(script: &str) -> String {
+    let path = workspace_root().join(script);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
 /// What is wrong with a script's root, or `None`. Pure, so the control below
 /// can feed it a planted violation. Comments are stripped first: both scripts
 /// name the variable in one to say why they do not read it.
@@ -50,9 +60,9 @@ fn install_scripts_take_their_root_from_home_not_the_cluster_variable() {
 fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
     use kastellan_core::workers::gliner_relex::resolve_env;
 
-    let path = workspace_root().join(SCRIPTS[0]);
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    // Both halves: `install.sh` picks the paths, the build script it calls
+    // makes the venv there.
+    let source = read_script(SCRIPTS[0]) + &read_script(GLINER_BUILD);
     // Continuation lines joined, so a command reads as one line whatever its
     // indentation.
     let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
@@ -83,6 +93,9 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
         let venv_default = venv_default.trim_matches('"');
         for want in [
             format!("VENV_DIR=\"${{KASTELLAN_GLINER_RELEX_VENV_DIR:-{venv_default}}}\""),
+            // The build script gets that path and builds nowhere else.
+            "build-daemon-venv.sh\" \"$VENV_DIR\"".to_string(),
+            "VENV_DIR=\"$1\"".to_string(),
             "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"".to_string(),
             // Without these the jail cannot import the worker, or a re-run
             // keeps the old copy of its code.
@@ -91,7 +104,7 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
             // One string, so swapping two models' targets fails too.
             format!("download {model} --local-dir \"$WEIGHTS_DIR/{snapshot}\""),
         ] {
-            assert!(code.contains(&want), "install.sh has no `{want}`");
+            assert!(code.contains(&want), "install.sh and {GLINER_BUILD} have no `{want}`");
         }
     }
 }
@@ -191,17 +204,15 @@ fn a_venv_stamped_by_the_script_reads_fresh_until_its_checkout_changes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Each `install.sh` snapshots the inputs listed here before building the
-/// daemon's venv from them, and commits the stamp after the build (issue 1087).
+/// Each script that builds a daemon venv snapshots the inputs listed here
+/// before the build, and commits the stamp after it (issue 1087).
 #[test]
 fn each_install_script_snapshots_before_building_and_stamps_after() {
     for (script, inputs, built_by) in [
-        (SCRIPTS[0], "src pyproject.toml uv.lock", "--no-editable"),
+        (GLINER_BUILD, "src pyproject.toml uv.lock", "--no-editable"),
         (SCRIPTS[1], "src pyproject.toml requirements.lock", "--require-hashes"),
     ] {
-        let path = workspace_root().join(script);
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let source = read_script(script);
         let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
         let find = |needle: &str| {
             code.find(needle).unwrap_or_else(|| panic!("{script} has no `{needle}`"))
@@ -258,12 +269,12 @@ fn the_gliner_script_refuses_an_editable_or_relative_override() {
     for input in ["src/w.py", "pyproject.toml", "uv.lock"] {
         std::fs::write(worker.join(input), "x\n").unwrap();
     }
-    std::fs::create_dir_all(repo.join("scripts/workers")).unwrap();
-    std::fs::copy(
-        workspace_root().join("scripts/workers/stamp-venv-source.sh"),
-        repo.join("scripts/workers/stamp-venv-source.sh"),
-    )
-    .unwrap();
+    // The two scripts `install.sh` calls, at the paths it calls them by. The
+    // build script takes its checkout from where it sits: this fake one.
+    std::fs::create_dir_all(repo.join("scripts/workers/gliner-relex")).unwrap();
+    for script in ["scripts/workers/stamp-venv-source.sh", GLINER_BUILD] {
+        std::fs::copy(workspace_root().join(script), repo.join(script)).unwrap();
+    }
     assert!(std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
