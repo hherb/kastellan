@@ -8,6 +8,8 @@
 //! here). Extracted to a pure crate so any future resolve-time or second
 //! consumer shares this one home for the range list and cannot drift.
 
+pub mod local_endpoint;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// True iff `ip` is in a range we refuse to connect a *resolved hostname* to.

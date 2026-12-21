@@ -10,3 +10,4 @@ repository.workspace   = true
 readme      = "../README.md"
 
 [dependencies]
+serde_json = { workspace = true }

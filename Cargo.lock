@@ -2352,6 +2352,9 @@ dependencies = [
 [[package]]
 name = "kastellan-net-classify"
 version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "kastellan-protocol"
