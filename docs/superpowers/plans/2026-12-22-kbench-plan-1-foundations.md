@@ -637,6 +637,144 @@ git add core
 git commit -m "feat(core): the planner is told about declared local endpoints"
 ```
 
+#### Task 6b, revision 1 (after review): the wording and the all-rows-dead case
+
+This revision **replaces** the "Produces" builder, the wording table and the affected tests above. Everything
+else in the task stands.
+
+**Why.** (1) The first wording appended "; also reachable …" to a line that begins "only these hosts are
+reachable", so the sentence claimed exclusivity and then retracted it; the opaque line's "a value that is not
+among them is refused" was likewise false for the local addresses. (2) `endpoint_guard::partition_dead_rows`
+passes every row through when all of them are dead, on the premise that a `NetScreen::Warn` never covers every
+row. Declared local endpoints are live net entries, so that premise fails: force-routed, the only row
+`localhost`, plus a local endpoint, advertised `localhost` as reachable.
+
+**Interfaces (replacing `and_local_endpoints` and the `no_host_rows` flag, which are removed):**
+- `AdvertisedTool::with_allowlist_and_local_endpoints(doc: ToolDoc, kind: EntryKind, entries: &[String], local: &[String]) -> Self`
+- `AdvertisedTool::with_opaque_allowlist_and_local_endpoints(doc: ToolDoc, configured: usize, local: &[String]) -> Self`
+- With `local` empty each returns exactly what `with_allowlist` / `with_opaque_allowlist` returns (delegate to
+  them). Local endpoints exist only for `EntryKind::Domain`: `debug_assert!` that, and for any other kind ignore
+  `local` and return the plain line.
+- The line is composed from its parts at render time. No rendered string is extended, inspected or matched.
+- `partition_dead_rows(rows, dead_net_entries, other_live_entries: bool)`: when `other_live_entries` is true the
+  "every row withheld ⇒ withhold nothing" degrade does not apply (the rows really are all dead; `live` is empty
+  and `withheld` is all of them). When false, behaviour is exactly as today. `assemble_registry` passes
+  `!local_endpoints.is_empty()`. Update the function's doc comment: the proper-subset premise holds for the
+  row-derived entries only when no other live entry exists.
+
+**Exact wording.** Parts:
+
+```
+HOSTS  = over https, these hosts{T} (an entry starting with '.' covers that domain and all its subdomains; the leading dot is not part of a hostname you send): {hosts}
+LOCAL  = over plain http (not https), these local addresses{T}: {addresses}
+{T}    = "" when nothing is withheld by a cap, else " (showing N of M)"
+```
+
+Inside HOSTS, when a cap withholds a host, the parenthesis reads
+`(showing N of M; an entry starting with '.' covers …)` — one parenthesis, not two.
+
+| rows of the declared kind | local | line |
+| --- | --- | --- |
+| any | none | unchanged, byte for byte (the existing constructors) |
+| some | some | `only these are reachable: {HOSTS}; and {LOCAL}` |
+| none | some | `no public host is currently permitted; only these are reachable: {LOCAL}` |
+| opaque (`configured` rows of another kind) | some | `{configured} permitted values are configured but none is stored in a form this build can describe, so none can be listed here; they are still enforced — ask an operator to correct the rows. Besides those, only these are reachable: {LOCAL}` |
+| some, but every one too long to show (not reachable for domain rows; fail safe) | some | `{M} permitted values are configured but each is too long to show here; they are still enforced — ask an operator to shorten them. Besides those, only these are reachable: {LOCAL}` |
+
+No line with a local endpoint contains "reach nothing", "calls will fail", "only these hosts are reachable" or
+"a value that is not among them is refused".
+
+**Tests (replacing the five `allowed_values` tests; keep their names where the case is the same):**
+
+```rust
+const HOSTS_GLOSS: &str = "(an entry starting with '.' covers that domain and all its subdomains; the leading dot is not part of a hostname you send)";
+
+#[test]
+fn no_local_endpoints_leaves_every_line_byte_identical() {
+    for entries in [v(&[]), v(&["en.wikipedia.org"])] {
+        let plain = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &entries);
+        let same = AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &entries, &[]);
+        assert_eq!(plain.allowed(), same.allowed());
+    }
+    let opaque = AdvertisedTool::with_opaque_allowlist(web_doc(), 2);
+    let same = AdvertisedTool::with_opaque_allowlist_and_local_endpoints(web_doc(), 2, &[]);
+    assert_eq!(opaque.allowed(), same.allowed());
+}
+
+#[test]
+fn a_local_endpoint_with_no_rows_is_not_described_as_reaching_nothing() {
+    let t = AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &[], &v(&["127.0.0.1:18711"]));
+    assert_eq!(
+        t.allowed().unwrap(),
+        "no public host is currently permitted; only these are reachable: over plain http (not https), these \
+         local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn hosts_and_local_endpoints_are_one_exclusive_list() {
+    let t = AdvertisedTool::with_allowlist_and_local_endpoints(
+        web_doc(), EntryKind::Domain, &v(&["en.wikipedia.org"]), &v(&["[::1]:18712", "127.0.0.1:18711"]));
+    assert_eq!(
+        t.allowed().unwrap(),
+        format!(
+            "only these are reachable: over https, these hosts {HOSTS_GLOSS}: `en.wikipedia.org`; and over plain \
+             http (not https), these local addresses: `http://127.0.0.1:18711`, `http://[::1]:18712`"
+        )
+    );
+}
+
+#[test]
+fn an_opaque_allowlist_with_local_endpoints_does_not_say_everything_else_is_refused() {
+    let t = AdvertisedTool::with_opaque_allowlist_and_local_endpoints(web_doc(), 2, &v(&["127.0.0.1:18711"]));
+    assert_eq!(
+        t.allowed().unwrap(),
+        "2 permitted values are configured but none is stored in a form this build can describe, so none can be \
+         listed here; they are still enforced — ask an operator to correct the rows. Besides those, only these \
+         are reachable: over plain http (not https), these local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn a_cap_on_either_list_is_stated_inside_that_list() {
+    let hosts: Vec<String> = (0..ADVERTISED_ALLOWLIST_MAX + 1).map(|i| format!("h{i:02}.example.org")).collect();
+    let locals: Vec<String> = (0..ADVERTISED_ALLOWLIST_MAX + 1).map(|i| format!("127.0.0.1:{}", 20000 + i)).collect();
+    let n = ADVERTISED_ALLOWLIST_MAX;
+    let line = AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &hosts, &locals)
+        .allowed().unwrap().to_string();
+    assert!(line.starts_with(&format!("only these are reachable: over https, these hosts (showing {n} of {}; an entry starting with '.'", n + 1)), "{line}");
+    assert!(line.contains(&format!("; and over plain http (not https), these local addresses (showing {n} of {}): `http://127.0.0.1:", n + 1)), "{line}");
+    assert!(!line.contains("permitted values"), "{line}");
+}
+
+#[test]
+fn no_line_with_a_local_endpoint_keeps_a_claim_the_endpoint_makes_false() {
+    let l = v(&["127.0.0.1:18711"]);
+    for line in [
+        AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &[], &l),
+        AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &v(&["a.example"]), &l),
+        AdvertisedTool::with_opaque_allowlist_and_local_endpoints(web_doc(), 3, &l),
+    ].iter().map(|t| t.allowed().unwrap().to_string()) {
+        for stale in ["reach nothing", "calls will fail", "only these hosts are reachable", "not among them is refused"] {
+            assert!(!line.contains(stale), "{stale:?} in {line}");
+        }
+    }
+}
+```
+
+In `endpoint_guard.rs`'s tests: `every_row_dead_beside_another_live_entry_withholds_every_row`
+(`partition_dead_rows(&["localhost"], &["localhost:443"], true)` gives `(vec![], vec!["localhost"])`), and the
+three existing `partition_dead_rows` tests pass `false` with unchanged expectations.
+
+In `registry_build/tests.rs`: update the existing 6b tests to the new strings, and add
+`a_dead_only_row_beside_a_local_endpoint_is_not_advertised`: force-routed ctx, one domain row `localhost`, the
+entry's net list `["localhost:443", "127.0.0.1:18711"]` and its env carrying the pair; the tool registers, and its
+line equals the "none | some" row (no `localhost` in it).
+
+Run: `cargo test -p kastellan-core --lib && cargo clippy --workspace --all-targets -- -D warnings`
+
+Commit: `fix(core): local endpoints and hosts are one exclusive list; an all-dead row set is not advertised`
+
 ### Task 7: a real round-trip, under the real sandbox and the real proxy
 
 **Files:**
