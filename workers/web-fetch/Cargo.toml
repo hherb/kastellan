@@ -14,6 +14,7 @@ name = "kastellan-worker-web-fetch"
 path = "src/main.rs"
 
 [dependencies]
+kastellan-net-classify     = { path = "../../net-classify", version = "0.2.0" }
 kastellan-protocol         = { path = "../../protocol", version = "0.2.0" }
 kastellan-worker-prelude   = { path = "../prelude", version = "0.2.0" }
 kastellan-worker-web-common = { path = "../web-common", version = "0.2.0", features = ["fetch", "extract"] }

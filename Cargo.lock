@@ -2605,6 +2605,7 @@ name = "kastellan-worker-web-fetch"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "kastellan-net-classify",
  "kastellan-protocol",
  "kastellan-worker-prelude",
  "kastellan-worker-web-common",
@@ -2618,6 +2619,7 @@ name = "kastellan-worker-web-research"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "kastellan-net-classify",
  "kastellan-protocol",
  "kastellan-worker-prelude",
  "kastellan-worker-web-common",

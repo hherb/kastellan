@@ -137,6 +137,16 @@ pub fn ok_resp(body: &str) -> RawResponse {
     }
 }
 
+/// A `200 text/html` response carrying `body`.
+pub fn html_resp(body: &str) -> RawResponse {
+    RawResponse {
+        status: 200,
+        location: None,
+        content_type: "text/html".to_string(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
 /// A `302` redirect to `loc`.
 pub fn redirect_to(loc: &str) -> RawResponse {
     RawResponse {

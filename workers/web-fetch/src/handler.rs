@@ -1,7 +1,9 @@
 //! JSON-RPC handler for `web.fetch`.
 //!
-//! Flow: parse params → validate URL (https + allowlist) → drive redirects
-//! (re-checking each hop) → extract readable text → build the result object.
+//! Flow: parse params → validate URL (the per-hop rule, `check_hop`: https on
+//! 443 to an allowlisted host, or http to a declared local endpoint) → drive
+//! redirects (re-checking each hop) → extract readable text → build the result
+//! object.
 //! Errors map onto the protocol code vocabulary (POLICY_DENIED / INVALID_PARAMS
 //! / OPERATION_FAILED / METHOD_NOT_FOUND). No silent fallbacks: any failure is
 //! an error, never an empty-but-success result.
@@ -10,62 +12,48 @@ use kastellan_protocol::{codes, server::Handler, RpcError};
 use serde::Deserialize;
 use url::Url;
 
+use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 use kastellan_worker_web_common::http::{make_get, HttpGet};
 
 use kastellan_worker_web_common::extract::{extract, main_type};
-use kastellan_worker_web_common::fetch::{drive, FetchError};
+use kastellan_worker_web_common::fetch::{check_hop, drive, FetchError, FetchPolicy, HopDenied};
 
 #[derive(Deserialize)]
 struct FetchParams {
     url: String,
 }
 
-/// Outcome of validating the initial request URL.
-enum CheckError {
-    BadUrl(String),
-    NotHttps(String),
-    HostMissing,
-    HostDenied(String),
-    PortDenied(u16),
-}
+/// Message for a URL carrying a username or password, on any hop.
+const USERINFO_REFUSED: &str = "url carries credentials";
 
-/// Validate the initial URL: parse, require https, require allowlisted host.
-fn check_url(raw: &str, allowlist: &HostAllowlist) -> Result<Url, CheckError> {
-    let url = Url::parse(raw).map_err(|e| CheckError::BadUrl(e.to_string()))?;
-    if url.scheme() != "https" {
-        return Err(CheckError::NotHttps(url.scheme().to_string()));
-    }
-    let host = url.host_str().ok_or(CheckError::HostMissing)?;
-    if !allowlist.is_allowed(host) {
-        return Err(CheckError::HostDenied(host.to_string()));
-    }
-    if let Some(port) = url
-        .port_or_known_default()
-        .filter(|p| *p != kastellan_worker_web_common::fetch::HTTPS_PORT)
-    {
-        return Err(CheckError::PortDenied(port));
-    }
+/// Validate the initial URL: parse, then apply [`check_hop`].
+fn check_url(raw: &str, policy: &FetchPolicy) -> Result<Url, RpcError> {
+    let url = Url::parse(raw)
+        .map_err(|e| RpcError::new(codes::INVALID_PARAMS, format!("bad url: {e}")))?;
+    check_hop(policy, &url).map_err(hop_denied_to_rpc)?;
     Ok(url)
 }
 
-fn check_err_to_rpc(e: CheckError) -> RpcError {
-    match e {
-        CheckError::BadUrl(m) => RpcError::new(codes::INVALID_PARAMS, format!("bad url: {m}")),
-        CheckError::HostMissing => {
+fn hop_denied_to_rpc(denied: HopDenied) -> RpcError {
+    match denied {
+        HopDenied::HostMissing => {
             RpcError::new(codes::INVALID_PARAMS, "url has no host".to_string())
         }
-        CheckError::NotHttps(s) => RpcError::new(
+        HopDenied::NonHttps(s) => RpcError::new(
             codes::POLICY_DENIED,
             format!("scheme {s:?} not allowed; https only"),
         ),
-        CheckError::HostDenied(h) => {
+        HopDenied::HostDenied(h) => {
             RpcError::new(codes::POLICY_DENIED, format!("host {h:?} not on allowlist"))
         }
-        CheckError::PortDenied(p) => RpcError::new(
+        HopDenied::PortDenied(p) => RpcError::new(
             codes::POLICY_DENIED,
-            format!("port {p} not allowed; https on 443 only"),
+            format!("port {p} not allowed; https on 443, or a declared local endpoint"),
         ),
+        HopDenied::Userinfo => {
+            RpcError::new(codes::POLICY_DENIED, USERINFO_REFUSED.to_string())
+        }
     }
 }
 
@@ -73,7 +61,7 @@ fn fetch_err_to_rpc(e: FetchError) -> RpcError {
     match e {
         FetchError::PortDenied(p) => RpcError::new(
             codes::POLICY_DENIED,
-            format!("redirect to port {p} refused; https on 443 only"),
+            format!("redirect to port {p} refused; https on 443, or a declared local endpoint"),
         ),
         FetchError::HostDenied(h) => RpcError::new(
             codes::POLICY_DENIED,
@@ -93,10 +81,13 @@ fn fetch_err_to_rpc(e: FetchError) -> RpcError {
         FetchError::BadUrl(m) => {
             RpcError::new(codes::OPERATION_FAILED, format!("bad redirect url: {m}"))
         }
+        FetchError::Userinfo => {
+            RpcError::new(codes::POLICY_DENIED, USERINFO_REFUSED.to_string())
+        }
         // reqwest redacts passwords in its Display impl but may echo the request
-        // URL; the URL was caller-supplied and is HTTPS-only, so plaintext-credential
-        // leaks are unlikely. Full-URL exposure to the core is acceptable at this
-        // trust level — truncating it would make operator-facing errors opaque.
+        // URL; a URL carrying credentials is refused before any request, so
+        // plaintext-credential leaks are unlikely. Full-URL exposure to the core is
+        // acceptable at this trust level — truncating it would make operator-facing errors opaque.
         FetchError::Transport(m) => {
             RpcError::new(codes::OPERATION_FAILED, format!("fetch failed: {m}"))
         }
@@ -105,26 +96,29 @@ fn fetch_err_to_rpc(e: FetchError) -> RpcError {
 
 /// The worker handler, generic over the transport so tests inject a fake.
 pub struct WebFetchHandler<T: HttpGet> {
-    allowlist: HostAllowlist,
+    policy: FetchPolicy,
     transport: T,
 }
 
 impl WebFetchHandler<Box<dyn HttpGet>> {
-    /// Build from env: allowlist JSON + env-selected transport.
+    /// Build from env: allowlist JSON + declared local endpoints + env-selected
+    /// transport. A malformed local-endpoint entry fails the start.
     /// When `KASTELLAN_EGRESS_PROXY_UDS` is set, uses `ProxyConnectGet`;
     /// otherwise uses `ReqwestGet`.
     pub fn from_env() -> anyhow::Result<Self> {
         let raw = std::env::var("KASTELLAN_WEB_FETCH_ALLOWLIST").unwrap_or_else(|_| "[]".to_string());
         let allowlist = HostAllowlist::from_env_json(&raw)?;
+        let local =
+            LocalEndpoints::parse(std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
         let transport = make_get("kastellan-web-fetch/0")?;
-        Ok(Self { allowlist, transport })
+        Ok(Self { policy: FetchPolicy { allowlist, local }, transport })
     }
 }
 
 impl<T: HttpGet> WebFetchHandler<T> {
     #[cfg(test)]
-    fn with_parts(allowlist: HostAllowlist, transport: T) -> Self {
-        Self { allowlist, transport }
+    fn with_parts(policy: FetchPolicy, transport: T) -> Self {
+        Self { policy, transport }
     }
 }
 
@@ -145,12 +139,12 @@ impl<T: HttpGet> Handler for WebFetchHandler<T> {
 
         // `check_url` validates the *initial* URL up front so we can return the
         // precise INVALID_PARAMS vs POLICY_DENIED distinction (bad-url vs
-        // denied-host). `drive` then re-validates https+allowlist on every hop,
+        // denied-host). `drive` then re-applies `check_hop` on every hop,
         // including this first one — the overlap is intentional defense in
         // depth: `drive` is safe to call with any URL, never trusting that its
         // caller pre-checked.
-        let url = check_url(&p.url, &self.allowlist).map_err(check_err_to_rpc)?;
-        let outcome = drive(&self.transport, &self.allowlist, url).map_err(fetch_err_to_rpc)?;
+        let url = check_url(&p.url, &self.policy)?;
+        let outcome = drive(&self.transport, &self.policy, url).map_err(fetch_err_to_rpc)?;
         let extracted = extract(&outcome.content_type, &outcome.body).map_err(|e| {
             RpcError::new(codes::OPERATION_FAILED, format!("extraction failed: {e}"))
         })?;
@@ -170,10 +164,11 @@ impl<T: HttpGet> Handler for WebFetchHandler<T> {
 mod tests {
     use super::*;
     use kastellan_worker_web_common::http::RawResponse;
-    use kastellan_worker_web_common::testing::{al, FakeGet};
+    use kastellan_worker_web_common::testing::{html_resp, policy, FakeGet};
+    use serde_json::json;
 
     fn handler(entries: &[&str], responses: Vec<RawResponse>) -> WebFetchHandler<FakeGet> {
-        WebFetchHandler::with_parts(al(entries), FakeGet::new(responses))
+        WebFetchHandler::with_parts(policy(entries, &[]), FakeGet::new(responses))
     }
 
     #[test]
@@ -197,6 +192,43 @@ mod tests {
             .call("web.fetch", serde_json::json!({"url": "http://example.com/"}))
             .unwrap_err();
         assert_eq!(err.code, codes::POLICY_DENIED);
+    }
+
+    #[test]
+    fn a_declared_local_endpoint_is_fetched_over_http() {
+        let t = FakeGet::new(vec![html_resp("<html><title>KB</title><body><p>fact 42</p></body></html>")]);
+        let mut h = WebFetchHandler::with_parts(policy(&[], &["127.0.0.1:18711"]), t);
+        let v = h.call("web.fetch", json!({"url": "http://127.0.0.1:18711/a"})).unwrap();
+        assert_eq!(v["final_url"], "http://127.0.0.1:18711/a");
+        assert!(v["text"].as_str().unwrap().contains("fact 42"));
+    }
+
+    #[test]
+    fn an_undeclared_local_address_is_policy_denied_before_any_request() {
+        let t = FakeGet::new(vec![]);
+        let mut h = WebFetchHandler::with_parts(policy(&[], &["127.0.0.1:18711"]), t);
+        for url in ["http://127.0.0.1:5432/", "http://localhost:18711/", "http://10.0.0.3:8443/"] {
+            let e = h.call("web.fetch", json!({"url": url})).unwrap_err();
+            assert_eq!(e.code, codes::POLICY_DENIED, "{url}");
+        }
+        assert_eq!(h.transport.calls(), 0);
+    }
+
+    #[test]
+    fn a_url_carrying_credentials_is_policy_denied_on_any_hop() {
+        let redirect = RawResponse {
+            status: 302,
+            location: Some("https://user:pw@example.com/x".to_string()),
+            content_type: String::new(),
+            body: Vec::new(),
+        };
+        let mut h = handler(&["example.com"], vec![redirect]);
+        for (url, sent) in [("https://user:pw@example.com/", 0), ("https://example.com/", 1)] {
+            let e = h.call("web.fetch", json!({"url": url})).unwrap_err();
+            assert_eq!(e.code, codes::POLICY_DENIED, "{url}");
+            assert_eq!(e.message, "url carries credentials", "{url}");
+            assert_eq!(h.transport.calls(), sent, "{url}");
+        }
     }
 
     #[test]
