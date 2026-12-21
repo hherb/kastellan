@@ -2585,6 +2585,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kastellan-net-classify",
  "kastellan-protocol",
  "pdf-extract",
  "reqwest 0.12.28",
