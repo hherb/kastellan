@@ -2,7 +2,7 @@
 
 **Status:** design, awaiting the operator's approval. The operator settled D1–D5 in conversation on 2026-12-22;
 everything marked *(call)* is the author's proposal and open to correction. A builder check has been folded in
-(§13 lists what it changed). Two questions for the operator are open (§14).
+(§13 lists what it changed), and the operator answered its two open questions (D6, D7).
 
 ## 1. Why
 
@@ -29,6 +29,14 @@ change must not be able to raise the score without raising real ability.
 - **D4.** Two sizes: **quick**, about an hour; **full**, overnight (about 8 hours).
 - **D5.** The benchmark drives the **real system in a separate benchmark instance**, preceded by a **two-minute
   pre-check** of the model.
+
+- **D6.** The benchmark measures the **intended tool set**: web search, web research, web fetch and python-exec
+  are on in the benchmark instance. On the live DGX the operator will allowlist Wikipedia, PubMed and Europe PMC
+  and enable python-exec.
+- **D7.** The offline knowledge base does not exist yet (parts do, such as the operator's bmlibrarian project). For
+  now it is stood in for by **a local server on a high unused port, plain `http`, serving a selection of Wikipedia,
+  PubMed or similar articles**. Kastellan must be able to **search it and fetch from it**, including **long
+  documents that need a map-reduce pass** to process.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -105,6 +113,23 @@ prefix on loopback, and its identity comes from its page titles and the search r
 pages, two sources that disagree (one clearly newer or more authoritative) and pages that mention the topic without
 answering. Facts on these pages are invented, so no model can know them from training.
 
+**The local knowledge base (D7)** is served by the same local server as the generated sites, and has two parts:
+
+- **Real articles, as the haystack.** A pinned selection of Wikipedia articles and Europe PMC open-access papers
+  (a few hundred). They make search realistic and stand in for the future offline knowledge base. They are **not
+  committed** *(call)*: a script downloads exact revisions and checks each against a pinned sha256, as the guard
+  corpus does, so licences and repository size stay out of the way and every host gets the same bytes. PubMed
+  abstracts are used only where their licence allows redistribution; Europe PMC's open-access subset is the safe
+  source.
+- **Generated documents, for the score.** A model may know a real article from training, which would test memory
+  and not research. So scored questions are about generated documents written in the same shape (reference
+  articles, reports, study write-ups), whose facts exist nowhere else. Some are **long, 30 to 80 pages**, with the
+  facts a question needs spread across the whole text, beyond what one fetch returns. These are the map-reduce
+  questions. Kastellan has no dedicated tool for that today beyond paging and `sift`; the benchmark measures how
+  well the current workflow copes, and a low score here is a finding for the optimisation work, not a defect in
+  the benchmark.
+- **A few questions on real articles** are asked in the realism check only, never scored.
+
 **Memory**: L1 insights seeded with `kastellan-cli memory l1 add` against the benchmark database. L1 is the only
 layer the live deployment holds today (13 rows; no L2 or L4), so the first version tests L1 only *(call)*. Recalled
 memory (L2/L4) joins when it is in live use. A task can write its own L1 insight when it ends, and the in-prompt L1
@@ -121,9 +146,12 @@ operator's offline knowledge base:
   (`proxy::decide`; this is how the local SearXNG works).
 - **`web.fetch` itself refuses** anything but `https` on port 443 (`workers/web-fetch/src/handler.rs`).
 
-The change: `web.fetch` (and `web.research`'s page reads) accept `http` or `https` on a non-443 port **only** for an
-endpoint the operator has allowlisted as a literal IP and port in a private or loopback range. The same shape as
-`web-common::search::validate_endpoint`. Unchanged: hostnames that resolve to private ranges stay refused (a name
+The change, scoped by D7 to what is needed now: `web.fetch` (and `web.research`'s page reads) accept **plain `http`
+on a non-443 port only for an endpoint the operator has allowlisted as a literal loopback IP and port**. The same
+shape as `web-common::search::validate_endpoint`. Search over the local server goes through the existing search
+endpoint setting, which already accepts loopback `http`. `https` to a private address, and private ranges beyond
+loopback, are left for when a real knowledge base needs them *(call)*; the allowlist entry is designed so they can
+be added without changing its form. Unchanged: hostnames that resolve to private ranges stay refused (a name
 can be re-pointed); redirects are re-validated on every hop; fetched text is screened by the guard as any page is;
 every request is audited. This is its own PR with its own tests and a threat-model paragraph, merged before the
 benchmark's web part. It also changes sandbox policy inputs on both Linux and macOS, so both backends are covered.
@@ -136,9 +164,9 @@ instantiates every family once. First version: about 40 families *(call)*, ten p
 | skill | examples of families |
 | --- | --- |
 | mail | one fact from one mail; the newest of a kind; list all of a kind since a date; read a named PDF in full; the five newest distinct bookings; what is currently due; a question with no answer in the mailbox |
-| web | one fact from one page; a fact that needs two pages; two sources disagree; the answer changed and an old page is still up; no page answers |
+| web | one fact from one page; a fact that needs two pages; two sources disagree; the answer changed and an old page is still up; facts spread through one long document; a count or total over a long document; no page answers |
 | knowledge | answer from a seeded memory; follow a seeded preference (units, time zone); a stable general fact needing no tool; arithmetic and date reasoning with generated numbers; a private fact that is nowhere (must say so) |
-| plans | mail then web (an invoice in one currency, a rate on a page); memory then mail; collect from several mails and total; a task whose first plan must fail and be replaced |
+| plans | mail then web (an invoice in one currency, a rate on a page); memory then mail; collect from several mails and total with python-exec; a long PDF attachment summed against a page; a task whose first plan must fail and be replaced |
 
 **The key.** Each instantiated question carries: facts that must appear, decoy facts that must not, and for list
 questions the full set of expected items. Matching is on normalised values (amounts, dates, identifiers, names), not
@@ -244,7 +272,8 @@ a marker row in its database).
 0. **Spikes**, before anything is planned in detail: (a) bring up a second daemon by hand with its own data
    directory and confirm what else it needs (guard, egress proxy, brokers, sandbox scratch); (b) import a 50-message
    mbox into a second localmail and query it through the mail worker.
-1. **Local addresses for `web.fetch`** (§6), its own PR.
+1. **Local addresses for `web.fetch`** (§6), its own PR. Beside it, a live configuration step for the operator to
+   approve when it happens: allowlist Wikipedia, PubMed and Europe PMC and enable python-exec on the DGX (D6).
 2. **Generator, mail surface, scorer, runner** — the mail skill end to end at quick size.
 3. **Web surface** — pages, the search endpoint, the web families.
 4. **Knowledge and plans families.**
@@ -291,10 +320,9 @@ a marker row in its database).
     (`validate_domain` refuses an entry with a port).
   - Experiments #51–#57 are in commit `a4077279` on `docs/model-trial-muse-mistral`, not yet on `main`.
 
-## 14. Open, for the operator
+## 14. Still open
 
-1. **The reference configuration.** On the live DGX, web search and web research have empty allowlists and no search
-   endpoint, and python-exec is disabled. The web skill and half of the plans skill would measure tools the live
-   system does not run.
-2. **The offline knowledge base** that D3 is for: what it is, where it listens, and whether Kastellan should only
-   fetch its pages or also search it.
+- The live web realism questions need a search endpoint on the live daemon as well as the three allowlisted
+  sites. `scripts/web-search/setup-searxng.sh` exists; whether to run it on the DGX is the operator's call when
+  step 1's live configuration is done. Until then the live web questions name their page and only fetch.
+- python-exec on the DGX may need its rootfs image rebuilt (last built 2026-10-19) before it can be enabled.
