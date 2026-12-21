@@ -494,6 +494,149 @@ git add core
 git commit -m "feat(core): declared local endpoints reach the web workers' sandbox policy"
 ```
 
+### Task 6b: the planner is told about declared local endpoints
+
+**Why:** the planner-facing `allowed:` line of a domain tool is built from `tool_allowlists` rows only. With a
+local endpoint declared and no rows (the benchmark instance's exact state), the planner reads "no host is
+currently permitted — this tool can currently reach nothing" about a tool that works, and with rows it reads
+"only these hosts are reachable" about a set that leaves the local endpoint out. Both are false statements of a
+real restriction, the failure class of issue #533.
+
+**Files:**
+- Modify: `core/src/prompt_assembly/allowed_values.rs`, `core/src/prompt_assembly/allowed_values/tests.rs`
+- Modify: `core/src/registry_build.rs`, `core/src/registry_build/tests.rs`
+
+**Interfaces:**
+- Consumes: `LocalEndpoints::parse`, `net_entries()`, `LOCAL_ENDPOINTS_ENV` (Task 3); the env pair Task 6 puts in
+  `entry.policy.env`.
+- Produces:
+  - `AdvertisedTool::and_local_endpoints(self, local: &[String]) -> Self`, a builder called after
+    `with_allowlist` / `with_opaque_allowlist`. `local` holds `ip:port` strings as `net_entries()` gives them
+    (`127.0.0.1:18711`, `[::1]:18712`). An empty slice returns `self` unchanged, byte for byte. It is never
+    called on a `without_allowlist` tool (debug-assert that `allowed` is `Some`; in release leave such a tool
+    unchanged).
+  - In `assemble_registry`, the local set of a registering tool is read back from **the entry's own policy env**
+    (`entry.policy.env`, key `LOCAL_ENDPOINTS_ENV`, parsed with `LocalEndpoints::parse`), not from `ctx.get_env`:
+    the line then describes what this worker was actually given, and a manifest that does not pass the key on
+    can never be advertised as having local endpoints. A value that fails to parse (it cannot, since
+    `to_env_json` wrote it) is logged with `tracing::error!` and treated as none.
+  - When the set is non-empty, one `tracing::info!` per tool naming the tool and the endpoints, next to
+    "registering tool".
+
+**Exact wording.** `LOCAL_LEAD` is one const:
+
+```
+reachable over plain http (not https) at exactly these local addresses
+```
+
+Each address is rendered as a URL prefix, escaped and backtick-quoted like every other advertised value:
+`` `http://127.0.0.1:18711` ``, `` `http://[::1]:18712` ``. They go through `select_advertised` (sorted, both
+caps), with the same "showing N of M permitted values; " prefix on the local part when a cap withholds one.
+
+| rows of the declared kind | local endpoints | line |
+| --- | --- | --- |
+| some | none | unchanged |
+| none | none | unchanged ("no host is currently permitted — this tool can currently reach nothing, …") |
+| some | some | `<the unchanged line>; also <LOCAL_LEAD>: <addresses>` |
+| none | some | `no public host is currently permitted; <LOCAL_LEAD>: <addresses>` |
+| opaque (rows of another kind) | some | `<the unchanged opaque line>; also <LOCAL_LEAD>: <addresses>` |
+
+The fourth row must not contain "reach nothing" or "calls will fail".
+
+- [ ] **Step 1: Write the failing tests.**
+
+  In `allowed_values/tests.rs`:
+
+```rust
+fn web_doc() -> ToolDoc { /* any compiled-in ToolDoc the module's other tests use */ }
+
+#[test]
+fn no_local_endpoints_leaves_every_line_byte_identical() {
+    for entries in [v(&[]), v(&["en.wikipedia.org"])] {
+        let plain = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &entries);
+        let same = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &entries).and_local_endpoints(&[]);
+        assert_eq!(plain.allowed(), same.allowed());
+    }
+    let opaque = AdvertisedTool::with_opaque_allowlist(web_doc(), 2);
+    let same = AdvertisedTool::with_opaque_allowlist(web_doc(), 2).and_local_endpoints(&[]);
+    assert_eq!(opaque.allowed(), same.allowed());
+}
+
+#[test]
+fn a_local_endpoint_with_no_rows_is_not_described_as_reaching_nothing() {
+    let t = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &[]).and_local_endpoints(&v(&["127.0.0.1:18711"]));
+    assert_eq!(
+        t.allowed().unwrap(),
+        "no public host is currently permitted; reachable over plain http (not https) at exactly these local \
+         addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn local_endpoints_follow_the_host_list() {
+    let plain = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &v(&["en.wikipedia.org"]));
+    let t = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &v(&["en.wikipedia.org"]))
+        .and_local_endpoints(&v(&["[::1]:18712", "127.0.0.1:18711"]));
+    assert_eq!(
+        t.allowed().unwrap(),
+        format!(
+            "{}; also reachable over plain http (not https) at exactly these local addresses: \
+             `http://127.0.0.1:18711`, `http://[::1]:18712`",
+            plain.allowed().unwrap()
+        )
+    );
+}
+
+#[test]
+fn local_endpoints_follow_an_opaque_allowlist() {
+    let t = AdvertisedTool::with_opaque_allowlist(web_doc(), 2).and_local_endpoints(&v(&["127.0.0.1:18711"]));
+    let line = t.allowed().unwrap();
+    assert!(line.starts_with("2 permitted values are configured"), "{line}");
+    assert!(line.ends_with("; also reachable over plain http (not https) at exactly these local addresses: `http://127.0.0.1:18711`"), "{line}");
+}
+
+#[test]
+fn more_local_endpoints_than_the_cap_says_so() {
+    let many: Vec<String> = (0..ADVERTISED_ALLOWLIST_MAX + 1).map(|i| format!("127.0.0.1:{}", 20000 + i)).collect();
+    let t = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &[]).and_local_endpoints(&many);
+    assert!(t.allowed().unwrap().contains(&format!("showing {} of {} permitted values", ADVERTISED_ALLOWLIST_MAX, ADVERTISED_ALLOWLIST_MAX + 1)));
+}
+```
+
+  In `registry_build/tests.rs`, using the module's existing fake manifest and `test_ctx` (give the fake manifest a
+  way to register an entry whose `policy.env` carries the pair and whose `Net::Allowlist` carries the entry, the
+  way Task 6's real manifests do):
+  - `a_declared_local_endpoint_is_advertised_from_the_entrys_own_env`: zero rows, the entry's env carries
+    `["127.0.0.1:18711"]`; the tool's advertised line equals the fourth table row.
+  - `a_local_endpoint_only_in_the_daemon_env_is_not_advertised`: `ctx.get_env` returns the key but the entry's env
+    does not carry it; the line is the unchanged zero-rows line.
+  - `web_fetch_with_a_declared_endpoint_advertises_it_end_to_end`: the real `WebFetchManifest` through
+    `assemble_registry` with the key set in `ctx.get_env` and one `en.wikipedia.org` domain row; the `web.fetch`
+    doc's line contains both `` `en.wikipedia.org` `` and `` `http://127.0.0.1:18711` ``. Mirror it for
+    `web.research`.
+
+- [ ] **Step 2: Run to see them fail**
+
+Run: `cargo test -p kastellan-core --lib prompt_assembly::allowed_values registry_build`
+Expected: does not compile (`and_local_endpoints` missing).
+
+- [ ] **Step 3: Implement** as the Interfaces block and the table say. Update the module doc of
+  `allowed_values.rs` (the list of constructors that put values on the line now has a fourth member, and it
+  escapes) and the comment above the zero-rows branch of `render_allowed_values` (a domain tool at zero rows can
+  still have local endpoints; the caller composes that).
+
+- [ ] **Step 4: Run to see them pass**
+
+Run: `cargo test -p kastellan-core --lib && cargo clippy --workspace --all-targets -- -D warnings`
+Expected: all pass; clippy clean.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add core
+git commit -m "feat(core): the planner is told about declared local endpoints"
+```
+
 ### Task 7: a real round-trip, under the real sandbox and the real proxy
 
 **Files:**
