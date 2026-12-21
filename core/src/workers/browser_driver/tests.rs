@@ -90,6 +90,17 @@ mod stale_venv;
     }
 
     #[test]
+    fn a_blank_venv_dir_counts_as_unset() {
+        // As gliner's resolver and both install scripts' `:-` do (issue 1092).
+        let venv = "/home/op/.local/share/kastellan/workers/browser-driver/.venv";
+        let shim = format!("{venv}/bin/kastellan-worker-browser-driver");
+        for blank in ["", "  "] {
+            let out = resolve_with_only_shim(Some(blank), &shim).expect("the default resolves");
+            assert_eq!(out.venv_dir, PathBuf::from(venv), "override {blank:?}");
+        }
+    }
+
+    #[test]
     fn data_dir_is_ignored_and_home_anchors_the_default() {
         // #976: the installer sets `KASTELLAN_DATA_DIR` to the Postgres
         // cluster, and `install.sh` puts the venv under the share root.
