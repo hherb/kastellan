@@ -46,7 +46,7 @@ because plan 2's instance handling depends on what Task 1 finds.
 3. **A URL naming the declared address on a different port, or `https` to the declared address.** Expected:
    refused. (Task 4)
 4. **A URL with userinfo, or an IPv4-mapped IPv6 form of the loopback address (`[::ffff:127.0.0.1]`).** Expected:
-   userinfo refused; the mapped form matches only if that exact form is refused in both places. (Tasks 3 and 4)
+   userinfo refused; the mapped form is refused in both places. (Tasks 3 and 4)
 5. **The key unset or empty.** Expected: behaviour byte-identical to today, including every existing test. (Tasks
    4 to 6)
 
