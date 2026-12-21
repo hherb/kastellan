@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_fetch::web_fetch_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_protocol::codes;
 use kastellan_tests_common::{
     backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
@@ -94,7 +95,12 @@ fn host_outside_allowlist_is_denied() {
     };
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
-        let policy = web_fetch_entry(env.worker_path.clone(), &env.allowlist).policy;
+        let policy = web_fetch_entry(
+            env.worker_path.clone(),
+            &env.allowlist,
+            &LocalEndpoints::default(),
+        )
+        .policy;
         let backend = backend();
         let worker_str = env.worker_path.to_string_lossy().into_owned();
         let spec = WorkerSpec {
@@ -138,7 +144,12 @@ fn real_fetch_extracts_readable_text() {
     };
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
-        let policy = web_fetch_entry(env.worker_path.clone(), &env.allowlist).policy;
+        let policy = web_fetch_entry(
+            env.worker_path.clone(),
+            &env.allowlist,
+            &LocalEndpoints::default(),
+        )
+        .policy;
         let backend = backend();
         let worker_str = env.worker_path.to_string_lossy().into_owned();
         let spec = WorkerSpec {
@@ -188,7 +199,12 @@ fn real_modelcard_with_chat_template_is_not_blocked() {
     };
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
-        let policy = web_fetch_entry(env.worker_path.clone(), &env.allowlist).policy;
+        let policy = web_fetch_entry(
+            env.worker_path.clone(),
+            &env.allowlist,
+            &LocalEndpoints::default(),
+        )
+        .policy;
         let backend = backend();
         let worker_str = env.worker_path.to_string_lossy().into_owned();
         let spec = WorkerSpec {

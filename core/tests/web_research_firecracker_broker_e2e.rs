@@ -53,6 +53,7 @@ use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, WorkerSpec};
 use kastellan_core::worker_lifecycle::force_route::rewrite_policy_for_broker;
 use kastellan_core::workers::web_research::web_research_firecracker_broker_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::linux_firecracker::{build_launch_plan, FirecrackerImage, BROKER_VSOCK_PORT};
 use kastellan_sandbox::{Net, SandboxBackend, SandboxBackendKind, SandboxBackends};
 use kastellan_tests_common::microvm::{
@@ -86,6 +87,7 @@ fn vm_broker_policy_has_broker_uds_and_zero_embed_egress() {
         embed,
         None,
         &allowlist,
+        &LocalEndpoints::default(),
     );
     // VM backend + broker spec present.
     assert!(matches!(entry.sandbox_backend, Some(SandboxBackendKind::FirecrackerVm)));
@@ -158,6 +160,7 @@ fn vm_broker_real_rewrite_flows_through_plan_to_guest_path() {
         embed,
         None,
         &allowlist,
+        &LocalEndpoints::default(),
     );
     // Apply the REAL spawn-time rewrites: broker onto its bound UDS, then
     // force-routing sets proxy_uds (a VM Net::Allowlist worker is ALWAYS
@@ -311,6 +314,7 @@ async fn brokered_vm_worker_ranks_hybrid_over_vsock_with_zero_embed_egress() {
         &embed_endpoint,
         None, // default embed model (embeddinggemma)
         &allowlist,
+        &LocalEndpoints::default(),
     );
     let broker_spec = entry
         .broker

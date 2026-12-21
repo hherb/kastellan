@@ -13,6 +13,7 @@
 
 use std::path::PathBuf;
 
+use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 use kastellan_sandbox::{Net, Profile, SandboxPolicy};
 use url::Url;
 
@@ -21,6 +22,7 @@ use crate::worker_manifest::{
     discover_binary, ResolveCtx, Resolution, ToolDoc, ToolParam, WorkerManifest,
 };
 use crate::workers::endpoint_guard;
+use crate::workers::web_fetch::{allowlist_to_net_entries, push_local_endpoints_env};
 
 const TOOL_NAME: &str = "web-research";
 const BIN_ENV: &str = "KASTELLAN_WEB_RESEARCH_BIN";
@@ -154,11 +156,17 @@ fn embed_local_warning(
 
 /// Union of the endpoint host:port, the optional embed-endpoint host:port, and
 /// the content host:443 entries, de-duped (order-preserving: SearxNG endpoint
-/// first, embed endpoint second, content hosts last). The content half reuses
-/// web-fetch's canonical domain→`host:443` mapping (a wildcard `.d` keeps its
-/// dot as `.d:443`, which the proxy matches as a subdomain suffix) so every
-/// domain-allowlist consumer shares one mapping rule.
-fn net_entries(endpoint: Option<&str>, embed_endpoint: Option<&str>, allowlist: &[String]) -> Vec<String> {
+/// first, embed endpoint second, content hosts third, declared local endpoints
+/// last). The content half reuses web-fetch's canonical domain→`host:443`
+/// mapping (a wildcard `.d` keeps its dot as `.d:443`, which the proxy matches as
+/// a subdomain suffix) so every domain-allowlist consumer shares one mapping
+/// rule.
+fn net_entries(
+    endpoint: Option<&str>,
+    embed_endpoint: Option<&str>,
+    allowlist: &[String],
+    local: &LocalEndpoints,
+) -> Vec<String> {
     // `None` endpoint (search-broker mode) drops the SearxNG host — the broker
     // holds the only route to it, so it never leaves the worker's egress.
     let mut entries = endpoint.map(endpoint_net_entry).unwrap_or_default();
@@ -169,7 +177,7 @@ fn net_entries(endpoint: Option<&str>, embed_endpoint: Option<&str>, allowlist: 
             }
         }
     }
-    for e in crate::workers::web_fetch::allowlist_to_net_entries(allowlist) {
+    for e in allowlist_to_net_entries(allowlist).into_iter().chain(local.net_entries()) {
         if !entries.contains(&e) {
             entries.push(e);
         }
@@ -180,13 +188,15 @@ fn net_entries(endpoint: Option<&str>, embed_endpoint: Option<&str>, allowlist: 
 /// The env pairs shared by the host and micro-VM entries: the SearxNG endpoint,
 /// the verbatim content allowlist JSON, and — when `embed_endpoint` is set — the
 /// embed endpoint + model (model defaults to [`DEFAULT_EMBED_MODEL`]). Order is
-/// stable (endpoint, allowlist, [embed endpoint, embed model]); the micro-VM
-/// entry appends its `KASTELLAN_MICROVM_*` pairs after these. Pure.
+/// stable (endpoint, allowlist, [embed endpoint, embed model], [local
+/// endpoints]); the micro-VM entry appends its `KASTELLAN_MICROVM_*` pairs after
+/// these. Pure.
 fn base_env(
     endpoint: Option<&str>,
     embed_endpoint: Option<&str>,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> Vec<(String, String)> {
     let allow_json = serde_json::to_string(allowlist).expect("serializing Vec<String> never fails");
     // `None` endpoint (search-broker mode) omits the endpoint env pair — the
@@ -203,6 +213,7 @@ fn base_env(
             embed_model.unwrap_or(DEFAULT_EMBED_MODEL).to_string(),
         ));
     }
+    push_local_endpoints_env(&mut env, local);
     env
 }
 
@@ -220,8 +231,18 @@ fn base_env(
 /// 60s budget than under the old sequential pass. The result is byte-identical
 /// to the old sequential pass; the `max_sources` clamp (≤ 8) still keeps the
 /// worst case bounded.
-pub fn web_research_entry(binary: PathBuf, endpoint: &str, allowlist: &[String]) -> ToolEntry {
-    web_research_entry_with_embed(binary, endpoint, None, None, allowlist)
+///
+/// `local` is the operator's declared loopback `ip:port` endpoints
+/// (`KASTELLAN_WEB_LOCAL_ENDPOINTS`). In this and every sibling entry they are
+/// appended to `Net::Allowlist` and passed to the worker in the same env key;
+/// when empty the entry is unchanged.
+pub fn web_research_entry(
+    binary: PathBuf,
+    endpoint: &str,
+    allowlist: &[String],
+    local: &LocalEndpoints,
+) -> ToolEntry {
+    web_research_entry_with_embed(binary, endpoint, None, None, allowlist, local)
 }
 
 /// Like [`web_research_entry`] but also, when `embed_endpoint` is set, unions that
@@ -236,8 +257,9 @@ pub fn web_research_entry_with_embed(
     embed_endpoint: Option<&str>,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
-    let env = base_env(Some(endpoint), embed_endpoint, embed_model, allowlist);
+    let env = base_env(Some(endpoint), embed_endpoint, embed_model, allowlist, local);
     let policy = SandboxPolicy {
         fs_read: vec![
             binary.clone(),
@@ -246,7 +268,7 @@ pub fn web_research_entry_with_embed(
             PathBuf::from("/etc/nsswitch.conf"),
         ],
         fs_write: vec![],
-        net: Net::Allowlist(net_entries(Some(endpoint), embed_endpoint, allowlist)),
+        net: Net::Allowlist(net_entries(Some(endpoint), embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -275,11 +297,16 @@ pub fn web_research_entry_with_embed(
 /// model per request, so it needs `KASTELLAN_WEB_RESEARCH_EMBED_MODEL`, but must
 /// NOT get `KASTELLAN_WEB_RESEARCH_EMBED_ENDPOINT` (in broker mode the worker
 /// reaches the backend only through the bound UDS, whose path core injects as
-/// `KASTELLAN_EMBED_BROKER_UDS` at spawn). Order: endpoint, allowlist, embed
-/// model. Pure.
-fn broker_env(endpoint: &str, embed_model: Option<&str>, allowlist: &[String]) -> Vec<(String, String)> {
-    // base_env with embed_endpoint=None gives just [endpoint, allowlist].
-    let mut env = base_env(Some(endpoint), None, None, allowlist);
+/// `KASTELLAN_EMBED_BROKER_UDS` at spawn). Order: endpoint, allowlist, [local
+/// endpoints], embed model. Pure.
+fn broker_env(
+    endpoint: &str,
+    embed_model: Option<&str>,
+    allowlist: &[String],
+    local: &LocalEndpoints,
+) -> Vec<(String, String)> {
+    // base_env with embed_endpoint=None carries no embed pair.
+    let mut env = base_env(Some(endpoint), None, None, allowlist, local);
     env.push((
         EMBED_MODEL_ENV.to_string(),
         embed_model.unwrap_or(DEFAULT_EMBED_MODEL).to_string(),
@@ -301,8 +328,9 @@ pub fn web_research_broker_entry(
     embed_endpoint: &str,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
-    let env = broker_env(endpoint, embed_model, allowlist);
+    let env = broker_env(endpoint, embed_model, allowlist, local);
     let policy = SandboxPolicy {
         fs_read: vec![
             binary.clone(),
@@ -313,7 +341,7 @@ pub fn web_research_broker_entry(
         fs_write: vec![],
         // NO embed host in the allowlist — the worker never reaches the backend
         // directly; it goes through the broker's UDS.
-        net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist)),
+        net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -358,10 +386,11 @@ pub fn web_research_search_broker_entry(
     embed_endpoint: Option<&str>,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
     // No endpoint env (the broker holds the route); a direct embed endpoint, if
     // set, is still injected + unioned into the allowlist.
-    let env = base_env(None, embed_endpoint, embed_model, allowlist);
+    let env = base_env(None, embed_endpoint, embed_model, allowlist, local);
     let policy = SandboxPolicy {
         fs_read: vec![
             binary.clone(),
@@ -371,7 +400,7 @@ pub fn web_research_search_broker_entry(
         ],
         fs_write: vec![],
         // No SearxNG host — the broker holds the only route to the search endpoint.
-        net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist)),
+        net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -434,8 +463,9 @@ pub fn web_research_firecracker_entry(
     embed_endpoint: Option<&str>,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
-    let mut env = base_env(Some(endpoint), embed_endpoint, embed_model, allowlist);
+    let mut env = base_env(Some(endpoint), embed_endpoint, embed_model, allowlist, local);
     env.push(("KASTELLAN_MICROVM_DIR".to_string(), image_dir));
     env.push((
         "KASTELLAN_MICROVM_ROOTFS".to_string(),
@@ -444,7 +474,7 @@ pub fn web_research_firecracker_entry(
     let policy = SandboxPolicy {
         fs_read: vec![],
         fs_write: vec![],
-        net: Net::Allowlist(net_entries(Some(endpoint), embed_endpoint, allowlist)),
+        net: Net::Allowlist(net_entries(Some(endpoint), embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -489,8 +519,9 @@ pub fn web_research_firecracker_broker_entry(
     embed_endpoint: &str,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
-    let mut env = broker_env(endpoint, embed_model, allowlist);
+    let mut env = broker_env(endpoint, embed_model, allowlist, local);
     env.push(("KASTELLAN_MICROVM_DIR".to_string(), image_dir));
     env.push((
         "KASTELLAN_MICROVM_ROOTFS".to_string(),
@@ -500,7 +531,7 @@ pub fn web_research_firecracker_broker_entry(
         fs_read: vec![],
         fs_write: vec![],
         // NO embed host — the worker reaches the backend only through the broker.
-        net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist)),
+        net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -544,8 +575,9 @@ pub fn web_research_firecracker_search_broker_entry(
     embed_endpoint: Option<&str>,
     embed_model: Option<&str>,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
-    let mut env = base_env(None, embed_endpoint, embed_model, allowlist);
+    let mut env = base_env(None, embed_endpoint, embed_model, allowlist, local);
     env.push(("KASTELLAN_MICROVM_DIR".to_string(), image_dir));
     env.push((
         "KASTELLAN_MICROVM_ROOTFS".to_string(),
@@ -556,7 +588,7 @@ pub fn web_research_firecracker_search_broker_entry(
         fs_write: vec![],
         // No SearxNG host — the broker holds the only route; a direct embed host,
         // if configured, stays in the union.
-        net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist)),
+        net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
@@ -623,6 +655,12 @@ impl WorkerManifest for WebResearchManifest {
         // Enforcement is kind-blind (see #541).
         let allowlist =
             kastellan_db::tool_allowlists::allowlist_values(&(ctx.allowlist)(TOOL_NAME));
+        // Parsed before any variant is chosen, so no branch can register the
+        // tool with a malformed declaration ignored.
+        let local = match LocalEndpoints::parse((ctx.get_env)(LOCAL_ENDPOINTS_ENV).as_deref()) {
+            Ok(local) => local,
+            Err(e) => return Resolution::Misconfigured { detail: e.to_string() },
+        };
 
         // Single-broker XOR (#464): a worker binds at most one broker socket
         // (single `broker_uds`, one vsock channel), so the search-broker and
@@ -710,6 +748,7 @@ impl WorkerManifest for WebResearchManifest {
                     embed_endpoint.as_deref(),
                     embed_model.as_deref(),
                     &allowlist,
+                    &local,
                 ));
             }
             // VM × embed-broker: the broker runs host-side and the VM worker reaches
@@ -724,6 +763,7 @@ impl WorkerManifest for WebResearchManifest {
                     embed_endpoint,
                     embed_model.as_deref(),
                     &allowlist,
+                    &local,
                 ));
             }
             return Resolution::Register(web_research_firecracker_entry(
@@ -733,6 +773,7 @@ impl WorkerManifest for WebResearchManifest {
                 embed_endpoint.as_deref(),
                 embed_model.as_deref(),
                 &allowlist,
+                &local,
             ));
         }
 
@@ -756,6 +797,7 @@ impl WorkerManifest for WebResearchManifest {
                 embed_endpoint.as_deref(),
                 embed_model.as_deref(),
                 &allowlist,
+                &local,
             ));
         }
         if use_broker {
@@ -767,6 +809,7 @@ impl WorkerManifest for WebResearchManifest {
                 embed_endpoint,
                 embed_model.as_deref(),
                 &allowlist,
+                &local,
             ));
         }
         Resolution::Register(web_research_entry_with_embed(
@@ -775,6 +818,7 @@ impl WorkerManifest for WebResearchManifest {
             embed_endpoint.as_deref(),
             embed_model.as_deref(),
             &allowlist,
+            &local,
         ))
     }
 }

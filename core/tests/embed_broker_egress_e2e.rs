@@ -54,6 +54,7 @@ use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::worker_lifecycle::force_route::rewrite_policy_for_broker;
 use kastellan_core::workers::web_research::web_research_broker_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::Net;
 use kastellan_tests_common::{
     backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
@@ -96,7 +97,8 @@ fn brokered_policy_has_broker_uds_and_zero_embed_egress() {
     let embed = "http://127.0.0.1:11434/v1/embeddings";
     let allowlist = vec!["en.wikipedia.org".to_string()];
 
-    let entry = web_research_broker_entry(worker, searx, embed, None, &allowlist);
+    let local = LocalEndpoints::default();
+    let entry = web_research_broker_entry(worker, searx, embed, None, &allowlist, &local);
 
     // The manifest declares the broker backend but leaves the UDS unset — core
     // fills it at spawn time. Simulate that rewrite with a placeholder socket.
@@ -253,6 +255,7 @@ fn brokered_worker_ranks_hybrid_with_zero_embed_egress() {
             &env.embed_endpoint,
             None, // default model (embeddinggemma)
             &env.allowlist,
+            &LocalEndpoints::default(),
         );
         let broker_spec = entry
             .broker

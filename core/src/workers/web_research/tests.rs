@@ -292,6 +292,7 @@
             Some("http://embed.example.org:11434/v1/embeddings"),
             None, // default model
             &allowlist,
+            &LocalEndpoints::default(),
         );
         // VM backend, net client, no host paths shared in (the CA is added at spawn).
         assert!(matches!(
@@ -728,3 +729,125 @@
         }
     }
 
+
+    /// The `Net::Allowlist` entries (`Net` itself has no `PartialEq`).
+    fn net_hosts(net: &Net) -> Vec<String> {
+        match net {
+            Net::Allowlist(hosts) => hosts.clone(),
+            other => panic!("expected Net::Allowlist, got {other:?}"),
+        }
+    }
+
+    fn local(json: &str) -> LocalEndpoints {
+        LocalEndpoints::parse(Some(json)).expect("valid declaration")
+    }
+
+    const SEARX: &str = "https://searx.example.org/search";
+    const EMBED: &str = "http://embed.example.org:11434/v1/embeddings";
+
+    #[test]
+    fn local_endpoints_reach_the_net_policy_and_the_worker_env_verbatim() {
+        let e = web_research_entry(
+            PathBuf::from("/bin/w"),
+            SEARX,
+            &[".docs.example.org".into()],
+            &local(r#"["127.0.0.1:18711"]"#),
+        );
+        assert_eq!(
+            net_hosts(&e.policy.net),
+            ["searx.example.org:443", ".docs.example.org:443", "127.0.0.1:18711"]
+        );
+        assert!(e.policy.env.contains(&(
+            "KASTELLAN_WEB_LOCAL_ENDPOINTS".into(),
+            r#"["127.0.0.1:18711"]"#.into()
+        )));
+    }
+
+    #[test]
+    fn with_no_local_endpoints_the_entry_is_byte_identical_to_before() {
+        let e = web_research_entry(
+            PathBuf::from("/bin/w"),
+            SEARX,
+            &[".docs.example.org".into()],
+            &LocalEndpoints::default(),
+        );
+        assert_eq!(
+            net_hosts(&e.policy.net),
+            ["searx.example.org:443", ".docs.example.org:443"]
+        );
+        assert_eq!(
+            e.policy.env,
+            vec![
+                (ENDPOINT_ENV.to_string(), SEARX.to_string()),
+                (
+                    "KASTELLAN_WEB_RESEARCH_ALLOWLIST".to_string(),
+                    r#"[".docs.example.org"]"#.to_string()
+                ),
+            ]
+        );
+    }
+
+    /// Every deployment variant `resolve` can choose, as the flags that select
+    /// it. On macOS the micro-VM flag is never read, so those rows repeat the
+    /// host entries there.
+    const VARIANT_FLAGS: &[&[&str]] = &[
+        &[],
+        &["KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"],
+        &["KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"],
+        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM"],
+        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"],
+        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"],
+    ];
+
+    fn resolve_with_local(flags: &[&str], declared: &str) -> Resolution {
+        let get_env = |k: &str| match k {
+            LOCAL_ENDPOINTS_ENV => Some(declared.to_string()),
+            BIN_ENV => Some("/opt/web-research".to_string()),
+            ENDPOINT_ENV => Some(SEARX.to_string()),
+            EMBED_ENDPOINT_ENV => Some(EMBED.to_string()),
+            _ => flags.contains(&k).then(|| "1".to_string()),
+        };
+        let exists = |_p: &Path| true;
+        let allowlist = |_t: &str| domain_rows(&["searx.example.org", "embed.example.org"]);
+        WebResearchManifest.resolve(&ctx(&get_env, &exists, &allowlist))
+    }
+
+    #[test]
+    fn a_declared_key_reaches_every_variant_resolve_can_choose() {
+        for flags in VARIANT_FLAGS {
+            match resolve_with_local(flags, r#"["127.0.0.1:18711"]"#) {
+                Resolution::Register(e) => {
+                    let hosts = net_hosts(&e.policy.net);
+                    assert_eq!(
+                        hosts.last().map(String::as_str),
+                        Some("127.0.0.1:18711"),
+                        "{flags:?}: {hosts:?}"
+                    );
+                    assert!(
+                        e.policy.env.contains(&(
+                            LOCAL_ENDPOINTS_ENV.into(),
+                            r#"["127.0.0.1:18711"]"#.into()
+                        )),
+                        "{flags:?}: {:?}",
+                        e.policy.env
+                    );
+                }
+                other => panic!("{flags:?}: expected Register, got {}", outcome_label(&other)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_key_leaves_the_tool_unregistered_and_says_why() {
+        for flags in VARIANT_FLAGS {
+            match resolve_with_local(flags, r#"["kb.lan:8080"]"#) {
+                Resolution::Misconfigured { detail } => {
+                    assert!(detail.contains("kb.lan:8080"), "{flags:?}: {detail}");
+                    assert!(detail.contains(LOCAL_ENDPOINTS_ENV), "{flags:?}: {detail}");
+                }
+                other => {
+                    panic!("{flags:?}: expected Misconfigured, got {}", outcome_label(&other))
+                }
+            }
+        }
+    }
