@@ -476,6 +476,7 @@ pub fn assemble_registry(
                     let (live, withheld) = crate::workers::endpoint_guard::partition_dead_rows(
                         &of_declared_kind,
                         &dead_net_entries,
+                        !local_endpoints.is_empty(),
                     );
                     if !withheld.is_empty() {
                         tracing::warn!(
@@ -499,12 +500,19 @@ pub fn assemble_registry(
                 for doc in m.tool_docs() {
                     docs.push(match &declared {
                         Some(Advertisement::Described(kind, entries)) => {
-                            AdvertisedTool::with_allowlist(doc, *kind, entries)
-                                .and_local_endpoints(&local_endpoints)
+                            AdvertisedTool::with_allowlist_and_local_endpoints(
+                                doc,
+                                *kind,
+                                entries,
+                                &local_endpoints,
+                            )
                         }
                         Some(Advertisement::Opaque(configured)) => {
-                            AdvertisedTool::with_opaque_allowlist(doc, *configured)
-                                .and_local_endpoints(&local_endpoints)
+                            AdvertisedTool::with_opaque_allowlist_and_local_endpoints(
+                                doc,
+                                *configured,
+                                &local_endpoints,
+                            )
                         }
                         None => AdvertisedTool::without_allowlist(doc),
                     });

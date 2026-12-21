@@ -47,8 +47,9 @@ enum FakeOutcome {
     /// #459 resolve-time broker-presence refuse.
     RegisterBrokerSearch,
     /// Register with these local endpoints (the env JSON) in BOTH
-    /// `policy.env` and `Net::Allowlist`, as the real web manifests do.
-    RegisterWithLocalEndpoints(&'static str),
+    /// `policy.env` and `Net::Allowlist`, after the `content` net entries, as
+    /// the real web manifests do.
+    RegisterWithLocalEndpoints { local: &'static str, content: &'static [&'static str] },
     Disabled,
     Misconfigured,
 }
@@ -113,13 +114,15 @@ impl WorkerManifest for FakeManifest {
                 ));
                 Resolution::Register(entry)
             }
-            FakeOutcome::RegisterWithLocalEndpoints(json) => {
+            FakeOutcome::RegisterWithLocalEndpoints { local: json, content } => {
                 let mut entry = crate::workers::shell_exec::shell_exec_entry(
                     PathBuf::from(format!("/fake/{}", self.name)),
                     &[],
                 );
                 let local = LocalEndpoints::parse(Some(json)).expect("valid declaration");
-                entry.policy.net = kastellan_sandbox::Net::Allowlist(local.net_entries());
+                let mut net: Vec<String> = content.iter().map(|e| e.to_string()).collect();
+                net.extend(local.net_entries());
+                entry.policy.net = kastellan_sandbox::Net::Allowlist(net);
                 crate::workers::web_fetch::push_local_endpoints_env(&mut entry.policy.env, &local);
                 Resolution::Register(entry)
             }
@@ -923,13 +926,17 @@ fn the_cli_resolves_the_declared_kind_for_every_allowlist_worker() {
 /// The env JSON one declared local endpoint travels as.
 const ONE_LOCAL: &str = r#"["127.0.0.1:18711"]"#;
 
+/// The whole line for no host rows and [`ONE_LOCAL`].
+const NO_HOSTS_ONE_LOCAL: &str = "no public host is currently permitted; only these are reachable: \
+     over plain http (not https), these local addresses: `http://127.0.0.1:18711`";
+
 #[test]
 fn a_declared_local_endpoint_is_advertised_from_the_entrys_own_env() {
     let allowlist = |_t: &str| Vec::new();
     let ctx = test_ctx(&allowlist); // the daemon env carries nothing
     let m = FakeManifest {
         name: "domainy",
-        outcome: FakeOutcome::RegisterWithLocalEndpoints(ONE_LOCAL),
+        outcome: FakeOutcome::RegisterWithLocalEndpoints { local: ONE_LOCAL, content: &[] },
         allowlist: Some(AllowlistDecl { tool: "domainy", kind: EntryKind::Domain }),
         advertise_doc: true,
     };
@@ -937,9 +944,28 @@ fn a_declared_local_endpoint_is_advertised_from_the_entrys_own_env() {
 
     assert_eq!(
         docs[0].allowed().expect("declared => advertised"),
-        "no public host is currently permitted; reachable over plain http (not https) at exactly \
-         these local addresses: `http://127.0.0.1:18711`"
+        NO_HOSTS_ONE_LOCAL
     );
+}
+
+#[test]
+fn a_dead_only_row_beside_a_local_endpoint_is_not_advertised() {
+    let allowlist = |_t: &str| domain_rows(&["localhost"]);
+    let ctx = forced_ctx(&allowlist);
+    let m = FakeManifest {
+        name: "domainy",
+        outcome: FakeOutcome::RegisterWithLocalEndpoints {
+            local: ONE_LOCAL,
+            content: &["localhost:443"],
+        },
+        allowlist: Some(AllowlistDecl { tool: "domainy", kind: EntryKind::Domain }),
+        advertise_doc: true,
+    };
+    let (reg, loaded, docs) = assemble_registry(&[&m], &ctx);
+
+    assert!(reg.lookup("domainy").is_some(), "the local endpoint keeps the tool alive");
+    assert_eq!(docs[0].allowed().expect("declared => advertised"), NO_HOSTS_ONE_LOCAL);
+    assert_eq!(loaded[0].allowlist_len, 1, "withholding is advertisement-only");
 }
 
 #[test]

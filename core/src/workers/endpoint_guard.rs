@@ -271,21 +271,27 @@ fn dead_entry_detail(
 /// Matching is by host: a dead net entry is a row plus (usually) `:port` from
 /// `allowlist_to_net_entries`, so [`host_of_entry`] maps it back to the row.
 ///
-/// If every row would be withheld, nothing is: `NetScreen::Warn` is by
-/// definition a PROPER subset (all-dead is `Refuse`, which skips registration),
-/// so an empty `live` means the net entries and the rows do not correspond —
-/// e.g. entries built from endpoint env vars rather than from the rows. In that
-/// case withholding all of them would flip the advertisement to "nothing is
-/// permitted", a stronger and probably false claim, so the rows pass through
-/// unfiltered.
+/// If every row would be withheld and `other_live_entries` is false, nothing
+/// is: `NetScreen::Warn` is by definition a PROPER subset (all-dead is
+/// `Refuse`, which skips registration), so an empty `live` means the net
+/// entries and the rows do not correspond — e.g. entries built from endpoint
+/// env vars rather than from the rows. In that case withholding all of them
+/// would flip the advertisement to "nothing is permitted", a stronger and
+/// probably false claim, so the rows pass through unfiltered.
+///
+/// That proper-subset premise says nothing about the row-derived entries when
+/// the net list also holds a live entry that no row produced (a declared local
+/// endpoint): the screen can `Warn` with every row dead. `other_live_entries`
+/// says so, and then every dead row is withheld, leaving `live` empty.
 pub(crate) fn partition_dead_rows(
     rows: &[String],
     dead_net_entries: &[String],
+    other_live_entries: bool,
 ) -> (Vec<String>, Vec<String>) {
     let dead_hosts: Vec<&str> = dead_net_entries.iter().map(|e| host_of_entry(e)).collect();
     let (withheld, live): (Vec<String>, Vec<String>) =
         rows.iter().cloned().partition(|r| dead_hosts.contains(&r.as_str()));
-    if live.is_empty() && !rows.is_empty() {
+    if live.is_empty() && !rows.is_empty() && !other_live_entries {
         return (rows.to_vec(), Vec::new());
     }
     (live, withheld)
@@ -300,7 +306,7 @@ mod tests {
         // The planner must not be told `localhost` is reachable when the screen
         // has just computed that it is not — that invents the failure #533 fixes.
         let rows = vec!["example.org".to_string(), "localhost".to_string()];
-        let (live, withheld) = partition_dead_rows(&rows, &["localhost:443".to_string()]);
+        let (live, withheld) = partition_dead_rows(&rows, &["localhost:443".to_string()], false);
         assert_eq!(live, vec!["example.org".to_string()], "live row survives");
         assert_eq!(withheld, vec!["localhost".to_string()], "dead row withheld");
     }
@@ -313,7 +319,7 @@ mod tests {
         // advertisement to "nothing is permitted" — a stronger claim than the
         // screen supports, and probably false.
         let rows = vec!["example.org".to_string()];
-        let (live, withheld) = partition_dead_rows(&rows, &["example.org:443".to_string()]);
+        let (live, withheld) = partition_dead_rows(&rows, &["example.org:443".to_string()], false);
         assert_eq!(live, rows, "all-withheld degrades to withholding nothing");
         assert!(withheld.is_empty(), "and reports nothing withheld: {withheld:?}");
     }
@@ -321,7 +327,7 @@ mod tests {
     #[test]
     fn an_empty_screen_withholds_nothing() {
         let rows = vec!["example.org".to_string()];
-        let (live, withheld) = partition_dead_rows(&rows, &[]);
+        let (live, withheld) = partition_dead_rows(&rows, &[], false);
         assert_eq!(live, rows);
         assert!(withheld.is_empty());
     }
@@ -619,5 +625,15 @@ mod tests {
             }
             other => panic!("expected Refuse, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn every_row_dead_beside_another_live_entry_withholds_every_row() {
+        // A declared local endpoint keeps the screen at `Warn` while every row
+        // is dead; passing the rows through would advertise a dead host.
+        let rows = vec!["localhost".to_string()];
+        let (live, withheld) = partition_dead_rows(&rows, &["localhost:443".to_string()], true);
+        assert!(live.is_empty(), "{live:?}");
+        assert_eq!(withheld, vec!["localhost".to_string()]);
     }
 }
