@@ -104,16 +104,16 @@ class ClusterTest(unittest.TestCase):
         self.assertFalse(self.cluster(run).running())
         self.assertEqual(run.calls, [])
 
-    def stop_with_pid_file(self, run):
+    def stop_with_pid_file(self, run, text="4242\n", exe=lambda pid: "/usr/bin/other"):
         """What `stop` returns or raises, and how long it slept."""
-        (self.data / "postmaster.pid").write_text("4242\n")
+        (self.data / "postmaster.pid").write_text(text)
         clock = [0.0]
 
         def sleep(seconds):
             clock[0] += seconds
 
         try:
-            return self.cluster(run).stop(sleep=sleep, now=lambda: clock[0]), clock[0]
+            return self.cluster(run).stop(sleep=sleep, now=lambda: clock[0], exe=exe), clock[0]
         except PgError as error:
             return error, clock[0]
 
@@ -135,6 +135,33 @@ class ClusterTest(unittest.TestCase):
             self.assertRegex(str(error), "may still be running.*nothing was signalled.*kbench down")
             self.assertEqual(slept, 30)
             self.assertEqual(set(names()), {"psql"})
+
+    def test_a_pid_file_left_by_a_crash_is_told_from_a_server_that_does_not_answer(self):
+        def unreadable(pid):
+            raise PermissionError
+
+        def silent():
+            return Runner(self.data, running=False)
+
+        asked = []
+        for text in ("4242\n/data\n", "-4242\n"):  # a single-user server writes its pid with a minus
+            run = silent()
+            got = self.stop_with_pid_file(run, text, lambda pid: asked.append(pid))
+            self.assertEqual(got, ("not running (stale postmaster.pid)", 1))
+            self.assertEqual(run.names(), ["psql", "psql"])  # nobody answered in between
+        self.assertEqual(set(asked), {4242})
+        for text, exe in (("", lambda pid: None), ("x\n", lambda pid: None), ("0\n", lambda pid: None),
+                          ("4242\n", unreadable), ("4242\n", lambda pid: "/usr/bin/other")):
+            error, slept = self.stop_with_pid_file(silent(), text, exe)
+            self.assertRegex(str(error), "may still be running", repr(text))
+            self.assertEqual(slept, 30)
+
+    def test_another_dead_pid_each_time_is_no_proof(self):
+        def exe(pid):
+            (self.data / "postmaster.pid").write_text("{}\n".format(pid + 1))
+
+        error, slept = self.stop_with_pid_file(Runner(self.data, running=False), exe=exe)
+        self.assertRegex(str(error), "may still be running")
 
     def test_another_server_on_the_socket_is_reported_at_once_and_not_signalled(self):
         run = Runner("/other")

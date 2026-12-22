@@ -19,7 +19,7 @@ unproven: [note of 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first
   `localmail` program itself (not a wrapper). Its embedding model must be in `~/.cache/fastembed`; the first `up`
   copies it (about 1.2 GB).
 - A model server that speaks the OpenAI chat API, and the guard's server if the settings name one. kbench starts
-  neither.
+  neither. `up` refuses if one of them gives no HTTP answer within five seconds; any status counts as an answer.
 - On Ubuntu 24.04 and later, the bubblewrap AppArmor profile (`CLAUDE.md`, "Linux host setup").
 - The settings file.
 
@@ -119,8 +119,12 @@ that is too busy to answer in time lets text through unscreened, for the live ag
 
 **`--stop-live` stops the live agent for the whole run, so it needs the operator's decision each time.** It stops
 `kastellan-core.service` and nothing else, after arming a systemd timer (`kbench-restore-live`) that starts it again
-after ten hours in case kbench is killed. `down` starts it, waits for it, removes the timer and compares the config
-files. It is Linux-only.
+after ten hours in case kbench is killed. If there is no such unit, or the timer is not active once armed, `up`
+refuses and stops nothing. `down` starts the core and counts it as back only when it is active twice, three seconds
+apart, with the same process id; then it removes the timer and compares the config files. Otherwise the timer stays.
+It is Linux-only.
+
+An installed live daemon that runs outside its unit, started by hand for example, counts as a running live core too.
 
 ## Where things are
 
@@ -165,7 +169,8 @@ the answer is then `incomplete`, since the required value is missing.
 items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
 
 **Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
-core was running, so times are not comparable; that requests went through the tap; that the clean-up of the agent's
+core was running, or was found running at the end of a run that had stopped it, so times are not comparable; that
+this could not be found out; that requests went through the tap; that the clean-up of the agent's
 own L1 memory before a question could not be confirmed, so an earlier question may have influenced it.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
@@ -188,9 +193,12 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
   it does. Only SIGKILL or a power cut leaves things running. Never use `kill -9` on it.
 - **"the live core was stopped by kbench and is not back yet …"** as the last line of any `up`, `down`, `bench` or
   `status` means just that. After a successful `up --stop-live` it is expected. Otherwise run `kbench down`. The timer
-  starts the live core after ten hours in any case, but it does not stop the benchmark.
-- After a crash or a reboot, `down` can wait about 40 seconds and then report that a Postgres server may still be
-  running, because its pid file is left. The next `up` normally clears it.
+  starts the live core after ten hours in any case, but it does not stop the benchmark. `status` names the timer
+  whenever it is armed, also if another benchmark home armed it.
+- After a crash or a reboot, `down` finds the pid file Postgres left and says `not running (stale postmaster.pid)`.
+  If another process has that pid by then, it waits about 40 seconds and reports that a Postgres server may still be
+  running; the next `up` normally clears it.
+- "interrupted, but the instance is up" means that the signal came too late to undo `up`. Run `kbench down`.
 - To ask only the questions that have no record, start the same world in the same way and resume. For a run of seed 11
   made on 2026-12-22 beside the live core:
 

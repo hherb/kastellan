@@ -8,24 +8,37 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+from typing import Optional
 
-from .procs import private_home, replace_file
+from .procs import private_home, proc_exe, replace_file
 
 UNIT = "kastellan-core.service"
-_NET = "kbench-restore-live"
-_TIMER = _NET + ".timer"
+NET = "kbench-restore-live"
+_TIMER = NET + ".timer"
 _TIMEOUT_S = 20
 RECORD = "live.json"
 # A unit on its way up is one to stop and to bring back.
 _UP = ("active", "activating", "reloading")
+# Where `core/src/install/plan.rs` puts the daemon, relative to HOME.
+_PROGRAM = ".local/lib/kastellan/kastellan"
+# A core that crashes at every start is active for a moment too: it is back once it is still the same
+# process after this many seconds.
+_STEADY_S = 3
+_LOOK_AGAIN_S = 0.5
 
 
 class LiveError(Exception):
     """The live core could not be handled safely."""
+
+
+class NotArmed(LiveError):
+    """The timer that would restart the core could not be set. The core was not stopped."""
 
 
 class NoAnswer(LiveError):
@@ -64,12 +77,59 @@ def active(run) -> bool:
     return _word(run) in _UP
 
 
+def _main_pid(run) -> int:
+    pid = _systemctl(run, "show", UNIT, "-p", "MainPID", "--value").stdout.strip()
+    return int(pid) if pid.isdigit() else 0
+
+
+def loaded(run) -> bool:
+    """Whether there is such a unit. One that does not exist reads as inactive, like one that is stopped."""
+    word = _systemctl(run, "show", UNIT, "-p", "LoadState", "--value").stdout.strip()
+    if not word:
+        raise LiveError("could not tell whether there is a {}".format(UNIT))
+    return word == "loaded"
+
+
+def armed(run) -> Optional[bool]:
+    """Whether the timer that starts the live core is set, whoever set it; None if that cannot be told."""
+    try:
+        word = _systemctl(run, "is-active", _TIMER).stdout.strip()
+    except (OSError, LiveError):
+        return None
+    return word in _UP if word else None
+
+
+def daemons(home: Path, platform: str = sys.platform, listdir=os.listdir, exe=proc_exe) -> Optional[set]:
+    """The pids of processes that run the installed daemon, started by whatever; None where one cannot look.
+
+    Another user's processes cannot be read, and are not this user's agent.
+    """
+    if not platform.startswith("linux"):
+        return None
+    program, found = os.path.realpath(str(home / _PROGRAM)), set()
+    for name in listdir("/proc"):
+        try:
+            if name.isdigit() and exe(int(name)) == program:
+                found.add(int(name))
+        except OSError:
+            pass
+    return found
+
+
+def outside_unit(run, home: Path, sleep=time.sleep) -> set:
+    """The live daemons that are not the unit's process, so that stopping the unit leaves them running."""
+    first = (daemons(home) or set()) - {_main_pid(run)}
+    if not first:
+        return first
+    # A program the daemon is just starting is a copy of it for a moment, and the unit may just have restarted.
+    sleep(_LOOK_AGAIN_S)
+    return first & (daemons(home) or set()) - {_main_pid(run)}
+
+
 def state(run, config_dir: Path) -> dict:
     """How the live core and its config files are now. The one look into the config directory before a stop."""
     up = active(run)
-    pid = _systemctl(run, "show", UNIT, "-p", "MainPID", "--value").stdout.strip()
-    return {"active": up, "main_pid": int(pid) if pid.isdigit() else 0,
-            "config_sha256": _hashes(config_dir)}
+    return {"active": up, "main_pid": _main_pid(run), "config_sha256": _hashes(config_dir)}
 
 
 def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) -> None:
@@ -87,26 +147,26 @@ def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) 
         return
     private_home(p)
     replace_file(record, (json.dumps(found, sort_keys=True, indent=1) + "\n").encode("utf-8"), 0o600)
-    armed = False
+    is_armed = False
     try:
         # What an earlier net left behind would keep the name taken. With nothing there both fail.
-        _systemctl(run, "stop", _TIMER, _NET + ".service")
-        _systemctl(run, "reset-failed", _TIMER, _NET + ".service")
-        armed = _call(run, ["systemd-run", "--user", "--unit", _NET,
-                            "--on-active={}h".format(ceiling_hours),
-                            "systemctl", "--user", "start", UNIT]).returncode == 0
+        _systemctl(run, "stop", _TIMER, NET + ".service")
+        _systemctl(run, "reset-failed", _TIMER, NET + ".service")
+        done = _call(run, ["systemd-run", "--user", "--unit", NET, "--on-active={}h".format(ceiling_hours),
+                           "systemctl", "--user", "start", UNIT])
+        is_armed = done.returncode == 0 and armed(run) is True
     finally:
         # Nothing has been stopped yet, so there is nothing to remember, or to restore: the timer
         # may have been set even so, if the call was interrupted or did not end.
-        if not armed:
+        if not is_armed:
             try:
                 _systemctl(run, "stop", _TIMER)
             except (OSError, LiveError):
                 pass
             finally:
                 record.unlink()
-    if not armed:
-        raise LiveError("could not arm the safety net {}; {} was left running".format(_NET, UNIT))
+    if not is_armed:
+        raise NotArmed("could not arm the safety net {}; {} was left running".format(NET, UNIT))
     if _systemctl(run, "stop", UNIT).returncode != 0:
         raise LiveError("could not stop {}; run `kbench down` to restore it".format(UNIT))
 
@@ -153,28 +213,38 @@ def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
     if found is None:
         return ["{} cannot be read, so how {} was found is unknown; check it by hand, then remove "
                 "the file.".format(record, UNIT)]
+    up = not found["active"]
     try:
         problems, up = _start(run, wait_s, sleep, now) if found["active"] else ([], True)
         problems += _config_problems(found["config_sha256"], config_dir)
         if up:
             # Fails harmlessly when no timer was armed.
             _systemctl(run, "stop", _TIMER)
-            if _systemctl(run, "is-active", _TIMER).stdout.strip() in _UP:
+            word = _systemctl(run, "is-active", _TIMER).stdout.strip()
+            if word in _UP:
                 problems.append("the safety-net timer could not be stopped")
+            elif not word:
+                problems.append("could not tell whether the safety-net timer was stopped")
             record.unlink()
     except NoAnswer as error:
-        return (["{}; run `kbench down` again, or start {} by hand.".format(error, UNIT)]
+        by_hand = "" if up else ", or start {} by hand".format(UNIT)
+        return (["{}; run `kbench down` again{}.".format(error, by_hand)]
                 + _config_problems(found["config_sha256"], config_dir))
     return problems
 
 
 def _start(run, wait_s: float, sleep, now) -> tuple:
-    """(problems, whether the core is up)."""
+    """(problems, whether the core is up, and stays up)."""
     _systemctl(run, "start", UNIT)
     deadline = now() + wait_s
-    while _systemctl(run, "is-active", UNIT).stdout.strip() != "active":
+    before = 0
+    while True:
+        up = _systemctl(run, "is-active", UNIT).stdout.strip() == "active"
+        pid = _main_pid(run) if up else 0
+        if pid and pid == before:
+            return [], True
         if now() >= deadline:
-            return ["{} did not become active within {:g} seconds; run `kbench down` again, or start it "
-                    "by hand.".format(UNIT, wait_s)], False
-        sleep(1)
-    return [], True
+            return ["{} did not become and stay active within {:g} seconds; run `kbench down` again, or start "
+                    "it by hand.".format(UNIT, wait_s)], False
+        before = pid
+        sleep(_STEADY_S if pid else 1)

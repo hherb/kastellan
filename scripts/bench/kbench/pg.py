@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Mapping, Optional
 
+from .procs import proc_exe
+
 PROGRAMS = ("initdb", "pg_ctl", "psql", "createdb", "dropdb")
 _MARKER_DB = "kbench"
 _TIMEOUT_S = 60
@@ -111,17 +113,27 @@ class Cluster:
     def _pid_file(self) -> Path:
         return self._data / "postmaster.pid"
 
-    def stop(self, say=lambda line: None, sleep=time.sleep, now=time.monotonic) -> str:
+    def _dead_pid(self, exe) -> Optional[int]:
+        """The pid in `postmaster.pid` if no such process runs; None if one does, or if that is not clear."""
+        try:
+            first = self._pid_file().read_text(encoding="ascii").split("\n")[0].strip()
+            pid = abs(int(first))  # a server in single-user mode writes it with a minus
+            return pid if pid > 1 and exe(pid) is None else None
+        except (OSError, ValueError):
+            return None
+
+    def stop(self, say=lambda line: None, sleep=time.sleep, now=time.monotonic, exe=proc_exe) -> str:
         """Stop the server; what was done, in words.
 
         `pg_ctl stop` signals the pid in `postmaster.pid` whoever that is, so it is run only
         right after our own server has answered. One that is still starting gets some time to;
-        PgError if there may be a server that could not be stopped.
+        PgError if there may be a server that could not be stopped. After a crash the file names a
+        process that is gone: seen twice, a second apart and with no answer in between, that is enough.
         """
         if not self._data.is_dir():
             return "not running"
         deadline = now() + ANSWER_WAIT_S
-        waiting = False
+        waiting, dead = False, None
         while True:
             try:
                 self.check(timeout=_ANSWER_TIMEOUT_S)
@@ -131,6 +143,9 @@ class Cluster:
             except PgError:
                 if not self._pid_file().exists():
                     return "not running"
+            before, dead = dead, self._dead_pid(exe)
+            if dead is not None and dead == before:
+                return "not running (stale postmaster.pid)"
             if now() >= deadline:
                 raise PgError("a server may still be running on {}: postmaster.pid is present but nobody "
                               "answers; nothing was signalled; run `kbench down` again".format(self._data))

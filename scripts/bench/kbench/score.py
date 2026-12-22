@@ -67,6 +67,8 @@ def judge(record: dict, key: Key) -> str:
 
 NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
 BESIDE_LIVE = "live core was running; times are not comparable"
+LIVE_CAME_BACK = "the live core was found running at the end of the run; times are not comparable"
+LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not compare the times"
 TAPPED = "requests went through the recording proxy; times include it"
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
 _NUMBERS = ("seconds", "llm_calls", "dispatch_calls", "tool_calls")
@@ -149,6 +151,7 @@ def report(run_dir: Path) -> tuple:
     made = {name: run.get(name) for name in ("run_id", "world_key", "size", "split", "model", "live_mode",
                                              "commit", "dirty")}
     made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
+        + {True: [LIVE_CAME_BACK], None: [LIVE_UNKNOWN]}.get(run.get("live_at_end", False), []) \
         + ([TAPPED] if run.get("tap") else []) \
         + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)

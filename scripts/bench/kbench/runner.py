@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
-from . import audit, guard, instance, lifecycle, pg, world
+from . import audit, guard, instance, lifecycle, live, pg, world
 from .procs import replace_file, running
 
 SIZES = {"quick": {"mail": 3}, "all": {"mail": None}}  # how many questions per skill; None: every one
@@ -362,6 +362,22 @@ def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]
     return marker
 
 
+def _note_live(run_dir: Path, call) -> None:
+    """Record whether the live core runs at the end of a run that was to have the machine to itself.
+
+    The timer may have started it, or a person. Once it was seen running, a later look changes nothing.
+    """
+    described = json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8"))
+    if described["live_mode"] != "stop-live" and described["live_was_active"] is not False:
+        return
+    if described.get("live_at_end") is not True:
+        try:
+            described["live_at_end"] = live.active(call)
+        except (OSError, live.LiveError):
+            described["live_at_end"] = None
+        _write_json(run_dir / RUN_FILE, described)
+
+
 def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str, resume: bool, *,
         env: Mapping[str, str] = os.environ, call=subprocess.run, popen=subprocess.Popen,
         now=time.monotonic, sleep=time.sleep, clock=time.time, say=print) -> int:
@@ -395,24 +411,27 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
 
         ctx = Context(p.bin / "kastellan-cli", instance.cli_env(p, env), p.state, p.artifacts,
                       run_dir / AUDIT, call, say)
-        for number, q in enumerate(questions, 1):
-            record_file = run_dir / ANSWERS / (q.id + ".json")
-            title = "{}/{} {}: ".format(number, len(questions), q.id)
-            if record_file.exists():
-                say(title + "has a record; skipped")
-                continue
-            marker = _checked_marker(p, found, call, env)
-            confirmed = settled(ctx, now, sleep)
-            empty_l1(ctx)
-            record = ask_one(q, ctx, popen, now, sleep)
-            if record["state"] != "completed":
-                try:
-                    _checked_marker(p, found, call, env)
-                except RunError as error:
-                    # Not the model's failure. Without a record, --resume asks the question again.
-                    raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
-                        q.id, error)) from None
-            record.update(marker=marker, l1_cleanup_confirmed=confirmed)
-            _write_json(record_file, record)
-            say(title + "{state}, {seconds:.0f} s".format(**record))
+        try:
+            for number, q in enumerate(questions, 1):
+                record_file = run_dir / ANSWERS / (q.id + ".json")
+                title = "{}/{} {}: ".format(number, len(questions), q.id)
+                if record_file.exists():
+                    say(title + "has a record; skipped")
+                    continue
+                marker = _checked_marker(p, found, call, env)
+                confirmed = settled(ctx, now, sleep)
+                empty_l1(ctx)
+                record = ask_one(q, ctx, popen, now, sleep)
+                if record["state"] != "completed":
+                    try:
+                        _checked_marker(p, found, call, env)
+                    except RunError as error:
+                        # Not the model's failure. Without a record, --resume asks the question again.
+                        raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
+                            q.id, error)) from None
+                record.update(marker=marker, l1_cleanup_confirmed=confirmed)
+                _write_json(record_file, record)
+                say(title + "{state}, {seconds:.0f} s".format(**record))
+        finally:
+            _note_live(run_dir, call)
     return 0

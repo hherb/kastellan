@@ -1,6 +1,7 @@
 """Starting the benchmark instance, stopping it, and saying what runs."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 from . import guard, instance, live, localmail, pg, tap, world
 from .procs import launch, replace_file, running, stop_pid
@@ -20,6 +22,9 @@ _PROCESSES = ("daemon", "tap", "serve")
 _SECRET_KEY = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL")
 _DAEMON_WAIT_S = 60
 _LOCK = "kbench.lock"
+_ANSWER_S = 5
+# The servers the daemon cannot do its work without, by the setting that names them.
+_SERVERS = ("KASTELLAN_LLM_LOCAL_URL", "KASTELLAN_LLM_GUARD_URL")
 
 
 class Refused(Exception):
@@ -76,6 +81,58 @@ def registry_tools(state: Path) -> Optional[list]:
     return found
 
 
+def answers(url: str, timeout: float = _ANSWER_S) -> bool:
+    """Whether an HTTP server is at this address. Any status will do: it is there."""
+    parts = urlsplit(url)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = kind(parts.hostname, parts.port, timeout=timeout)
+    try:
+        connection.request("GET", parts.path or "/", headers={"Connection": "close"})
+        connection.getresponse()
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+    return True
+
+
+def _check_servers(settings: Mapping[str, str]) -> None:
+    for key in _SERVERS:
+        if not settings.get(key):
+            continue
+        try:
+            shown = tap.origin(settings[key])  # without a credential
+        except ValueError as error:
+            raise Refused("{}: {}".format(key, error)) from None
+        if not answers(settings[key]):
+            raise Refused("{}: the server at {} does not answer within {} seconds; kbench does not start "
+                          "it".format(key, shown, _ANSWER_S))
+
+
+def _check_live(live_mode: Optional[str], run, env: Mapping[str, str], say) -> Optional[bool]:
+    """Whether the live core runs, as `_live_active`, once the mode chosen is one that can work."""
+    home = Path(env["HOME"])
+    active, processes = _live_active(run), live.daemons(home)
+    if processes is None:
+        say("a live daemon that no unit runs cannot be looked for on this system")
+    if live_mode == "stop-live":
+        try:
+            if not live.loaded(run):
+                raise Refused("there is no {} to stop".format(live.UNIT))
+            others = live.outside_unit(run, home)
+        except (OSError, live.LiveError) as error:
+            raise Refused("--stop-live needs the systemd user manager: {}".format(error)) from None
+        if others:
+            raise Refused("a live daemon (pid {}) is not run by {}, so --stop-live cannot stop it".format(
+                ", ".join(map(str, sorted(others))), live.UNIT))
+    if processes and active is False:
+        active = True
+    if active is not False and live_mode is None:
+        raise Refused("the live core {}; choose --stop-live or --beside-live".format(
+            "is running" if active else "may be running"))
+    return active
+
+
 def _live_active(run) -> Optional[bool]:
     """Whether the operator's live core runs; None where that cannot be told."""
     try:
@@ -128,8 +185,13 @@ def _alone(p: instance.Paths):
         os.close(handle)
 
 
+def is_up(p: instance.Paths) -> bool:
+    """Whether an `up` came to its end and its daemon runs."""
+    return (p.run / INSTANCE_FILE).exists() and running(p, "daemon") is not None
+
+
 def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: Path, live_mode: Optional[str],
-              run, env: Mapping[str, str]) -> tuple:
+              run, env: Mapping[str, str], say) -> tuple:
     """Everything `up` can refuse before it changes anything: (settings, whether live is active)."""
     if (p.run / live.RECORD).exists():
         raise Refused("the live core was stopped by an earlier `up`; run `kbench down` first")
@@ -156,11 +218,7 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
     lacking = pg.missing_programs(pg_bin)
     if lacking:
         raise Refused("{} lacks {}; set KBENCH_PG_BIN".format(pg_bin, ", ".join(lacking)))
-    active = _live_active(run)
-    if active is not False and live_mode is None:
-        raise Refused("the live core {}; choose --stop-live or --beside-live".format(
-            "is running" if active else "may be running"))
-    return settings, active
+    return settings, _check_live(live_mode, run, env, say)
 
 
 def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[str], bin_src: Path,
@@ -174,13 +232,14 @@ def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[
     instance.assert_isolated(p, env)
     instance.assert_not_source(p, REPO)
     with guard.interrupts(), _alone(p):
-        settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env)
+        settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env, say)
         if use_tap:
             try:
                 tap.origin(settings.get("KASTELLAN_LLM_LOCAL_URL", ""))
             except ValueError as error:
                 raise Refused("--tap needs KASTELLAN_LLM_LOCAL_URL in {}: {}".format(
                     settings_path, error)) from None
+        _check_servers(settings)
         return _bring_up(p, world_dir, settings, model, bin_src, live_mode, active, run, env, say, use_tap)
 
 
@@ -198,7 +257,10 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
     try:
         if active is not False and live_mode == "stop-live":
             begin("stopping the live core")
-            live.stop(p, run, instance.live_config_dir(env))
+            try:
+                live.stop(p, run, instance.live_config_dir(env))
+            except live.NotArmed as error:
+                raise Refused(str(error)) from None
         begin("binaries, prompts and seeds")
         digests = instance.copy_binaries(bin_src, p.bin)
         for source, target in ((REPO / "prompts", p.prompts), (REPO / "seeds", p.seeds)):
@@ -253,6 +315,8 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
         }
         replace_file(p.run / INSTANCE_FILE, (json.dumps(found, indent=1) + "\n").encode("utf-8"), 0o600)
         return found
+    except Refused:
+        raise  # nothing was started or stopped
     except BaseException as error:
         # An interrupt too: nothing may be left running that the operator was not told of.
         problems = _undo(p, step, run, env, guard.quiet(say))
@@ -353,6 +417,9 @@ def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> li
     lines.append("world: {}".format(server.marker() or "none"))
     active = _live_active(run)
     lines.append("live core: {}".format({True: "active", False: "not active", None: "cannot tell"}[active]))
+    if live.armed(run):
+        lines.append("the timer {} is armed: it will start the live core. `kbench down` removes it, with the "
+                     "KBENCH_HOME of the `up` that stopped the core".format(live.NET))
     if leftover(p):
         lines.append(leftover(p))
     return lines

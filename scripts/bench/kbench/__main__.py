@@ -244,7 +244,10 @@ def main(argv=None) -> int:
         _complain("kbench {}: {}".format(args.command, failed))
         return 1
     except KeyboardInterrupt:
-        _complain("kbench {}: interrupted".format(args.command))
+        # A signal that comes as `up` ends is raised after it: too late to undo anything.
+        still_up = args.command == "up" and lifecycle.is_up(instance.paths(os.environ))
+        _complain("kbench {}: interrupted{}".format(
+            args.command, ", but the instance is up; `kbench down` stops it" if still_up else ""))
         return 130
     except Exception:
         # Printed here rather than by Python, which would print it after the line below.

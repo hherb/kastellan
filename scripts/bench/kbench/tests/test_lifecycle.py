@@ -7,7 +7,9 @@ import io
 import json
 import os
 import signal
+import socket
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -108,6 +110,12 @@ class Outside(Case):
         self.handlers = {}
         self.patch(lifecycle.world, "verify", lambda world_dir: self.unsound)
         self.patch(lifecycle.localmail, "wait_port_free", lambda number: None)
+        self.daemons, self.load, self.timer, self.asked = set(), "loaded", "inactive", []
+        self.silent, self.arms = (), True
+        self.patch(live, "_STEADY_S", 0)
+        self.patch(live, "_LOOK_AGAIN_S", 0)
+        self.patch(live, "daemons", lambda home: self.daemons)
+        self.patch(lifecycle, "answers", lambda url: self.asked.append(url) or url not in self.silent)
         self.patch(live, "stop", functools.partial(live.stop, which=lambda name: "/bin/" + name))
         self.patch(signal, "signal", self.set_handler)
 
@@ -134,7 +142,15 @@ class Outside(Case):
                 self.active = "active"
             if "is-active" in argv:
                 timer = argv[3] != live.UNIT
-                return CompletedProcess(argv, 0, "inactive\n" if timer else self.active + "\n", "")
+                return CompletedProcess(argv, 0, (self.timer if timer else self.active) + "\n", "")
+            if "LoadState" in argv:
+                return CompletedProcess(argv, 0, self.load + "\n", "")
+            if "MainPID" in argv:
+                return CompletedProcess(argv, 0, "55\n" if self.active == "active" else "0\n", "")
+            if argv[2] == "stop" and argv[3] != live.UNIT:
+                self.timer = "inactive"
+        if argv[0] == "systemd-run" and self.arms:
+            self.timer = "active"
         return CompletedProcess(argv, 2 if Path(argv[0]).name == "psql" else 0, "", "")
 
     def up(self, mode, say=None):
@@ -172,6 +188,42 @@ class RefusalTest(Outside):
     def test_an_active_or_unknown_live_core_needs_a_choice_and_is_not_touched(self):
         for self.active in ("active", ""):
             self.refused("--beside-live", mode=None)
+
+    def test_stop_live_without_the_unit_is_refused(self):
+        for self.load, self.active in (("not-found", "inactive"), ("masked", "inactive")):
+            self.refused("there is no kastellan-core.service to stop", "stop-live")
+        self.load = ""
+        self.refused("could not tell", "stop-live")
+
+    def test_a_live_daemon_outside_its_unit_counts_as_running(self):
+        self.active, self.daemons = "inactive", {4242}
+        self.refused("the live core is running.*--beside-live", mode=None)
+        self.refused("4242.*not run by kastellan-core.service", "stop-live")
+        self.active, self.daemons = "active", {55, 4242}  # the unit's own, and another
+        self.refused("4242.*not run by kastellan-core.service", "stop-live")
+
+    def test_a_server_that_does_not_answer_is_refused_before_anything_changes(self):
+        model, guarding = "http://me:hush@127.0.0.1:1/v1", "http://127.0.0.1:2/v1"
+        self.settings.write_text("KASTELLAN_LLM_LOCAL_URL={}\nKASTELLAN_LLM_GUARD_URL={}\n".format(model, guarding))
+        for mode in ("stop-live", "beside-live"):
+            for url, key in ((model, "KASTELLAN_LLM_LOCAL_URL.*127.0.0.1:1"),
+                             (guarding, "KASTELLAN_LLM_GUARD_URL.*127.0.0.1:2")):
+                self.silent = (url,)
+                self.refused(key + ".*does not answer", mode)
+                with self.assertRaises(lifecycle.Refused) as refused:
+                    self.up(mode)
+                self.assertNotIn("hush", str(refused.exception))
+        self.silent = ()
+        self.settings.write_text("KASTELLAN_LLM_LOCAL_URL=http://h:x/\n")
+        self.refused("KASTELLAN_LLM_LOCAL_URL")
+
+    def test_a_safety_net_that_does_not_hold_is_refused_and_the_core_left_running(self):
+        self.arms = False
+        with self.assertRaisesRegex(lifecycle.Refused, "safety net"):
+            self.up("stop-live")
+        self.assertEqual(self.active, "active")
+        self.assertFalse(self.record().exists())
+        self.assertFalse(self.p.bin.exists())
 
     def test_missing_settings_name_the_allowed_keys(self):
         self.settings.unlink()
@@ -251,6 +303,43 @@ class RefusalTest(Outside):
         for act in (lifecycle.down, lifecycle.status):
             with self.assertRaises(IsolationError):
                 act(paths(env), self.run_fake, env=env)
+
+
+class AnswersTest(unittest.TestCase):
+    """The real look at a server, on loopback."""
+
+    def serve(self, reply):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def once():
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            with connection:
+                connection.recv(4096)
+                if reply is None:
+                    ended.wait(5)
+                else:
+                    connection.sendall(reply)
+
+        ended = threading.Event()
+        thread = threading.Thread(target=once, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(ended.set)
+        return "http://u:p@127.0.0.1:{}/v1".format(server.getsockname()[1])
+
+    def test_any_status_is_an_answer_and_nothing_else_is(self):
+        for status in (200, 401, 404, 500):
+            self.assertTrue(lifecycle.answers(self.serve(
+                "HTTP/1.1 {} X\r\nContent-Length: 0\r\n\r\n".format(status).encode("ascii"))))
+        self.assertFalse(lifecycle.answers(self.serve(b"SSH-2.0-x\r\n")))
+        self.assertFalse(lifecycle.answers(self.serve(None), timeout=0.2))
+        with socket.create_server(("127.0.0.1", 0)) as gone:
+            port = gone.getsockname()[1]
+        self.assertFalse(lifecycle.answers("http://127.0.0.1:{}/".format(port)))
 
 
 class FailureTest(Outside):
@@ -452,6 +541,14 @@ class TapTest(Outside):
         self.assertIn("live core: active", lifecycle.status(self.p, self.run_fake, env=self.env))
         self.assertEqual(self.down(), [])
 
+    def test_status_shows_an_armed_timer_whatever_the_home(self):
+        said = "\n".join(lifecycle.status(self.p, self.run_fake, env=self.env))
+        self.assertNotIn("kbench-restore-live", said)
+        self.timer = "active"
+        self.assertFalse(self.record().exists())
+        said = "\n".join(lifecycle.status(self.p, self.run_fake, env=self.env))
+        self.assertRegex(said, "kbench-restore-live is armed.*KBENCH_HOME")
+
     def test_down_stops_it_after_the_daemon(self):
         self.up()
         self.assertEqual(self.down(), [])
@@ -588,6 +685,20 @@ class CommandLineTest(Case):
             self.assertEqual(len(said), 1 if line else 0)
             if line:
                 self.assertIn(line, said[0])
+
+    def test_an_interrupt_just_as_up_succeeded_says_that_the_instance_is_up(self):
+        self.p.run.mkdir(parents=True)
+        for is_up in (True, False):
+            if is_up:
+                (self.p.run / lifecycle.INSTANCE_FILE).write_text("{}")
+            else:
+                (self.p.run / lifecycle.INSTANCE_FILE).unlink()
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {"HOME": str(self.h), "KBENCH_HOME": str(self.p.home)}), \
+                    mock.patch.object(__main__, "_up", mock.Mock(side_effect=KeyboardInterrupt)), \
+                    mock.patch.object(lifecycle, "running", lambda p, name: 77), redirect_stderr(err):
+                self.assertEqual(__main__.main(["up", "--seed", "1"]), 130)
+            self.assertEqual("the instance is up; `kbench down` stops it" in err.getvalue(), is_up)
 
     def test_an_unexpected_error_shows_its_traceback_and_then_the_last_line(self):
         self.p.run.mkdir(parents=True)

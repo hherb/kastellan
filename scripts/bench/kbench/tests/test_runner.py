@@ -54,7 +54,7 @@ class Case(unittest.TestCase):
             made.mkdir(parents=True)
         self.clock = Clock()
         self.children, self.cli_calls, self.said, self.l1 = [], [], [], []
-        self.ids = 0
+        self.ids, self.live = 0, "inactive"
         self.on_cancel = lambda task_id: None
         self.ctx = self.context(self.call)
 
@@ -70,6 +70,9 @@ class Case(unittest.TestCase):
     def call(self, argv, **kwargs):
         """Stands in for `subprocess.run`, with an L1 store behind `memory l1`."""
         self.assertGreater(kwargs["timeout"], 0)
+        if argv[0] == "systemctl":
+            self.assertEqual(argv[2], "is-active")
+            return CompletedProcess(argv, 0, self.live + "\n" if self.live else "", "")
         if argv[0] == "git":
             return CompletedProcess(argv, 0, "abc\n" if "rev-parse" in argv else " M f\n", "")
         args = argv[1:]
@@ -591,6 +594,34 @@ class RunTest(Case):
         self.write_instance(live_was_active=False)
         with self.assertRaisesRegex(lifecycle.Refused, "live_was_active was True, now it is False"):
             self.go(resume=True)
+
+    def live_at_end(self):
+        return json.loads((self.dir / "run.json").read_text()).get("live_at_end", "absent")
+
+    def test_a_live_core_found_running_at_the_end_of_a_stop_live_run_is_recorded(self):
+        self.write_instance(live_mode="stop-live")
+        for word, wanted in (("inactive", False), ("active", True), ("", None)):
+            self.live, self.dir = word, self.runs / ("end-" + word)
+            self.go()
+            self.assertIs(self.live_at_end(), wanted)
+            made, reasons = score.report(self.dir)
+            self.assertEqual(reasons, [])
+            self.assertEqual(score.LIVE_CAME_BACK in made["notices"], wanted is True)
+            self.assertEqual(score.LIVE_UNKNOWN in made["notices"], wanted is None)
+
+    def test_once_found_running_it_stays_recorded_and_so_does_a_run_that_was_cut_short(self):
+        self.write_instance(live_mode="stop-live")
+        self.live, self.markers = "active", [WORLD, WORLD, "s6-x"]
+        with self.assertRaises(RunError):
+            self.go()
+        self.assertIs(self.live_at_end(), True)
+        self.live = "inactive"
+        self.go(resume=True)
+        self.assertIs(self.live_at_end(), True)
+
+    def test_beside_a_running_live_core_nobody_asks(self):
+        self.go()
+        self.assertEqual(self.live_at_end(), "absent")
 
     def test_a_run_through_the_tap_says_so_and_resume_refuses_a_change(self):
         self.go()

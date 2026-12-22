@@ -16,6 +16,7 @@ UNIT = "kastellan-core.service"
 STOP = ["systemctl", "--user", "stop", UNIT]
 START = ["systemctl", "--user", "start", UNIT]
 TIMER_STOP = ["systemctl", "--user", "stop", "kbench-restore-live.timer"]
+TIMER_ASKED = ["systemctl", "--user", "is-active", "kbench-restore-live.timer"]
 NET = ["kbench-restore-live.timer", "kbench-restore-live.service"]
 CLEAR = [["systemctl", "--user", "stop"] + NET, ["systemctl", "--user", "reset-failed"] + NET]
 
@@ -34,9 +35,10 @@ def which(name):
 
 class Recorder:
     """A tiny fake of the user manager, `subprocess.run`-shaped."""
+    load, stops_timer = "loaded", True
 
-    def __init__(self, word="active", starts=True, fail=(), on_call=None, timer="inactive"):
-        self.timer = timer
+    def __init__(self, word="active", starts=True, fail=(), on_call=None, timer="inactive", arms=True):
+        self.timer, self.arms, self.pids = timer, arms, [4321]
         self.word, self.starts, self.fail, self.on_call = word, starts, fail, on_call
         self.calls = []
 
@@ -47,14 +49,21 @@ class Recorder:
             self.on_call(argv)
         verb = "arm" if argv[0] == "systemd-run" else argv[2]
         if verb == "is-active" and argv[-1].endswith(".timer"):
-            return CompletedProcess(argv, 0 if self.timer == "active" else 3, self.timer + "\n", "")
+            return CompletedProcess(argv, 0 if self.timer == "active" else 3, self.timer + "\n" if self.timer else "", "")
         if verb == "is-active":
             return CompletedProcess(argv, 0 if self.word == "active" else 3,
                                     self.word + "\n" if self.word else "", "")
         if verb == "show":
-            return CompletedProcess(argv, 0, "4321\n" if self.word == "active" else "0\n", "")
+            if "LoadState" in argv:
+                return CompletedProcess(argv, 0, self.load + "\n" if self.load else "", "")
+            pid = self.pids.pop(0) if len(self.pids) > 1 else self.pids[0]
+            return CompletedProcess(argv, 0, "{}\n".format(pid if self.word == "active" else 0), "")
         if verb in self.fail:
             return CompletedProcess(argv, 1, "", "boom")
+        if verb == "arm" and self.arms:
+            self.timer = "active"
+        if argv == TIMER_STOP and self.stops_timer:
+            self.timer = "inactive"
         if argv == STOP:
             self.word = "inactive"
         if argv == START and self.starts:
@@ -126,7 +135,8 @@ class StopTest(Case):
         self.assertEqual([c for c in rec.calls if c[0] == "systemd-run"], [
             ["systemd-run", "--user", "--unit", "kbench-restore-live", "--on-active=10h"] + START])
         self.assertEqual(rec.calls[-1], STOP)
-        self.assertEqual(rec.calls[-2][0], "systemd-run")
+        self.assertEqual([c[0] for c in rec.calls[-3:-1]], ["systemd-run", "systemctl"])
+        self.assertEqual(rec.calls[-2], TIMER_ASKED)
         self.assertEqual([saved for name, argv, saved in order if name == "systemd-run" or argv == STOP],
                          [True, True])
         self.assertTrue(json.loads(self.saved.read_text())["active"])
@@ -135,7 +145,7 @@ class StopTest(Case):
     def test_the_ceiling_is_passed_on(self):
         rec = Recorder()
         self.stop(rec, ceiling_hours=3)
-        self.assertIn("--on-active=3h", rec.calls[-2])
+        self.assertIn("--on-active=3h", rec.calls[-3])
 
     def test_on_an_inactive_unit_stops_nothing(self):
         rec = Recorder("inactive")
@@ -180,6 +190,15 @@ class StopTest(Case):
         self.assertNotIn(STOP, rec.calls)
         self.assertFalse(self.saved.exists())
 
+    def test_a_timer_that_is_not_active_after_arming_leaves_the_core_running(self):
+        for word in ("inactive", "failed", ""):
+            rec = Recorder(arms=False, timer=word)
+            with self.assertRaisesRegex(live.NotArmed, "safety net.*left running"):
+                self.stop(rec)
+            self.assertNotIn(STOP, rec.calls)
+            self.assertEqual(rec.calls[-1], TIMER_STOP)
+            self.assertFalse(self.saved.exists())
+
     def test_a_missing_systemd_run_leaves_things_as_found(self):
         def missing(argv):
             if argv[0] == "systemd-run":
@@ -194,7 +213,7 @@ class StopTest(Case):
     def test_an_older_safety_net_is_cleared_before_the_new_one(self):
         rec = Recorder()
         self.stop(rec)
-        self.assertEqual(rec.calls[-4:-2], CLEAR)
+        self.assertEqual(rec.calls[-5:-3], CLEAR)
         # With nothing left over both commands fail, which is no matter.
         self.assertEqual(self.restore(rec), [])
         self.stop(Recorder(fail=("reset-failed",)))
@@ -265,13 +284,44 @@ class RestoreTest(Case):
 
     def test_reports_a_timer_that_is_still_armed_and_carries_on(self):
         rec = self.stopped()
-        rec.timer = "active"
+        rec.stops_timer = False
         (self.cfg / "env").write_text("CONTENT-TWO")
         self.assertEqual(self.restore(rec), [
             "The config file env changed.", "the safety-net timer could not be stopped"])
         self.assertEqual(rec.calls[-1],
                          ["systemctl", "--user", "is-active", "kbench-restore-live.timer"])
         self.assertFalse(self.saved.exists())
+
+    def test_no_answer_about_the_timer_is_not_read_as_stopped(self):
+        rec = self.stopped()
+        rec.on_call = lambda argv: setattr(rec, "timer", "")
+        self.assertEqual(self.restore(rec), ["could not tell whether the safety-net timer was stopped"])
+
+    def test_a_crash_loop_is_not_taken_for_a_core_that_is_back(self):
+        rec = self.stopped()
+        rec.pids = list(range(100, 400))  # another process at every look
+        problems = self.restore(rec)
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], "did not become and stay active within 60 seconds")
+        self.assertNotIn(TIMER_STOP, rec.calls)
+        self.assertTrue(self.saved.exists())
+
+    def test_one_restart_is_waited_out(self):
+        rec = self.stopped()
+        rec.pids = [100, 101, 102, 102]
+        self.assertEqual(self.restore(rec), [])
+        self.assertGreaterEqual(self.clock.t, 4)
+        self.assertFalse(self.saved.exists())
+
+    def test_starting_it_by_hand_is_advised_only_if_it_is_not_running(self):
+        by_hand = "start {} by hand".format(UNIT)
+        for hanging, advised in ((START, True), (TIMER_STOP, False), (TIMER_ASKED, False)):
+            rec = self.stopped()
+            rec.on_call = hangs_on(hanging)
+            problems = self.restore(rec)
+            self.assertIn("run `kbench down` again", problems[0])
+            self.assertEqual(by_hand in problems[0], advised, hanging)
+            self.saved.unlink()
 
     def test_a_call_that_hangs_is_a_problem_and_keeps_the_record_and_the_safety_net(self):
         is_active = ["systemctl", "--user", "is-active", UNIT]
@@ -308,7 +358,7 @@ class RestoreTest(Case):
         rec.starts = False
         problems = self.restore(rec)
         self.assertEqual(len(problems), 1)
-        self.assertIn("did not become active within 60 seconds", problems[0])
+        self.assertIn("did not become and stay active within 60 seconds", problems[0])
         self.assertGreaterEqual(self.clock.t, 60)
         self.assertNotIn(TIMER_STOP, rec.calls)
         self.assertTrue(self.saved.exists())
@@ -328,6 +378,40 @@ class RestoreTest(Case):
         rec = Recorder()
         self.assertEqual(self.restore(rec), [])
         self.assertEqual(rec.calls, [])
+
+
+class LooksTest(Case):
+    def test_whether_there_is_such_a_unit(self):
+        for word, wanted in (("loaded", True), ("not-found", False), ("masked", False)):
+            rec = Recorder()
+            rec.load = word
+            self.assertEqual(live.loaded(rec), wanted)
+        rec.load = ""
+        with self.assertRaises(live.LiveError):
+            live.loaded(rec)
+
+    def test_whether_the_timer_is_armed(self):
+        for word, wanted in (("active", True), ("inactive", False), ("", None)):
+            self.assertIs(live.armed(Recorder(timer=word)), wanted)
+
+        def missing(argv):
+            raise FileNotFoundError(argv[0])
+
+        self.assertIsNone(live.armed(Recorder(on_call=missing)))
+
+    def test_a_daemon_is_known_by_its_program_whatever_the_unit_says(self):
+        exes = {"1": PermissionError("not yours"), "77": "/h/.local/lib/kastellan/kastellan", "78": "/b/kastellan",
+                "79": None, "80": "/h/.local/lib/kastellan/kastellan"}
+
+        def exe(pid):
+            found = exes[str(pid)]
+            if isinstance(found, Exception):
+                raise found
+            return found
+
+        got = live.daemons(Path("/h"), platform="linux", listdir=lambda path: ["self", "meminfo"] + sorted(exes), exe=exe)
+        self.assertEqual(got, {77, 80})
+        self.assertIsNone(live.daemons(Path("/h"), platform="darwin", listdir=None, exe=None))
 
 
 if __name__ == "__main__":
