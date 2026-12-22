@@ -143,5 +143,7 @@ def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
     if up:
         # Fails harmlessly when no timer was armed.
         _systemctl(run, "stop", _TIMER + ".timer")
+        if _systemctl(run, "is-active", _TIMER + ".timer").stdout.strip() in _UP:
+            problems.append("the safety-net timer could not be stopped")
         record.unlink()
     return problems

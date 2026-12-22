@@ -23,7 +23,8 @@ def which(name):
 class Recorder:
     """A tiny fake of the user manager, `subprocess.run`-shaped."""
 
-    def __init__(self, word="active", starts=True, fail=(), on_call=None):
+    def __init__(self, word="active", starts=True, fail=(), on_call=None, timer="inactive"):
+        self.timer = timer
         self.word, self.starts, self.fail, self.on_call = word, starts, fail, on_call
         self.calls = []
 
@@ -33,6 +34,8 @@ class Recorder:
         if self.on_call:
             self.on_call(argv)
         verb = "arm" if argv[0] == "systemd-run" else argv[2]
+        if verb == "is-active" and argv[-1].endswith(".timer"):
+            return CompletedProcess(argv, 0 if self.timer == "active" else 3, self.timer + "\n", "")
         if verb == "is-active":
             return CompletedProcess(argv, 0 if self.word == "active" else 3,
                                     self.word + "\n" if self.word else "", "")
@@ -188,6 +191,16 @@ class RestoreTest(Case):
         self.assertEqual(self.restore(rec), [])
         self.assertNotIn(START, rec.calls)
         self.assertIn(TIMER_STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_reports_a_timer_that_is_still_armed_and_carries_on(self):
+        rec = self.stopped()
+        rec.timer = "active"
+        (self.cfg / "env").write_text("CONTENT-TWO")
+        self.assertEqual(self.restore(rec), [
+            "The config file env changed.", "the safety-net timer could not be stopped"])
+        self.assertEqual(rec.calls[-1],
+                         ["systemctl", "--user", "is-active", "kbench-restore-live.timer"])
         self.assertFalse(self.saved.exists())
 
     def test_reports_a_changed_config_file(self):

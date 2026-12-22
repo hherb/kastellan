@@ -41,6 +41,10 @@ class SettingsError(Exception):
     """A settings file, or a setting, that the benchmark will not use."""
 
 
+class StopError(Exception):
+    """A process of ours that would not die."""
+
+
 @dataclass(frozen=True)
 class Paths:
     home: Path
@@ -150,6 +154,8 @@ def read_settings(path: Path) -> dict:
         if not equals:
             raise SettingsError(where + ": expected KEY=value")
         _check_key(key, where)
+        if "\0" in value:
+            raise SettingsError(where + ": the value holds a NUL character")
         if key in settings:
             raise SettingsError("{}: the key {!r} is given twice".format(where, key))
         settings[key] = value
@@ -186,7 +192,11 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
     if mail is not None:
         env["KASTELLAN_MAIL_ENDPOINT"] = mail.url
         env["KASTELLAN_MAIL_TOKEN_FILE"] = str(mail.token_file)
-        env["KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA"] = json.dumps({"127.0.0.1": str(mail.ca_file)})
+        env["KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA"] = json.dumps({"127.0.0.1": str(mail.ca_file)},
+                                                                separators=(",", ":"))
+    for key, value in env.items():
+        if "\n" in value or "\0" in value:
+            raise SettingsError("the value of {} holds a newline or a NUL character".format(key))
     return env
 
 
@@ -242,51 +252,101 @@ def _replace(target: Path, data: bytes, mode: int) -> None:
 
 def proc_exe(pid: int, platform: str = sys.platform, readlink=os.readlink,
              run=subprocess.run) -> Optional[str]:
-    """The executable of a running process; None if there is none or it cannot be read."""
-    try:
-        if platform.startswith("linux"):
+    """The executable of a running process; None if there is no such process.
+
+    Any other failure to read it raises: unreadable is not the same as gone.
+    """
+    if platform.startswith("linux"):
+        try:
             exe = readlink("/proc/{}/exe".format(pid))
-            # The kernel's mark for a file replaced on disk; the process is still the same one.
-            suffix = " (deleted)"
-            return exe[:-len(suffix)] if exe.endswith(suffix) else exe
-        found = run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
-    except OSError:
-        return None
-    exe = found.stdout.strip()
-    if found.returncode != 0 or not exe:
-        return None
-    return os.path.realpath(exe) if os.path.isabs(exe) else exe
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        # The kernel's mark for a file replaced on disk; the process is still the same one.
+        suffix = " (deleted)"
+        return exe[:-len(suffix)] if exe.endswith(suffix) else exe
+    exe = _ps("comm=", pid, run)
+    return os.path.realpath(exe) if exe and os.path.isabs(exe) else exe
 
 
-def write_pid(p: Paths, name: str, pid: int, exe: str) -> None:
-    """Record a process this tool started."""
+def _ps(column: str, pid: int, run) -> Optional[str]:
+    # A fixed locale and zone, so that a start time reads the same from any shell.
+    found = run(["ps", "-o", column, "-p", str(pid)], capture_output=True, text=True,
+                env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    if found.returncode != 0:
+        return None
+    if not found.stdout.strip():
+        raise OSError("ps said nothing about pid {}".format(pid))
+    return found.stdout.strip()
+
+
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def proc_start(pid: int, platform: str = sys.platform, read=_read_bytes,
+               run=subprocess.run) -> Optional[str]:
+    """A token for when a process started; None if there is no such process.
+
+    With the pid it names one process, which the executable cannot when many share it.
+    """
+    if not platform.startswith("linux"):
+        return _ps("lstart=", pid, run)
+    try:
+        stat = read("/proc/{}/stat".format(pid))
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    # Field 22. The command name (field 2) may hold spaces and ")", so count from the last ")".
+    started = stat.rpartition(b")")[2].split()[19]
+    boot = read("/proc/sys/kernel/random/boot_id").strip()
+    return "{}:{}".format(boot.decode("ascii"), started.decode("ascii"))
+
+
+def write_pid(p: Paths, name: str, pid: int, exe: str, proc_start=proc_start) -> None:
+    """Record a process this tool started: its pid, executable and start token."""
     if pid <= 1 or not exe or "\n" in exe:
         raise ValueError("refusing to record pid {!r} with executable {!r}".format(pid, exe))
+    started = proc_start(pid)
+    if started is None:
+        raise ProcessLookupError("{} (pid {}) is already gone".format(name, pid))
     p.run.mkdir(parents=True, exist_ok=True)
     # Resolved, because that is the form `proc_exe` reports.
-    text = "{}\n{}\n".format(pid, os.path.realpath(exe))
+    text = "{}\n{}\n{}\n".format(pid, os.path.realpath(exe), started)
     _replace(p.run / (name + ".pid"), text.encode("utf-8"), 0o644)
 
 
 def _parse_pid(data: bytes) -> Optional[tuple]:
-    """(pid, exe) from a pidfile's bytes; None unless it is two lines naming a pid above 1."""
+    """(pid, exe, start token) from a pidfile's bytes; None unless it holds those three lines."""
     try:
         lines = data.decode("utf-8").split("\n")
     except UnicodeDecodeError:
         return None
     if lines[-1] == "":
         lines.pop()
-    if len(lines) != 2 or not lines[1] or not re.fullmatch(r"[0-9]+", lines[0]):
+    if len(lines) != 3 or not all(lines) or not re.fullmatch(r"[0-9]+", lines[0]):
         return None
     pid = int(lines[0])
-    return (pid, lines[1]) if pid > 1 else None
+    return (pid, lines[1], lines[2]) if pid > 1 else None
+
+
+def _gone_within(is_ours, seconds: float, sleep) -> bool:
+    """Poll until `is_ours` no longer answers True; False if it still does after `seconds`."""
+    waited = 0.0
+    while is_ours() is True:
+        if waited >= seconds:
+            return False
+        step = min(_POLL_S, seconds - waited)
+        sleep(step)
+        waited += step
+    return True
 
 
 def stop_pid(p: Paths, name: str, proc_exe=proc_exe, kill=os.kill, wait_s: float = 20,
-             sleep=time.sleep) -> str:
-    """Stop the recorded process, but only if it still runs the recorded executable.
+             sleep=time.sleep, proc_start=proc_start, kill_wait_s: float = 5) -> str:
+    """Stop the recorded process, but only while its executable and start token both match.
 
-    Returns "stopped", "not running" or "stale pidfile removed".
+    Returns "stopped", "not running" or "stale pidfile removed". Raises StopError, keeping
+    the pidfile, if the process outlives SIGKILL.
     """
     pidfile = p.run / (name + ".pid")
     try:
@@ -297,27 +357,34 @@ def stop_pid(p: Paths, name: str, proc_exe=proc_exe, kill=os.kill, wait_s: float
     if record is None:
         pidfile.unlink()
         return "stale pidfile removed"
-    pid, exe = record
-    running = proc_exe(pid)
-    if running != exe:
+    pid, exe, started = record
+
+    def is_ours() -> Optional[bool]:
+        """None if there is no process, False if it is someone else's."""
+        # The start token first: it is readable even for another user's process.
+        now = proc_start(pid)
+        if now is None:
+            return None
+        if now != started:
+            return False
+        running = proc_exe(pid)
+        return None if running is None else running == exe
+
+    found = is_ours()
+    if found is not True:
         pidfile.unlink()
-        return "not running" if running is None else "stale pidfile removed"
+        return "not running" if found is None else "stale pidfile removed"
     try:
         kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pidfile.unlink()
         return "not running"
-    waited = 0.0
-    # Any other answer, None or a stranger on a reused pid, means ours has gone.
-    while proc_exe(pid) == exe:
-        if waited >= wait_s:
-            try:
-                kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            break
-        step = min(_POLL_S, wait_s - waited)
-        sleep(step)
-        waited += step
+    if not _gone_within(is_ours, wait_s, sleep):
+        try:
+            kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if not _gone_within(is_ours, kill_wait_s, sleep):
+            raise StopError("{} (pid {}) is still running after SIGKILL".format(name, pid))
     pidfile.unlink()
     return "stopped"
