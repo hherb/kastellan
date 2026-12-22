@@ -134,13 +134,15 @@ side: `cargo test -p kastellan-core --test gliner_relex_e2e`,
 `--test entity_extraction_e2e` and `--test memory_entity_link_e2e`. All
 three are skip-as-pass without the venv + weights; the latter two also
 wait for `KASTELLAN_GLINER_RELEX_ENABLE` (`gliner_relex_e2e` has no
-separate opt-in and runs whenever both are staged).
+separate opt-in and runs whenever both are staged). One `gliner_relex_e2e`
+test builds the installed, non-editable venv itself and boots that; it also
+needs `uv` on `PATH`, and a warm uv cache or the network.
 
 `KASTELLAN_GLINER_RELEX_REQUIRE_E2E` works on the Rust side too, and means
 the same thing: every one of those preconditions — the opt-in flag, the
 sandbox probe, the supervisor probe, the venv shim, the weights snapshot,
-plus the Postgres bring-up each suite needs — becomes a **panic naming
-itself** instead of a `[SKIP]`.
+plus the Postgres bring-up each suite needs, and `uv` for that one test —
+becomes a **panic naming itself** instead of a `[SKIP]`.
 
 Two things to know before setting it. The Postgres precondition is shared
 with the mock-extractor tiers, so on a host with no Postgres at all it fails

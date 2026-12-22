@@ -60,6 +60,9 @@
 //! intended reading — if you demanded a real run, you have Postgres — but it
 //! is a consequence to know about rather than discover.
 //!
+//! A **seventh** applies to one test only: `gliner_relex_e2e/installed_venv.rs`
+//! needs `uv` on `PATH` to build its venv, and reports it the same way.
+//!
 //! The macOS **container** tier (`container` CLI present, image built) keeps
 //! skip-only semantics for its own two probes and stays in
 //! `gliner_relex_e2e.rs`: it is a separate and much heavier opt-in, so folding
@@ -118,6 +121,12 @@ pub const MODEL_ID: &str = "knowledgator/gliner-relex-multi-v1.0";
 /// their tests already call them, and because the *cascade* below is
 /// gliner-specific even though the knob is not.
 pub const KNOB: RequireKnob = RequireKnob::new(REQUIRE_ENV, "gliner-relex");
+
+/// The same demand, with its own `[E2E]` tier for the one test that builds and
+/// boots the installed venv shape (issue 1088). Under [`KNOB`]'s tier the other
+/// tests' lines would clear the gate's floor with that test deleted.
+pub const INSTALLED_VENV_KNOB: RequireKnob =
+    RequireKnob::new(REQUIRE_ENV, "gliner-installed-venv");
 
 /// Pure: does this [`REQUIRE_ENV`] value demand a real run?
 ///
@@ -228,9 +237,11 @@ pub fn workspace_root() -> PathBuf {
 /// Resolve the in-tree venv shim, or say why it is not there.
 ///
 /// Deliberately does **not** honour the daemon's
-/// `KASTELLAN_GLINER_RELEX_VENV_DIR` override: tests always run against the
-/// in-tree `workers/gliner-relex/.venv/`, so a stray operator export cannot
-/// point a test run at a different worker than the one just built.
+/// `KASTELLAN_GLINER_RELEX_VENV_DIR` override: tests that use this shim always
+/// run against the in-tree `workers/gliner-relex/.venv/`, so a stray operator
+/// export cannot point a test run at a different worker than the one just
+/// built. (`gliner_relex_e2e/installed_venv.rs` builds its own venv, and does
+/// not read the override either.)
 pub fn venv_shim_or_reason() -> Result<PathBuf, String> {
     let shim = venv_shim_path(&workspace_root());
     if shim.exists() {
