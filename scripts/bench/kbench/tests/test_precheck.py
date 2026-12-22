@@ -40,6 +40,16 @@ def turn(*statuses, **more):
                             "turn_budget": {"this_turn": 1, "max_turns": 40}}, **more))
 
 
+def saying(text):
+    """A planner's request that can be read, with this text in it."""
+    return planner(turn(instruction=text))
+
+
+def said(body):
+    """The length of the text `saying` put in."""
+    return len(json.loads(body["messages"][1]["content"])["instruction"])
+
+
 ROUTINE = turn("done", "pending", current_step={"id": 2, "last_result": {"status": "ok"}})
 
 
@@ -401,40 +411,61 @@ class FixturesTest(unittest.TestCase):
 
     def test_the_smallest_the_median_and_the_largest_below_the_limit(self):
         for size in (400, 10, 300, 200, 100, 121 * 1024):
-            self.record(planner("x" * size))
-        self.record(planner("x" * 10))  # the same request again
-        self.record(planner(""), status=500)
+            self.record(saying("x" * size))
+        self.record(saying("x" * 10))  # the same request again
+        self.record(saying(""), status=500)
         self.record(request("You judge."))
         self.record(request(SORTER))
         written, counts = self.make()
-        self.assertEqual(counts, {"planner": 8, "sorter": 1, "neither": 1, "left out": 0})
+        self.assertEqual(counts, {"planner": 8, "sorter": 1, "neither": 1, "cut address": 0, "unclear turn": 0})
         self.assertEqual([path.name for path, _ in written],
                          ["planner-smallest.json", "planner-median.json", "planner-largest.json",
                           "sorter-smallest.json"])
         got = [json.loads(path.read_text()) for path, _ in written]
-        self.assertEqual([len(f["request"]["messages"][1]["content"]) for f in got[:3]], [10, 200, 400])
+        self.assertEqual([said(f["request"]) for f in got[:3]], [10, 200, 400])
         self.assertEqual([f["name"] + ".json" for f in got], [path.name for path, _ in written])
         self.assertEqual(got[3]["prompt_sha256"], hashlib.sha256(SORTER.encode()).hexdigest())
         self.assertEqual([size for _, size in written], [path.stat().st_size for path, _ in written])
 
     def test_nothing_is_written_when_one_is_unclean(self):
         self.record(request(SORTER))
-        self.record(planner("in /home/someone"))
+        self.record(saying("in /home/someone"))
         with self.assertRaisesRegex(precheck.FixtureError, "planner-smallest: a home directory$"):
             self.make()
         self.assertFalse(self.out.exists())
 
     def test_a_request_with_a_cut_address_is_left_out_whole_and_counted(self):
         # The daemon's previews cut text short, addresses with it; no check can tell what they were.
-        self.record(planner("from a@shop.example.com"))
-        self.record(planner("from news@shop.exam"))
+        self.record(saying("from a@shop.example.com"))
+        self.record(saying("from news@shop.exam"))
         written, counts = self.make()
-        self.assertEqual(counts, {"planner": 2, "sorter": 0, "neither": 0, "left out": 1})
+        self.assertEqual(counts, {"planner": 2, "sorter": 0, "neither": 0, "cut address": 1, "unclear turn": 0})
         self.assertEqual([path.name for path, _ in written], ["planner-smallest.json"])
         self.assertIn("a@shop.example.com", written[0][0].read_text())
-        self.record(planner("from news@shop.exam in /home/someone"))  # not the address alone
+        self.record(saying("from news@shop.exam in /home/someone"))  # not the address alone
         with self.assertRaises(precheck.FixtureError):
             self.make()
+
+    def test_a_planner_request_whose_turn_cannot_be_told_is_left_out_and_counted(self):
+        for size in (10, 200, 400):
+            self.record(saying("x" * size))
+        for size in (0, 190, 500):  # these would be the smallest, near the median, and the largest
+            self.record(planner(turn("done", blocks=["b"], instruction="y" * size)))
+        self.record(planner("prose"))
+        self.record(planner(turn("done", blocks=["b"], instruction="from news@shop.exam")))  # counted once
+        written, counts = self.make()
+        self.assertEqual(counts, {"planner": 8, "sorter": 0, "neither": 0, "cut address": 1, "unclear turn": 4})
+        got = [json.loads(path.read_text())["request"] for path, _ in written]
+        self.assertEqual([said(body) for body in got],
+                         [10, 200, 400])
+
+    def test_nothing_is_written_when_no_planner_request_can_be_used(self):
+        self.record(request(SORTER))  # a usable sorter does not make up for it
+        self.record(planner(turn("done", blocks=["b"])))
+        self.record(planner(turn("done", blocks=["c"])))
+        with self.assertRaisesRegex(precheck.FixtureError, "none of the 2 planner .* 2 .*kind of planner turn"):
+            self.make()
+        self.assertFalse(self.out.exists())
 
     def test_a_capture_made_with_another_version_of_the_prompt_is_refused(self):
         self.record(planner())
@@ -563,11 +594,32 @@ class CommandTest(unittest.TestCase):
         self.assertIn("1 planner, 0 sorter, 0 neither", out)
         self.assertIn("no sorter request", err)
         self.assertTrue((self.home / "new" / "planner-smallest.json").is_file())
-        capture.write_text(json.dumps({"path": "p", "status": 200, "request": planner("by Someone"),
+        capture.write_text(json.dumps({"path": "p", "status": 200, "request": saying("by Someone"),
                                        "response": "r"}))
         code, out, err = self.main(*argv)
         self.assertEqual(code, 1)
         self.assertIn("name of this", err)
+
+    def test_the_fixtures_command_says_what_was_left_out_and_why(self):
+        self.p.tap.mkdir()
+        self.p.prompts.mkdir()
+        (self.p.prompts / "agent_notebook.md").write_text(PLANNER)
+        (self.p.prompts / "sift_sorter.md").write_text(SORTER)
+        unclear = planner(turn("done", blocks=["b"]))
+        argv = ("fixtures", "--from", str(self.p.tap), "--out", str(self.home / "new"))
+        for number, body in enumerate((unclear, unclear, saying("news@shop.exam"), planner())):
+            (self.p.tap / "{}.json".format(number)).write_text(
+                json.dumps({"path": "p", "status": 200, "request": body, "response": "r"}))
+            if number == 1:
+                code, _, err = self.main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("none of the 2 planner requests", err)
+                self.assertNotIn("Traceback", err)
+                self.assertFalse((self.home / "new").exists())
+        code, out, _ = self.main(*argv)
+        self.assertEqual(code, 0)
+        self.assertRegex(out, "(?m)^1 of them left out: .*e-mail address")
+        self.assertRegex(out, "(?m)^2 of them left out: .*kind of planner turn")
 
 
 class CommittedTest(unittest.TestCase):

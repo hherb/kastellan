@@ -136,8 +136,8 @@ def _fixtures(args: argparse.Namespace) -> int:
     names = (os.environ.get("USER"), getpass.getuser(), socket.gethostname().split(".")[0])
     written, counts = precheck.make_fixtures(args.source, args.out, instance.paths(os.environ).prompts, names)
     print("exchanges: {planner} planner, {sorter} sorter, {neither} neither".format(**counts))
-    if counts["left out"]:
-        print("{} of them left out: an e-mail address in them is cut short or foreign".format(counts["left out"]))
+    for line in precheck.left_out(counts):
+        print(line)
     for path, size in written:
         print("{}: {} bytes".format(path, size))
     for kind in ("planner", "sorter"):

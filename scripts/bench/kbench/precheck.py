@@ -280,19 +280,28 @@ def _choose(requests: list) -> list:
     return [("smallest", fit[0]), ("median", fit[len(fit) // 2]), ("largest", fit[-1])]
 
 
+def left_out(counts: dict) -> list:
+    """How many requests `make_fixtures` left out, a sentence for each reason."""
+    reasons = {"cut address": "an e-mail address in them is cut short or foreign",
+               "unclear turn": "cannot tell what kind of planner turn they are"}
+    return ["{} of them left out: {}".format(counts[key], why) for key, why in reasons.items() if counts[key]]
+
+
 def make_fixtures(source: Path, out: Path, prompts: Path, names: tuple) -> tuple:
     """Write fixtures from a capture: ([(file, bytes)], how many exchanges of each kind there were).
 
     A request is left out, and counted, if an e-mail address in it is outside the example domains and
     nothing else is wrong: the daemon's previews cut text short, and a cut address of the generated
-    world cannot be told from a foreign one.
+    world cannot be told from a foreign one. So is a planner request whose kind of turn cannot be told
+    (`turns`): the pre-check could never send it.
 
-    `prompts` are the files the daemon ran with. If any fixture holds private content, or was
-    made with another prompt file, FixtureError and nothing is written.
+    `prompts` are the files the daemon ran with. If any fixture holds private content, or was made
+    with another prompt file, or if there are requests of a kind and none can be used, FixtureError
+    and nothing is written.
     """
     texts = {kind: (prompts / name).read_text(encoding="utf-8") for kind, name in PROMPT_FILES.items()}
     heads = [texts[kind].split("\n")[0] for kind in ("planner", "sorter")]
-    counts = {"planner": 0, "sorter": 0, "neither": 0, "left out": 0}
+    counts = {"planner": 0, "sorter": 0, "neither": 0, "cut address": 0, "unclear turn": 0}
     usable = {kind: [] for kind in PROMPT_FILES}
     for path in sorted(source.glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -304,13 +313,20 @@ def make_fixtures(source: Path, out: Path, prompts: Path, names: tuple) -> tuple
         if not _system(request).startswith(texts[kind].rstrip("\n")):
             raise FixtureError("{} was made with another version of {}".format(path, PROMPT_FILES[kind]))
         if unclean(request, names) == [_FOREIGN_ADDRESS]:
-            counts["left out"] += 1
+            counts["cut address"] += 1
+            continue
+        if kind == "planner" and turns.kind_of(request) is None:
+            counts["unclear turn"] += 1
             continue
         usable[kind].append(request)
 
     made = []
     for kind, name in PROMPT_FILES.items():
-        for size, request in _choose(usable[kind]):
+        chosen = _choose(usable[kind])
+        if counts[kind] and not chosen:
+            raise FixtureError("none of the {} {} requests in {} can be used; {}".format(
+                counts[kind], kind, source, "; ".join(left_out(counts)) or "they failed or are too large"))
+        for size, request in chosen:
             fixture = to_fixture({"request": request}, kind, _sha256(prompts / name))
             made.append(dict(fixture, name="{}-{}".format(kind, size)))
     if not made:

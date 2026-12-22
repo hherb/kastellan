@@ -25,6 +25,7 @@ def kind_of(request: dict) -> Optional[str]:
     """The kind of turn; None if it cannot be told.
 
     Not seen: the re-ask after a reply that was all thinking. It is the same request, sent with the switch.
+    The committed fixtures are first asks, so it does not matter for them.
     """
     try:
         said = [message for message in request["messages"] if message["role"] != "system"]
