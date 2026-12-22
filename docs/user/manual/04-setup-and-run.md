@@ -600,11 +600,14 @@ http` for each tool.
 
 **When a fetch is refused:** a URL for a local service must use the declared
 address and port exactly. With `localhost` or an undeclared port, `web-fetch`
-answers `scheme "http" not allowed; https only` (`redirect scheme …` after a
-redirect), and `web-research` lists the page as not fetched, with
-`off-allowlist` or `fetch-failed: target scheme http not https`. A website also
-cannot redirect the tools to a local address: `web-fetch` answers `redirect from
-a public host to a local endpoint refused`, and `web-research` lists the page as
+answers `scheme "http" not allowed; use https, or plain http to a declared local
+endpoint (exact address and port)` (`redirect scheme …` after a redirect), and
+`web-research` lists the page as not fetched, with `off-allowlist` or
+`fetch-failed: target scheme http not https (plain http only to a declared local
+endpoint)`. With no address declared, the two messages end at `https only` and
+`not https`. A website also cannot redirect the tools to a declared local
+address: `web-fetch` answers `redirect from a public host to a local endpoint
+refused`, and `web-research` lists the page as
 `fetch-failed: redirect from a public host to a local endpoint refused`.
 
 **Before you declare an address:**
@@ -618,7 +621,10 @@ a public host to a local endpoint refused`, and `web-research` lists the page as
 - You do not choose which pages on it are requested. The agent chooses the path
   and query, and a search result can point `web-research` at any path there. Do
   not declare a service where merely requesting a page (a `GET`) changes or
-  triggers something.
+  triggers something. The search-result case applies whenever this Kastellan also
+  searches the public web. Until it is closed, do not set the key on an instance
+  whose search endpoint returns public results, unless every declared service is
+  safe to `GET` at any path.
 - Do not declare your SearXNG or embedding address unless you want the agent to
   fetch pages from it directly. With
   `KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1` or
@@ -630,7 +636,9 @@ a public host to a local endpoint refused`, and `web-research` lists the page as
   on its allowlist, or for `web-research` a SearXNG or embedding server at
   another address that it contacts itself. With forced egress routing (the
   default), every start of that tool is then refused, with a message. Use a
-  different loopback address or remove one of the two.
+  different loopback address or remove one of the two. `127.0.0.2` works out of
+  the box on Linux; macOS needs a loopback alias first
+  (`sudo ifconfig lo0 alias 127.0.0.2`).
 - If the web tools run in micro-VMs, rebuild their images first
   (`bash scripts/build-release.sh`, then
   `bash scripts/workers/microvm/rebuild-all-rootfs.sh`); an older image holds
@@ -819,7 +827,7 @@ repository root **with the same flags as before** — including the two
 a clean upgrade: it stops the services, swaps in the new programs, and starts
 them again.
 
-**Web tool behaviour.** Three changes apply even if you do not set
+**Web tool behaviour.** Four changes apply even if you do not set
 `KASTELLAN_WEB_LOCAL_ENDPOINTS`:
 
 - `web-fetch` and `web-research` now refuse a URL that carries a user name or
@@ -827,8 +835,15 @@ them again.
   credentials`). It used to be accepted.
 - `web-fetch`'s two port-refusal messages now read "https on 443, or a declared
   local endpoint".
+- The description of `web-fetch` that the agent's planner sees has changed, so
+  the system prompt and its recorded hash (`system_prompt_sha256`) change on
+  upgrade.
 - With forced egress routing, requests to a non-default port now send the port
-  in the `Host` header.
+  in the `Host` header. This is not limited to the web tools: it applies to every
+  force-routed worker that uses the shared transport (mail, inbound email,
+  `web-search`, and the search and embedding calls of `web-research`). If you use them, make
+  one mail call and one search with forced routing on after upgrading, to check
+  that your servers accept it.
 
 **Planner mode.** The classic planner was retired in #993. If
 `kastellan.env.local` still says `KASTELLAN_PLANNER_MODE=classic`, remove the

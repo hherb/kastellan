@@ -197,20 +197,26 @@ non-loopback addresses (private ranges included), port 0, a missing port and the
 IPv4-mapped form (`[::ffff:127.0.0.1]:…`) are refused by the one parser
 ([`net-classify/src/local_endpoint.rs`](../net-classify/src/local_endpoint.rs)),
 and one bad entry rejects the whole key: neither tool is then registered. The
-key is daemon environment, read at start, so the planner cannot set it. The
-declaration is enforced in three places:
+key is daemon environment, read at start, so the planner cannot set it. What
+enforces the declaration depends on force-routing:
 
-- the worker's per-hop URL rule accepts plain `http` only to a declared
-  `ip:port`, so an undeclared port on the same address is refused, and the
+- **Always**, the worker's per-hop URL rule accepts plain `http` only to a
+  declared `ip:port`, so an undeclared port on the same address is refused, and the
   declaration does not admit `https` to that address. A local endpoint is
   reached only as the first URL of a fetch or by a redirect from a local
   endpoint: a redirect from a public (`https`, allowlisted) hop to a declared
-  endpoint is refused before the endpoint is requested;
-- the sandbox policy adds the endpoints to the worker's `Net::Allowlist`;
-- when force-routed, the egress proxy dials the allowlisted literal `ip:port`
-  through the carve-out of slice #1 and audits the connection. The record holds
-  the worker, host and port, not the URL path or query. Without force-routing
+  endpoint is refused before the endpoint is requested.
+- **Under force-routing, additionally:** the worker's sandbox gives it no network
+  route of its own (kernel-enforced, slice #2), and the egress proxy admits only
+  the exact declared literal `ip:port`, through the carve-out of slice #1, and
+  audits the connection. The record holds the worker, host and port, not the URL
+  path or query.
+- **Without force-routing,** the worker's own rule is the only enforcement, and
   there is no proxy record.
+
+The declared endpoints are also entries in the worker's `Net::Allowlist`, but
+that list is data for the proxy. The sandbox backends do not read its entries:
+bwrap and Seatbelt only look at whether a proxy socket is set.
 
 Fetched text passes the injection screen like any page. `browser-driver` and
 `web.search` do not get the key.
@@ -225,10 +231,13 @@ not be declared. The redirect rule above is the worker's own and does not bind a
 compromised worker. The proxy tunnels plain-`http` traffic without
 inspecting it, so the credential-leak scan and SPKI pinning do not apply to
 these requests, and a *compromised* web worker can send arbitrary bytes to a
-declared port, not only HTTP `GET`s. The operator should therefore declare only
-read-only services, and never a port that serves anything with authority
-(Postgres, the guard, localmail's API or admin, Ollama, a SearXNG admin
-interface).
+declared port, not only HTTP `GET`s. Without force-routing a host-sandboxed web
+worker shares the host network, so a *compromised* one reaches every loopback
+port, declared or not. That predates this key and the key does not widen it: the
+key widens only what an uncompromised worker will do. The operator should
+therefore declare only read-only services, and never a port that serves anything
+with authority (Postgres, the guard, localmail's API or admin, Ollama, a SearXNG
+admin interface).
 
 **Upstream extra-CA (operator config, single private origin).** A private
 origin serving a self-signed / private-CA cert is unreachable through the
@@ -346,7 +355,7 @@ Already shipped:
 - `sandbox/tests/macos_smoke.rs` — Seatbelt denies `/etc/master.passwd`, `/Users/...`, raw `/dev/disk0`, and network under `Net::Deny`. Also: a worker calling `bootstrap_look_up("com.apple.coreservices.appleevents")` is denied (`worker_cannot_look_up_arbitrary_mach_services`, issue #1) — closes the largest pre-existing asymmetry vs the threat-model invariant; and the worker process is the leader of a fresh session, so any future attempt to open `/dev/tty` fails with ENXIO regardless of profile broadening (`worker_runs_in_its_own_session`, issue #2).
 - `sandbox/tests/linux_smoke.rs::worker_with_low_mem_max_is_oom_killed` — a worker that allocates 256 MiB under `MemoryMax=32M` is OOM-killed by the kernel. Closes the cgroup-resource layer.
 - `web-fetch` attempts a non-allowlisted host → blocked at the egress proxy boundary (`workers/egress-proxy` `decide_blocks_off_allowlist` / `handle_conn_reports_block_for_off_allowlist`), with the worker's own layer-2 refusal pinned by `core/tests/web_fetch_e2e.rs::host_outside_allowlist_is_denied`.
-- `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`).
+- `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused by the worker's own rule, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`; neither leg reaches the proxy). Port scoping of a literal at the proxy itself is pinned by the `workers/egress-proxy` unit test `decide_blocks_literal_ip_on_wrong_port`.
 
 ### Memory-write injection: the agent-raised L1 path
 
