@@ -403,4 +403,14 @@ mod tests {
         assert!(matches!(e, FetchError::LocalFromPublic(_)));
         assert_eq!(t.calls(), 2);
     }
+
+    #[test]
+    fn a_local_start_does_not_license_a_later_public_to_local_redirect() {
+        // The rule is about the hop that issued the redirect, not the first URL.
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        let t = FakeGet::new(vec![redirect_to("https://example.org/b"), redirect_to("http://127.0.0.1:18711/x")]);
+        let e = drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()).err().expect("must refuse");
+        assert!(matches!(e, FetchError::LocalFromPublic(ref target) if target == "127.0.0.1:18711"));
+        assert_eq!(t.calls(), 2);
+    }
 }
