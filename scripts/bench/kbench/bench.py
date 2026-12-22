@@ -10,7 +10,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
-from . import guard, instance, lifecycle, world
+from . import guard, instance, lifecycle, runner, world
 
 # `down` is tried this often, a second apart, while another kbench has the lock.
 _DOWN_TRIES = 300
@@ -30,6 +30,7 @@ def bench(args, precheck, generate, up, run, score, say, complain) -> int:
         code = generate(args)
         if code:
             return code
+    runner.check_ready(instance.paths(os.environ), world_dir, args.size, args.split, os.environ)
     problems = _up_run_down(args, up, run, say, complain)
     # An instance that did not stop cleanly, or a live core not restored, must not look like success.
     return max(score(args), 1 if problems else 0)

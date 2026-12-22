@@ -125,29 +125,26 @@ def _await_end(ctx: Context, last_id: int, task_id: int, now, sleep) -> tuple:
 
 
 def settled(ctx: Context, now=time.monotonic, sleep=time.sleep) -> bool:
-    """Wait until the last task can write nothing more to L1; False if that cannot be confirmed.
+    """Wait until no task can write anything more to L1; False if that cannot be confirmed.
 
     The daemon stores a completed task's insight after it has written `task.finalize`. Two things
-    show that this is over. The audit rows do in most cases (`audit.insight_settled`). And the
+    show that this is over. The audit rows do in most cases (`audit.unsettled`). And the
     very last thing the daemon does with a task is to remove its directory in `artifacts`, unless
     the task saved a file there; that counts only if the directory was seen before, because one
-    that could not be made is missing too. Earlier tasks need no look: the daemon works on one
-    task of a lane at a time.
+    that could not be made is missing too. Every task the mirror names is looked at, not only the
+    last: that one may have been cancelled while it waited for an earlier one to end.
     """
-    rows = audit.rows_after(ctx.state, 0)
-    task_id = audit.last_task(rows)
-    if task_id is None:
-        return True
-
-    def over(rows: list) -> bool:
+    def left(rows: list) -> list:
         there = ctx.look()
-        removed = there is not None and str(task_id) in ctx.seen - there
-        return removed or audit.insight_settled(rows, task_id)
+        removed = set() if there is None else ctx.seen - there
+        return [task_id for task_id in audit.unsettled(rows) if str(task_id) not in removed]
 
-    if not over(rows) and audit.finalize_of(rows, task_id) is None:
-        _cancel(ctx, task_id)  # left over from a run that was cut short, or it did not heed the first
+    rows = audit.rows_after(ctx.state, 0)
+    for task_id in left(rows):
+        if audit.finalize_of(rows, task_id) is None:
+            _cancel(ctx, task_id)  # left over from a run that was cut short, or it did not heed the first
     deadline = now() + _SETTLE_WAIT_S
-    while not over(rows):
+    while left(rows):
         if now() >= deadline:
             return False
         sleep(_POLL_S)
@@ -161,6 +158,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
     The record's `state` is that of the task's `task.finalize` row, "parked" if none came until the
     task was cancelled, or "timed_out". A task that was cancelled is given time to end, so that
     what it still does is not taken for the next question's. An interrupt ends the `ask` before it goes on.
+
+    RunError, and no record, if the `ask` itself failed: that says nothing about the model.
     """
     last_id = audit.max_id(ctx.state)
     # Files, not pipes: nobody reads while the child runs, and a full pipe would stall it.
@@ -191,6 +190,10 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
     if parked:
         _cancel(ctx, task_id)
         rows, end = _await_end(ctx, last_id, task_id, now, sleep)
+        if child.returncode != 0:
+            # It ends with 0 when a task waits for a person, and with 1 when the database is gone.
+            raise RunError("{}: `ask` lost track of its task (exit status {}): {}".format(
+                q.id, child.returncode, said.strip()))
     end = end or {}
     state = "timed_out" if not in_time else "parked" if parked else end.get("state")
     if state == "completed" and child.returncode != 0:
@@ -202,7 +205,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
     return {
         "question_id": q.id, "task_id": task_id, "state": state, "answer": answer,
         "exit_code": child.returncode, "seconds": round(seconds, 3),
-        "llm_calls": end.get("total_llm_calls"), "dispatch_calls": end.get("total_dispatch_calls"),
+        # The planner's only: what a tool's worker asks the model, the sifting for one, is not in it.
+        "planner_calls": end.get("total_llm_calls"), "dispatch_calls": end.get("total_dispatch_calls"),
         "tool_calls": audit.tool_calls(rows),
     }
 
@@ -347,6 +351,26 @@ def _alone(p: instance.Paths):
         os.close(handle)
 
 
+def _chosen(world_dir: Path, size: str, split: str) -> list:
+    """The questions to ask; Refused if the world has fewer than the size needs."""
+    questions = select(world.load_questions(world_dir), size, split)
+    for skill, count in SIZES[size].items():
+        have = sum(q.skill == skill for q in questions)
+        if have < (count or 1):
+            raise lifecycle.Refused("size {} needs {} {} questions; split {} of this world has {}".format(
+                size, count or "some", skill, split, have))
+    return questions
+
+
+def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: Mapping[str, str]) -> None:
+    """Raise what `run` would refuse for, as far as it shows before there is an instance."""
+    instance.assert_isolated(p, env)
+    instance.runs_dir(env)
+    _chosen(world_dir, size, split)
+    with _alone(p):
+        pass
+
+
 def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]) -> str:
     """The instance's marker, once it is certain that this is still the instance `up` recorded."""
     pid = running(p, "daemon")
@@ -391,12 +415,7 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     if found["world_key"] != world_dir.name:
         raise lifecycle.Refused("the instance holds the world {}, not {}".format(
             found["world_key"], world_dir.name))
-    questions = select(world.load_questions(world_dir), size, split)
-    for skill, count in SIZES[size].items():
-        have = sum(q.skill == skill for q in questions)
-        if have < (count or 1):
-            raise lifecycle.Refused("size {} needs {} {} questions; split {} of this world has {}".format(
-                size, count or "some", skill, split, have))
+    questions = _chosen(world_dir, size, split)
 
     with guard.interrupts(), _alone(p):
         marker = _checked_marker(p, found, call, env)

@@ -116,7 +116,7 @@ class Case(unittest.TestCase):
                     kwargs["stdout"].write(stdout.encode("utf-8"))
                     self.returncode = exit_code
                     case.audit("mail.search", "tool:mail")
-                case.audit("task.running", task_id=self.task)
+                case.audit("task.running", task_id=self.task, lane="fast")
                 if finalize:
                     case.audit("plan.formulate", "agent", task_id=self.task, plan_count=1, l1_insight=insight)
                     case.finalize(self.task, finalize)
@@ -163,7 +163,7 @@ class AskTest(Case):
         self.audit("mail.search", "tool:mail")  # an earlier question's
         self.assertEqual(self.ask(self.fake_ask()), {
             "question_id": Q.id, "task_id": 7, "state": "completed", "answer": "AUD 1,284.37\n", "exit_code": 0,
-            "seconds": 0.0, "llm_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
+            "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
         self.assertEqual(self.children[0].text, Q.text)
         rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
         self.assertEqual([row["id"] for row in rows], [2, 3, 4, 5])
@@ -175,7 +175,7 @@ class AskTest(Case):
     def test_a_parked_task_is_cancelled_and_recorded(self):
         rec = self.ask(self.fake_ask(exit_code=0, stdout="", finalize=None))
         self.assertEqual(rec["state"], "parked")
-        self.assertIsNone(rec["llm_calls"])
+        self.assertIsNone(rec["planner_calls"])
         self.assertIn(["tasks", "cancel", "7"], self.cli_calls)
         self.assertGreaterEqual(self.clock.time, 60)
 
@@ -220,6 +220,13 @@ class AskTest(Case):
         with self.assertRaisesRegex(RunError, "db connect failed"):
             self.ask(self.fake_ask(exit_code=1, stderr="ask: db connect failed: x\n", finalize=None))
 
+    def test_an_ask_that_failed_while_its_task_never_ended_is_no_result(self):
+        """The CLI ends with 0 when it leaves a parked task: any other status means that it lost it."""
+        with self.assertRaisesRegex(RunError, "mail.one.*lost track.*exit status 1"):
+            self.ask(self.fake_ask(exit_code=1, stdout="", finalize=None))
+        self.assertIn(["tasks", "cancel", "7"], self.cli_calls)  # it must not go on beside the next one
+        self.assertEqual(os.listdir(str(self.tmp / "rows")), [])
+
     def test_a_completed_task_whose_ask_lost_the_answer_is_no_result(self):
         with self.assertRaisesRegex(RunError, "mail.one.*exit status 1"):
             self.ask(self.fake_ask(exit_code=1, stdout=""))
@@ -237,13 +244,13 @@ class AskTest(Case):
 
             self.on_cancel = lambda task_id: cancelled.append(self.clock.time)
             rec = ask_one(Q, self.ctx, self.fake_ask(ends=ends, finalize=None), self.clock.now, sleep)
-            self.assertEqual((rec["state"], rec["llm_calls"]), (state, 3))
+            self.assertEqual((rec["state"], rec["planner_calls"]), (state, 3))
             self.assertEqual(rec["tool_calls"], {"mail.search": 2 if ends else 1})
             self.assertIn("task.finalize", (self.tmp / "rows" / "mail.one.jsonl").read_text())
 
 
 class SettledTest(Case):
-    """Whether the last task can still write to L1."""
+    """Whether any task can still write to L1."""
 
     def settled(self, sleep=None):
         return runner.settled(self.ctx, self.clock.now, sleep or self.clock.sleep)
@@ -343,6 +350,43 @@ class SettledTest(Case):
         self.on_cancel = lambda task_id: self.finalize(task_id, "cancelled")
         self.assertTrue(self.settled())
         self.assertEqual(self.cli_calls, [["tasks", "cancel", "7"]])
+
+    def test_a_task_cancelled_before_it_began_does_not_hide_the_one_before_it(self):
+        self.audit("task.submitted", "cli", task_id=7, lane="fast")
+        self.audit("task.running", task_id=7, lane="fast")
+        self.plan()
+        self.finalize(7, "completed")
+        self.audit("task.submitted", "cli", task_id=8, lane="fast")
+        self.finalize(8, "cancelled")
+        self.assertFalse(self.settled())
+        self.audit("l1.promoted", task_id=7)
+        self.assertTrue(self.settled())
+
+    def test_two_tasks_left_over_are_both_cancelled(self):
+        self.audit("task.running", task_id=7, lane="fast")
+        self.audit("task.submitted", "cli", task_id=8, lane="fast")
+        self.on_cancel = lambda task_id: self.finalize(task_id, "cancelled")
+        self.assertTrue(self.settled())
+        self.assertEqual(self.cli_calls, [["tasks", "cancel", "7"], ["tasks", "cancel", "8"]])
+
+    def test_a_task_begun_after_the_end_of_another_shows_that_the_other_is_over(self):
+        """The daemon works on one task of a lane at a time, but on two lanes at once."""
+        for number, (lane, wanted) in enumerate((("fast", True), ("long", False)), 1):
+            first, second = 10 * number, 10 * number + 1
+            self.audit("task.running", task_id=first, lane="fast")
+            self.plan(task_id=first)
+            self.finalize(first, "completed")
+            self.audit("task.running", task_id=second, lane=lane)
+            self.finalize(second, "failed")
+            self.assertIs(self.settled(), wanted)
+
+    def test_a_task_begun_while_another_was_suspended_shows_nothing_about_it(self):
+        self.audit("task.running", task_id=7, lane="fast")
+        self.audit("task.running", task_id=8, lane="fast")
+        self.finalize(8, "failed")
+        self.plan()
+        self.finalize(7, "completed")
+        self.assertFalse(self.settled())
 
 
 class L1Test(Case):
@@ -466,7 +510,8 @@ class RunTest(Case):
                         return bad(argv, **kwargs)
                     return good(argv, **kwargs)
 
-                with self.assertRaisesRegex(RunError, "instance failed while mail.two was asked"):
+                said = "instance failed while mail.two was asked" if state else "mail.two.*lost track"
+                with self.assertRaisesRegex(RunError, said):
                     self.go(fake=ask)
                 self.assertEqual(sorted(self.records()), ["mail.one"])
                 self.assertIn("mail.two has no record", score.report(self.dir)[1])
@@ -537,6 +582,22 @@ class RunTest(Case):
         (self.p.run / lifecycle.INSTANCE_FILE).unlink()
         with self.assertRaisesRegex(lifecycle.Refused, "kbench up"):
             self.go()
+        self.assertFalse(self.runs.exists())
+
+    def test_what_can_be_refused_without_an_instance_is_refused_before_there_is_one(self):
+        (self.p.run / lifecycle.INSTANCE_FILE).unlink()
+        env = dict(self.env, KBENCH_RUNS=str(self.runs))
+        runner.check_ready(self.p, self.world, "quick", "dev", env)
+        with self.assertRaisesRegex(lifecycle.Refused, "needs 3 mail questions"):
+            runner.check_ready(self.p, self.world, "quick", "test", env)
+        with self.assertRaises(instance.IsolationError):
+            runner.check_ready(self.p, self.world, "quick", "dev",
+                               dict(env, KBENCH_RUNS=str(self.tmp / "h" / ".config" / "kastellan" / "x")))
+        held = guard.take_lock(self.p.run / "run.lock")
+        with self.assertRaisesRegex(lifecycle.Refused, "another kbench run"):
+            runner.check_ready(self.p, self.world, "quick", "dev", env)
+        os.close(held)
+        runner.check_ready(self.p, self.world, "quick", "dev", env)  # and it keeps no lock
         self.assertFalse(self.runs.exists())
 
     def test_a_second_run_at_the_same_time_is_refused(self):

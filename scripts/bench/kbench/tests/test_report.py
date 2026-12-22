@@ -49,7 +49,7 @@ class ReportTest(unittest.TestCase):
     def answer(self, number, text, **changes):
         ident = "mail.q{}".format(number)
         record = {"question_id": ident, "task_id": number, "state": "completed", "answer": text, "exit_code": 0,
-                  "seconds": 12.5, "llm_calls": 3, "dispatch_calls": 2, "tool_calls": {"mail.search": 2},
+                  "seconds": 12.5, "planner_calls": 3, "dispatch_calls": 2, "tool_calls": {"mail.search": 2},
                   "marker": WORLD}
         (self.dir / "answers" / (ident + ".json")).write_text(json.dumps(dict(record, **changes)))
 
@@ -68,11 +68,22 @@ class ReportTest(unittest.TestCase):
             "demanded": 3, "scored": 3, "mean_points": 0.167,
             "verdicts": {"right": 1, "partial": 0, "incomplete": 0, "failed": 1, "wrong": 1}})
         first = made["questions"][0]
-        self.assertEqual([first[n] for n in ("seconds", "llm_calls", "dispatch_calls", "tool_calls")],
+        self.assertEqual([first[n] for n in ("seconds", "planner_calls", "dispatch_calls", "tool_calls")],
                          [12.5, 3, 2, {"mail.search": 2}])
         text = score.markdown(made)
         self.assertIn("| mail.q1 | right | 1.0 | completed | 12.5 | 3 | 2 | mail.search 2 |", text)
         self.assertIn(score.NOTICE, text)
+
+    def test_planner_calls_are_named_so_and_read_from_an_old_record_too(self):
+        path = self.dir / "answers" / "mail.q1.json"
+        record = json.loads(path.read_text())
+        record["llm_calls"] = record.pop("planner_calls")
+        path.write_text(json.dumps(record))
+        made, _ = score.report(self.dir)
+        self.assertEqual([line["planner_calls"] for line in made["questions"]], [3, 3, 3])
+        self.assertNotIn("llm_calls", json.dumps(made))
+        self.assertIn("| planner calls |", score.markdown(made))
+        self.assertNotIn("model calls", score.markdown(made))
 
     def test_missing_record_makes_the_report_invalid(self):
         (self.dir / "answers" / "mail.q2.json").unlink()

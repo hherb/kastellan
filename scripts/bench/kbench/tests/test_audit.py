@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kbench.audit import finalize_of, last_task, max_id, rows_after, tool_calls
+from kbench.audit import finalize_of, max_id, rows_after, tool_calls, unsettled
 
 
 def row(number, action="x", actor="core", **payload):
@@ -58,9 +58,11 @@ class AuditTest(unittest.TestCase):
         self.write("2026-12-23", [row(8, body="one\u2028two\u0085three")])
         self.assertEqual(max_id(self.d), 8)
 
-    def test_the_last_task_is_the_one_with_the_highest_id(self):
-        self.assertEqual(last_task(rows_after(self.d, 0)), 9)
-        self.assertIsNone(last_task([row(1), row(2, task_id=None)]))
+    def test_every_task_a_row_names_counts_until_it_is_over(self):
+        self.assertEqual(unsettled([row(1), row(2, task_id=None), row(3, "task.submitted", task_id=9),
+                                    row(4, "task.running", task_id=4)]), [4, 9])
+        self.assertEqual(unsettled([row(1, "task.finalize", task_id=9, state="cancelled")]), [])
+        self.assertEqual(unsettled([]), [])
 
 
 if __name__ == "__main__":

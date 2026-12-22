@@ -10,12 +10,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from kbench import GENERATOR_VERSION, __main__, bench, instance, lifecycle, live, precheck
+from kbench import GENERATOR_VERSION, __main__, bench, instance, lifecycle, live, precheck, runner
 from kbench.runner import RunError
 from kbench.tests import test_lifecycle
 
 REAL_DOWN = lifecycle.down
 REAL_PRECHECK = __main__._precheck
+REAL_CHECK = runner.check_ready
 WORLD = "s5-20261222-m50-g{}".format(GENERATOR_VERSION)
 
 
@@ -40,7 +41,7 @@ class BenchTest(unittest.TestCase):
         (self.p.worlds / WORLD / "manifest.json").write_text("{}")
         for target, name, value in ((lifecycle, "up", {"binaries_sha256": {}}), (lifecycle, "down", []),
                                     (__main__, "_run", 0), (__main__, "_score", 0), (__main__, "_generate", 0),
-                                    (__main__, "_precheck", 0)):
+                                    (__main__, "_precheck", 0), (runner, "check_ready", None)):
             self.patch(target, name, self.step(name.strip("_"), value))
 
     def patch(self, target, name, value):
@@ -83,10 +84,10 @@ class BenchTest(unittest.TestCase):
 
     def test_the_steps(self):
         self.assertEqual(self.run_bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "score"])
+        self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "score"])
         self.unchecked = []
         self.assertEqual(self.run_bench(), 0)
-        self.assertEqual(self.steps, ["precheck", "up", "run", "down", "score"])
+        self.assertEqual(self.steps, ["precheck", "check_ready", "up", "run", "down", "score"])
         self.assertEqual(self.err.getvalue(), "")
 
     def test_a_failed_pre_check_ends_it_before_anything_is_started(self):
@@ -111,6 +112,19 @@ class BenchTest(unittest.TestCase):
             self.assertEqual(self.run_bench(*more), 1)
             self.assertEqual(precheck.run.call_args[0][:2], ("http://h/v1", model))
             self.assertEqual(self.steps, [])
+
+    def test_what_run_would_refuse_is_refused_before_up(self):
+        for error in (lifecycle.Refused("another kbench run"), instance.IsolationError("x")):
+            self.patch(runner, "check_ready", self.step("check_ready", error))
+            self.assertEqual(self.run_bench(), 2)
+            self.assertEqual(self.steps, ["check_ready"])
+
+    def test_the_real_check_reads_the_world(self):
+        self.patch(runner, "check_ready", REAL_CHECK)
+        (self.p.worlds / WORLD / "questions.json").write_text("[]")
+        self.assertEqual(self.run_bench(), 2)
+        self.assertEqual(self.steps, [])
+        self.assertIn("needs 3 mail questions", self.err.getvalue())
 
     def test_an_absent_world_is_made_first(self):
         (self.p.worlds / WORLD / "manifest.json").unlink()
@@ -137,27 +151,27 @@ class BenchTest(unittest.TestCase):
                     self.run_bench()
             else:
                 self.assertEqual(self.run_bench(), code)
-            self.assertEqual(self.steps, ["up", "run", "down"], error)
+            self.assertEqual(self.steps, ["check_ready", "up", "run", "down"], error)
 
     def test_down_runs_after_an_up_that_failed_or_was_interrupted(self):
         # An interrupt may come out of `up` although the instance is fully up.
         for error, code in ((lifecycle.UpError("x"), 1), (KeyboardInterrupt(), 130), (BrokenPipeError(), 1)):
             self.patch(lifecycle, "up", self.step("up", error))
             self.assertEqual(self.run_bench(), code)
-            self.assertEqual(self.steps, ["up", "down"])
+            self.assertEqual(self.steps, ["check_ready", "up", "down"])
 
     def test_what_up_refused_to_touch_is_left_alone(self):
         for error in (lifecycle.Refused("serve already runs"), instance.IsolationError("x"),
                       instance.SettingsError("x")):
             self.patch(lifecycle, "up", self.step("up", error))
             self.assertEqual(self.run_bench(), 2)
-            self.assertEqual(self.steps, ["up"])
+            self.assertEqual(self.steps, ["check_ready", "up"])
 
     def test_each_signal_in_the_run_leads_to_down(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             self.patch(__main__, "_run", self.step("run", number))
             self.assertEqual(self.run_bench(), 130)
-            self.assertEqual(self.steps, ["up", "run", "down"])
+            self.assertEqual(self.steps, ["check_ready", "up", "run", "down"])
 
     def test_a_signal_just_as_down_begins_does_not_skip_it(self):
         # `up` or `run` took a first signal on handlers of its own, so ours are still armed.
@@ -165,19 +179,19 @@ class BenchTest(unittest.TestCase):
             self.patch(__main__, "_run", self.step("run", first))
             self.patch(lifecycle, "down", self.step("down", signal.SIGTERM))
             self.assertEqual(self.run_bench(), 130)
-            self.assertEqual(self.steps, ["up", "run", "down", "down", "down went on"])
+            self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "down", "down went on"])
 
     def test_down_is_tried_again_while_another_kbench_has_the_lock(self):
         busy = lifecycle.Refused("another kbench up or down is running")
         self.patch(lifecycle, "down", self.step("down", busy, busy, []))
         self.assertEqual(self.run_bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "wait", "down", "wait", "down", "score"])
+        self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "wait", "down", "wait", "down", "score"])
         self.assertEqual(self.err.getvalue().count("waiting to stop"), 1)
 
     def test_a_closed_output_while_stopping_is_no_reason_to_stop_stopping(self):
         self.patch(__main__, "_say", mock.Mock(side_effect=BrokenPipeError))
         self.assertEqual(self.run_bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "score"])
+        self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "score"])
 
     def test_the_real_down_puts_the_live_core_back_after_an_interrupted_run(self):
         outside = test_lifecycle.Outside("setUp")

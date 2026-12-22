@@ -66,7 +66,9 @@ scripts/bench/kbench/kbench bench --seed 11 --size quick --beside-live
 ```
 
 `bench` runs the pre-check, makes the world if there is none, then `up`, `run`, `down` and `score`. Once `up` has begun,
-`down` runs whatever happens, except after a SIGKILL. If the pre-check fails, nothing is started.
+`down` runs whatever happens, except after a SIGKILL. If the pre-check fails, nothing is started. Nor is it if `run`
+would refuse for a reason that shows without an instance: too few questions for the size, a results directory inside
+the live data, or another run at work.
 
 **Options**
 
@@ -84,8 +86,9 @@ scripts/bench/kbench/kbench bench --seed 11 --size quick --beside-live
 - `--no-precheck` (`bench`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
 
-**Exit codes:** 0 done; 1 something failed, or the report is not valid; 2 refused, nothing was changed; 130 interrupted.
-A low score is still exit 0.
+**Exit codes:** 0 done; 1 something failed, or the report is not valid; 2 refused, nothing was started or stopped; 130
+interrupted. A low score is still exit 0. One exception: if `run` refuses inside `bench` after `up`, `bench` exits 2 as
+well, but by then the instance was started (and with `--stop-live` the live core stopped); `down` has undone both.
 
 **For maintainers.** `up --tap` puts a recording proxy on loopback between the daemon and the model server. It keeps
 request and reply bodies in `<benchmark home>/tap`, never a header. `fixtures --from <tap directory> --out <directory>`
@@ -165,13 +168,16 @@ A wrong value counts even if the answer names it only to reject it, because no w
 question ends by asking for the answer alone. A wrong value that is not on the question's list is not noticed as such;
 the answer is then `incomplete`, since the required value is missing.
 
-**Model calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
+**Planner calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
 items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
 
 **Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
 core was running, or was found running at the end of a run that had stopped it, so times are not comparable; that
 this could not be found out; that requests went through the tap; that the clean-up of the agent's
 own L1 memory before a question could not be confirmed, so an earlier question may have influenced it.
+
+**A failure of the instance is not a verdict.** If the daemon or Postgres goes away while a question is asked, or `ask`
+loses track of its task, the run stops (exit 1) and the question gets no record. `--resume` asks it again.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
 question, no task completed, the instance held another world, or the world's questions cannot be read. Do not quote

@@ -71,7 +71,7 @@ LIVE_CAME_BACK = "the live core was found running at the end of the run; times a
 LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not compare the times"
 TAPPED = "requests went through the recording proxy; times include it"
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
-_NUMBERS = ("seconds", "llm_calls", "dispatch_calls", "tool_calls")
+_NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls")
 
 
 class NoRun(Exception):
@@ -123,6 +123,8 @@ def report(run_dir: Path) -> tuple:
             unconfirmed.append("L1 clean-up before {} could not be confirmed".format(ident))
         line = {"id": ident, "skill": None, "verdict": None, "points": None, "state": record.get("state")}
         line.update((name, record.get(name)) for name in _NUMBERS)
+        if "llm_calls" in record:  # its name in runs of 2026-12-22 and before
+            line["planner_calls"] = record["llm_calls"]
         lines.append(line)
         if ident in questions:
             line["skill"] = questions[ident].skill
@@ -180,8 +182,8 @@ def markdown(made: dict) -> str:
         [name, skill["scored"], skill["demanded"]] + [skill["verdicts"][v] for v in POINTS]
         + [skill["mean_points"]] for name, skill in made["skills"].items()])
     out += ["", "## Questions", ""]
-    out += _table(["question", "verdict", "points", "state", "seconds", "model calls", "dispatches", "tool calls"], [
-        [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["llm_calls"],
+    out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "dispatches", "tool calls"], [
+        [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
          line["dispatch_calls"],
          ", ".join("{} {}".format(*item) for item in sorted((line["tool_calls"] or {}).items())) or None]
         for line in made["questions"]])

@@ -56,12 +56,6 @@ def tool_calls(rows: list) -> dict:
     return counts
 
 
-def last_task(rows: list) -> Optional[int]:
-    """The highest id of a task that any row names."""
-    ids = [_payload(row).get("task_id") for row in rows]
-    return max((number for number in ids if isinstance(number, int)), default=None)
-
-
 def insight_settled(rows: list, task_id: int) -> bool:
     """Whether the rows prove that the task will not write to L1 any more.
 
@@ -81,3 +75,32 @@ def insight_settled(rows: list, task_id: int) -> bool:
     # A row that was too long lacks the key; `null` is written when there is no insight.
     return bool(plans) and plans[-1].get("plan_count") == end.get("plan_count") \
         and plans[-1].get("l1_insight", "unknown") is None
+
+
+def _followed(rows: list, task_id: int) -> bool:
+    """Whether the daemon began another task of the same lane after this one had ended.
+
+    It works on one task of a lane at a time, and takes the next when it is done with all of the last.
+    A task that waits for an answer lets others in before its end, so what counts is after the end.
+    """
+    lane, ended = None, False
+    for row in rows:
+        action, payload = row.get("action"), _payload(row)
+        if payload.get("task_id") == task_id:
+            if action == "task.running":
+                lane, ended = payload.get("lane"), False
+            elif action == "task.finalize":
+                ended = True
+        elif ended and lane is not None and action == "task.running" and payload.get("lane") == lane:
+            return True
+    return False
+
+
+def unsettled(rows: list) -> list:
+    """The tasks of which the rows do not prove that they will not write to L1 any more, by id.
+
+    A task that was cancelled before the daemon began it has a `task.finalize` row too, so it is not among them.
+    """
+    ids = {_payload(row).get("task_id") for row in rows}
+    return [number for number in sorted(n for n in ids if isinstance(n, int))
+            if not insight_settled(rows, number) and not _followed(rows, number)]
