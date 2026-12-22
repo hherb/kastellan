@@ -22,6 +22,22 @@ fn connect_line_brackets_ipv6_literal() {
     );
 }
 
+/// `Host` names the port unless it is the scheme's default, as the direct
+/// transport does.
+#[test]
+fn host_header_carries_a_non_default_port() {
+    for (url, expected) in [
+        ("https://example.org/", "example.org"),
+        ("https://example.org:443/", "example.org"),
+        ("https://example.org:8443/", "example.org:8443"),
+        ("http://127.0.0.1:18711/a", "127.0.0.1:18711"),
+        ("http://127.0.0.1/", "127.0.0.1"),
+        ("http://[::1]:18712/", "[::1]:18712"),
+    ] {
+        assert_eq!(host_header(&url::Url::parse(url).unwrap()), expected, "{url}");
+    }
+}
+
 #[test]
 fn parse_status_accepts_200() {
     assert_eq!(parse_status_line("HTTP/1.1 200 Connection Established\r\n").unwrap(), 200);

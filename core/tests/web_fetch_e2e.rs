@@ -471,6 +471,19 @@ fn declared_local_endpoint_round_trips() {
                 heads[0]
             );
 
+            // Both transports must name the port: a server builds redirects and
+            // links from `Host`.
+            let host = heads[0].lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("host").then(|| value.trim())
+            });
+            assert_eq!(
+                host,
+                Some(addr.to_string().as_str()),
+                "{egress:?}: wrong Host header in {:?}",
+                heads[0]
+            );
+
             if egress == Egress::ForceRouted {
                 assert_allowed_connect_audited(&pool, addr).await;
             }
