@@ -23,7 +23,7 @@ Hugo Fennimore,Ines Calloway,Jasper Winterby,Kira Sandoval,Leon Brackwater,Mabel
 Opal Ferrier,Piet Lanscombe,Quilla Dunmore,Rosa Tennick,Silas Moorcroft,Tamsin Oakhurst,Ulric Penhale,
 Vera Stallard,Wim Harrowgate,Xenia Colvard,Yusuf Belcastle,Zelda Inchbald,Anton Meriwether,Britta Saltash,
 Casper Lindqvist,Delia Ravensworth,Emil Kettering,Flora Ombersley,Gideon Pryor,Hattie Vellacott,Ivo Strandberg,
-Juno Larkspur,Kasimir Doyle,Linnea Ashgrove,Matteo Silverlock,Nadia Ferncastle,Oskar Wendlebury,Petra Coldwell,
+Juno Larkspur,Kasimir Doyle,Linnea Stoneleigh,Matteo Silverlock,Nadia Ferncastle,Oskar Wendlebury,Petra Coldwell,
 Rupert Amberley,Sunniva Blackett,Teodor Mansbridge,Una Whitlow,Viggo Elderfield,Wanda Ostrowe
 """.replace("\n", "").split(","))
 
@@ -59,7 +59,7 @@ PLACES = tuple("""
 Port Ellery,Marrowgate,Saint Ivel,Carrick Vale,Dunmorrow,Eastmarch,Fallowfield,Glenharbour,Highcairn,
 Isle of Wenn,Jarrowmere,Kingsreach,Lowenford,Mistral Bay,Norrington,Ottermouth,Pinecrest,Queensferry Point,
 Ravensholm,Silverstrand,Thornby,Upper Ashby,Verrin Falls,Westerlund,Yarnfield,Zennor Cross,Alderney Heights,
-Brackenridge,Coldharbour,Deepwater,Elmstead,Foxton Lea,Gullhaven,Hollowmere,Ironcliff,Juniper Flats,
+Brackenridge,Coldharbour,Deepwater,Elmstead,Foxton Lea,Gullhaven,Hollowmere,Ironcliff,Cinnabar Flats,
 Kelpie Sound,Larkhill,Moorhaven,Nettleford,Oxenholt,Pennyquay,Redmarsh,Sableford,Tarnwick,Wrenfield,
 Amberly Downs,Bellwater
 """.replace("\n", "").split(","))

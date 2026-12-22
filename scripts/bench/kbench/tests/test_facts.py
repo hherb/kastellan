@@ -245,6 +245,16 @@ class GraphTest(unittest.TestCase):
         firsts = [name.split()[0].lower() for name in orgs]
         self.assertEqual(len(set(firsts)), len(firsts))  # the first word is the org's key
 
+    def test_no_word_is_shared_between_people_organisations_and_places(self):
+        # A question about a person, a sender or a place must not also match another kind.
+        orgs = facts.UTILITY_NAMES + facts.TRADE_NAMES + facts.TRANSPORT_NAMES + facts.NOISE_NAMES
+        words = [{word.lower() for name in names for word in name.split() if len(word) >= 4}
+                 for names in (facts.PEOPLE, orgs, facts.PLACES)]
+        people, organisations, places = words
+        self.assertEqual(people & organisations, set())
+        self.assertEqual(people & places, set())
+        self.assertEqual(organisations & places, set())
+
     def test_a_constraint_that_cannot_be_met_raises(self):
         calls = []
         with self.assertRaisesRegex(RuntimeError, "nothing"):
