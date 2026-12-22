@@ -1,10 +1,12 @@
 //! Host-side manifest + `ToolEntry` constructor for the web-fetch worker.
 //!
-//! Containment caveat: until the egress proxy lands, the host allowlist is
-//! enforced *inside* the worker and matches host **names**, not resolved IPs —
-//! it does not contain SSRF / DNS-rebinding to internal addresses. The
-//! `Net::Allowlist` data built here is populated for the future proxy, which
-//! owns IP-level containment. See `docs/threat-model.md` ("Network egress").
+//! The `Net::Allowlist` built here is what the per-worker egress proxy enforces
+//! under force-routing (the supervised default). The proxy matches `host:port`,
+//! resolves the name itself and owns IP-level containment (SSRF, DNS rebinding).
+//! The worker applies its own per-hop URL rule as well, but that matches host
+//! **names**, not resolved IPs. Without force-routing it is the only check: the
+//! sandbox does not read the allowlist entries. See `docs/threat-model.md`
+//! ("Network egress").
 
 use std::path::PathBuf;
 
@@ -411,10 +413,22 @@ mod tests {
         );
     }
 
-    /// Every deployment variant `resolve` can choose, as the flags that select
-    /// it. On macOS the micro-VM flag is never read, so that row is a second
-    /// host-entry case there.
-    const VARIANT_FLAGS: &[&[&str]] = &[&[], &["KASTELLAN_WEB_FETCH_USE_MICROVM"]];
+    /// Every deployment variant `resolve` can choose: the flags that select it,
+    /// and whether the entry is the micro-VM one. On macOS the micro-VM flag is
+    /// never read, so that row is a second host-entry case there.
+    const VARIANT_FLAGS: &[(&[&str], bool)] =
+        &[(&[], false), (&["KASTELLAN_WEB_FETCH_USE_MICROVM"], cfg!(target_os = "linux"))];
+
+    /// Is this the Firecracker entry? (The backend variant exists only on Linux.)
+    fn is_microvm(entry: &ToolEntry) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(
+            entry.sandbox_backend,
+            Some(kastellan_sandbox::SandboxBackendKind::FirecrackerVm)
+        );
+        #[cfg(not(target_os = "linux"))]
+        return entry.sandbox_backend.is_some();
+    }
 
     fn resolve_with_local(flags: &[&str], declared: &str) -> Resolution {
         let get_env = |k: &str| {
@@ -433,9 +447,12 @@ mod tests {
 
     #[test]
     fn a_declared_key_reaches_every_variant_resolve_can_choose() {
-        for flags in VARIANT_FLAGS {
+        for (flags, microvm) in VARIANT_FLAGS {
             match resolve_with_local(flags, r#"["127.0.0.1:18711"]"#) {
                 Resolution::Register(e) => {
+                    // The row must exercise the variant it names.
+                    assert_eq!(is_microvm(&e), *microvm, "{flags:?}");
+                    assert_eq!(e.broker, None, "{flags:?}");
                     assert_eq!(
                         net_hosts(&e.policy.net),
                         ["en.wikipedia.org:443", "127.0.0.1:18711"],
@@ -457,7 +474,7 @@ mod tests {
 
     #[test]
     fn a_malformed_key_leaves_the_tool_unregistered_and_says_why() {
-        for flags in VARIANT_FLAGS {
+        for (flags, _) in VARIANT_FLAGS {
             match resolve_with_local(flags, r#"["kb.lan:8080"]"#) {
                 Resolution::Misconfigured { detail } => {
                     assert!(detail.contains("kb.lan:8080"), "{flags:?}: {detail}");

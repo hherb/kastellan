@@ -7,7 +7,8 @@
 //! `Net::Allowlist` is the union of the endpoint host:port and the content
 //! host:443 entries — unless the search-broker is enabled
 //! (`KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1`, #464), in which case the SearxNG
-//! host is dropped (the broker holds the only route) and the worker reaches it
+//! host is dropped (the broker holds the only route, unless the address is also
+//! declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS`) and the worker reaches it
 //! over a bound UDS with zero direct search egress. The egress proxy owns
 //! IP-level containment. See `docs/threat-model.md` ("Network egress").
 
@@ -168,7 +169,8 @@ fn net_entries(
     local: &LocalEndpoints,
 ) -> Vec<String> {
     // `None` endpoint (search-broker mode) drops the SearxNG host — the broker
-    // holds the only route to it, so it never leaves the worker's egress.
+    // holds the only route to it, unless the address is also declared in
+    // `KASTELLAN_WEB_LOCAL_ENDPOINTS` (then `local` below puts it back).
     let mut entries = endpoint.map(endpoint_net_entry).unwrap_or_default();
     if let Some(embed) = embed_endpoint {
         for e in endpoint_net_entry(embed) {
@@ -340,7 +342,8 @@ pub fn web_research_broker_entry(
         ],
         fs_write: vec![],
         // NO embed host in the allowlist — the worker never reaches the backend
-        // directly; it goes through the broker's UDS.
+        // directly; it goes through the broker's UDS, unless the address is also
+        // declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS`.
         net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
@@ -399,7 +402,8 @@ pub fn web_research_search_broker_entry(
             PathBuf::from("/etc/nsswitch.conf"),
         ],
         fs_write: vec![],
-        // No SearxNG host — the broker holds the only route to the search endpoint.
+        // No SearxNG host — the broker holds the only route to the search endpoint,
+        // unless the address is also declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS`.
         net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
@@ -530,7 +534,8 @@ pub fn web_research_firecracker_broker_entry(
     let policy = SandboxPolicy {
         fs_read: vec![],
         fs_write: vec![],
-        // NO embed host — the worker reaches the backend only through the broker.
+        // NO embed host — the worker reaches the backend only through the broker,
+        // unless the address is also declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS`.
         net: Net::Allowlist(net_entries(Some(endpoint), None, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,
@@ -586,8 +591,9 @@ pub fn web_research_firecracker_search_broker_entry(
     let policy = SandboxPolicy {
         fs_read: vec![],
         fs_write: vec![],
-        // No SearxNG host — the broker holds the only route; a direct embed host,
-        // if configured, stays in the union.
+        // No SearxNG host — the broker holds the only route, unless the address is
+        // also declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS`; a direct embed host, if
+        // configured, stays in the union.
         net: Net::Allowlist(net_entries(None, embed_endpoint, allowlist, local)),
         cpu_ms: 15_000,
         mem_mb: 512,

@@ -505,6 +505,9 @@ fn undeclared_local_port_is_refused() {
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
 
+        // The worker's own rule refuses first, so the force-routed leg never reaches the
+        // proxy; the proxy's port scoping of a literal is proven by the unit test
+        // `decide_blocks_literal_ip_on_wrong_port` (workers/egress-proxy/src/proxy/tests.rs).
         for egress in [Egress::Direct, Egress::ForceRouted] {
             let (declared, declared_seen) = serve_local_page();
             // Never served: any connection sits in the backlog, where the

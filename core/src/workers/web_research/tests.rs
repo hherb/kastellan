@@ -1,4 +1,5 @@
     use super::*;
+    use crate::broker::BrokerKind;
     use crate::worker_manifest::domain_rows;
     use std::path::Path;
 
@@ -787,17 +788,37 @@
         );
     }
 
-    /// Every deployment variant `resolve` can choose, as the flags that select
-    /// it. On macOS the micro-VM flag is never read, so those rows repeat the
-    /// host entries there.
-    const VARIANT_FLAGS: &[&[&str]] = &[
-        &[],
-        &["KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"],
-        &["KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"],
-        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM"],
-        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"],
-        &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"],
+    /// Every deployment variant `resolve` can choose: the flags that select it,
+    /// whether the entry is the micro-VM one, and the broker it declares. On macOS
+    /// the micro-VM flag is never read, so those rows repeat the host entries there.
+    const VARIANT_FLAGS: &[(&[&str], bool, Option<BrokerKind>)] = &[
+        (&[], false, None),
+        (&["KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"], false, Some(BrokerKind::Embed)),
+        (&["KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"], false, Some(BrokerKind::Search)),
+        (&["KASTELLAN_WEB_RESEARCH_USE_MICROVM"], ON_LINUX, None),
+        (
+            &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER"],
+            ON_LINUX,
+            Some(BrokerKind::Embed),
+        ),
+        (
+            &["KASTELLAN_WEB_RESEARCH_USE_MICROVM", "KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER"],
+            ON_LINUX,
+            Some(BrokerKind::Search),
+        ),
     ];
+    const ON_LINUX: bool = cfg!(target_os = "linux");
+
+    /// Is this a Firecracker entry? (The backend variant exists only on Linux.)
+    fn is_microvm(entry: &ToolEntry) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(
+            entry.sandbox_backend,
+            Some(kastellan_sandbox::SandboxBackendKind::FirecrackerVm)
+        );
+        #[cfg(not(target_os = "linux"))]
+        return entry.sandbox_backend.is_some();
+    }
 
     fn resolve_with_local(flags: &[&str], declared: &str) -> Resolution {
         let get_env = |k: &str| match k {
@@ -814,9 +835,12 @@
 
     #[test]
     fn a_declared_key_reaches_every_variant_resolve_can_choose() {
-        for flags in VARIANT_FLAGS {
+        for (flags, microvm, broker) in VARIANT_FLAGS {
             match resolve_with_local(flags, r#"["127.0.0.1:18711"]"#) {
                 Resolution::Register(e) => {
+                    // The row must exercise the variant it names.
+                    assert_eq!(is_microvm(&e), *microvm, "{flags:?}");
+                    assert_eq!(e.broker.as_ref().map(|b| b.kind), *broker, "{flags:?}");
                     let hosts = net_hosts(&e.policy.net);
                     assert_eq!(
                         hosts.last().map(String::as_str),
@@ -839,7 +863,7 @@
 
     #[test]
     fn a_malformed_key_leaves_the_tool_unregistered_and_says_why() {
-        for flags in VARIANT_FLAGS {
+        for (flags, ..) in VARIANT_FLAGS {
             match resolve_with_local(flags, r#"["kb.lan:8080"]"#) {
                 Resolution::Misconfigured { detail } => {
                     assert!(detail.contains("kb.lan:8080"), "{flags:?}: {detail}");
