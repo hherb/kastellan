@@ -1,0 +1,573 @@
+"""The runner and `bench`. `ask` is a fake Popen that appends to an audit mirror in a temp directory."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import signal
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import asdict
+from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
+from unittest import mock
+
+from kbench import __main__, guard, instance, lifecycle, live, runner, score
+from kbench.families import Key, Question, Value
+from kbench.runner import Context, RunError, ask_one, select
+from kbench.tests import test_lifecycle
+
+HEAD = "{:<8}  {:<32}  BODY\n".format("ID", "CREATED_AT")
+REAL_DOWN = lifecycle.down
+WORLD = "s5-20261222-m50-g1"
+
+
+def question(name, skill="mail", split="dev", quick=True):
+    return Question("mail." + name, skill, "mail." + name, split, quick, "Text of {}?".format(name),
+                    Key((Value("amount", 128437),), (), ()), ("m1",))
+
+
+Q = question("one")
+QUESTIONS = [Q, question("two"), question("slow", quick=False), question("held", split="test", quick=False),
+             question("three"), question("four")]
+
+
+class Clock:
+    def __init__(self):
+        self.time = 0.0
+
+    def now(self):
+        return self.time
+
+    def sleep(self, seconds):
+        self.time += seconds
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.env = {"HOME": str(self.tmp / "h"), "KBENCH_HOME": str(self.tmp / "bench"), "USER": "u"}
+        self.p = instance.paths(self.env)
+        for made in (self.p.state, self.p.run, self.p.prompts, self.p.worlds / WORLD, self.tmp / "rows"):
+            made.mkdir(parents=True)
+        self.clock = Clock()
+        self.children, self.cli_calls, self.said, self.l1 = [], [], [], []
+        self.ids = 0
+        self.ctx = Context(self.p.bin / "kastellan-cli", {}, self.p.state, self.tmp / "rows", self.call,
+                           self.said.append)
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def call(self, argv, **kwargs):
+        """Stands in for `subprocess.run`, with an L1 store behind `memory l1`."""
+        self.assertGreater(kwargs["timeout"], 0)
+        if argv[0] == "git":
+            return CompletedProcess(argv, 0, "abc\n" if "rev-parse" in argv else " M f\n", "")
+        args = argv[1:]
+        self.cli_calls.append(args)
+        out = ""
+        if args == ["memory", "l1", "list", "--all"]:
+            out = HEAD + "".join("{:<8}  {:<32}  {}\n".format(n, "2026-12-22 6:31:00.5 +00:00:00", body)
+                                 for n, body in self.l1)
+        elif args[:3] == ["memory", "l1", "remove"]:
+            self.l1 = [row for row in self.l1 if str(row[0]) != args[3]]
+            out = "removed id={}\n".format(args[3])
+        return CompletedProcess(argv, 0, out, "")
+
+    def audit(self, action, actor="scheduler", **payload):
+        self.ids += 1
+        with open(str(self.p.state / "audit-2026-12-22.jsonl"), "a") as log:
+            log.write(json.dumps({"id": self.ids, "actor": actor, "action": action, "payload": payload,
+                                  "ts": "t"}) + "\n")
+
+    def fake_ask(self, *, exit_code=0, stdout="AUD 1,284.37\n", finalize="completed", ends=True, dies_of=None,
+                 stderr="ask: submitted task {} (lane=fast); waiting for completion\u2026\n", on_poll=None):
+        """A Popen whose child ends at once, or (`ends=False`) only by the signal `dies_of`."""
+        case = self
+
+        class Child:
+            def __init__(self, argv, **kwargs):
+                case.assertEqual(argv[:4], [str(case.p.bin / "kastellan-cli"), "ask",
+                                            "--classification-floor", "Public"])
+                self.text, self.env = argv[4], kwargs["env"]
+                self.returncode, self.signals = None, []
+                case.children.append(self)
+                self.task = len(case.children) + 6
+                kwargs["stderr"].write(stderr.format(self.task).encode("utf-8"))
+                if ends:
+                    kwargs["stdout"].write(stdout.encode("utf-8"))
+                    self.returncode = exit_code
+                    case.audit("mail.search", "tool:mail")
+                if finalize:
+                    case.audit("task.finalize", task_id=self.task, state=finalize, total_llm_calls=3,
+                               total_dispatch_calls=1)
+
+            def poll(self):
+                if on_poll:
+                    on_poll(self)
+                return self.returncode
+
+            def send_signal(self, number):
+                self.signals.append(number)
+                if number == dies_of:
+                    self.returncode = 130
+
+            def kill(self):
+                self.send_signal(signal.SIGKILL)
+                self.returncode = -9
+
+            def wait(self, timeout):
+                return self.returncode
+
+        return Child
+
+    def ask(self, fake):
+        return ask_one(Q, self.ctx, fake, self.clock.now, self.clock.sleep)
+
+
+class SelectTest(unittest.TestCase):
+    def ids(self, size, split):
+        return [q.id[5:] for q in select(QUESTIONS, size, split)]
+
+    def test_select_quick_takes_the_three_quick_mail_questions(self):
+        self.assertEqual(self.ids("quick", "dev"), ["one", "two", "three"])
+        self.assertEqual(self.ids("quick", "test"), [])
+
+    def test_select_all_takes_every_question_of_the_split(self):
+        self.assertEqual(self.ids("all", "dev"), ["one", "two", "slow", "three", "four"])
+        self.assertEqual(self.ids("all", "test"), ["held"])
+        self.assertEqual(self.ids("all", "both"), [q.id[5:] for q in QUESTIONS])
+
+
+class AskTest(Case):
+    def test_a_completed_ask_is_recorded_with_its_numbers(self):
+        self.audit("mail.search", "tool:mail")  # an earlier question's
+        self.assertEqual(self.ask(self.fake_ask()), {
+            "question_id": Q.id, "task_id": 7, "state": "completed", "answer": "AUD 1,284.37\n", "exit_code": 0,
+            "seconds": 0.0, "llm_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
+        self.assertEqual(self.children[0].text, Q.text)
+        rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
+        self.assertEqual([row["id"] for row in rows], [2, 3])
+        self.assertEqual(self.cli_calls, [])
+
+    def test_the_state_is_the_one_the_task_was_finalized_with(self):
+        self.assertEqual(self.ask(self.fake_ask(finalize="blocked", exit_code=1))["state"], "blocked")
+
+    def test_a_parked_task_is_cancelled_and_recorded(self):
+        rec = self.ask(self.fake_ask(exit_code=0, stdout="", finalize=None))
+        self.assertEqual(rec["state"], "parked")
+        self.assertIsNone(rec["llm_calls"])
+        self.assertIn(["tasks", "cancel", "7"], self.cli_calls)
+        self.assertGreaterEqual(self.clock.time, 60)
+
+    def test_a_cancel_that_hangs_does_not_lose_the_record(self):
+        def call(argv, **kwargs):
+            raise TimeoutExpired(argv, kwargs["timeout"])
+
+        self.ctx = Context(self.ctx.program, {}, self.ctx.state, self.ctx.rows, call, self.said.append)
+        self.assertEqual(self.ask(self.fake_ask(finalize=None))["state"], "parked")
+        self.assertIn("TimeoutExpired", self.said[0])
+
+    def test_an_ask_past_the_limit_is_interrupted_then_recorded_as_failed(self):
+        rec = self.ask(self.fake_ask(ends=False, finalize=None))
+        self.assertEqual(self.children[0].signals, [signal.SIGINT, signal.SIGKILL])
+        self.assertEqual(rec["state"], "timed_out")
+        self.assertGreaterEqual(rec["seconds"], 20 * 60 + 30)
+        self.assertEqual(score.verdict("AUD 1,284.37", Q.key, rec["state"]), "failed")
+        self.assertEqual(self.cli_calls, [["tasks", "cancel", "7"]])
+
+    def test_an_ask_that_heeds_the_interrupt_is_not_killed_and_still_timed_out(self):
+        rec = self.ask(self.fake_ask(ends=False, dies_of=signal.SIGINT, finalize="cancelled"))
+        self.assertEqual(self.children[0].signals, [signal.SIGINT])
+        self.assertEqual((rec["state"], rec["exit_code"]), ("timed_out", 130))
+
+    def test_an_interrupt_ends_the_ask_before_it_goes_on(self):
+        for dies_of, signals in ((signal.SIGINT, [signal.SIGINT]), (None, [signal.SIGINT, signal.SIGKILL])):
+            self.clock.time = 0
+            armed = []
+
+            def once(child):
+                if self.clock.time > 5 and not armed:
+                    armed.append(1)
+                    raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.ask(self.fake_ask(ends=False, dies_of=dies_of, on_poll=once))
+            self.assertEqual(self.children[-1].signals, signals)
+            self.assertLess(self.clock.time, 60)
+        self.assertEqual(os.listdir(str(self.tmp / "rows")), [])
+
+    def test_an_ask_that_submits_nothing_stops_the_run(self):
+        with self.assertRaisesRegex(RunError, "db connect failed"):
+            self.ask(self.fake_ask(exit_code=1, stderr="ask: db connect failed: x\n", finalize=None))
+
+    def test_waits_for_the_insight_that_is_stored_after_the_task_ended(self):
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            if self.clock.time > 2 and self.ids == 3:
+                self.audit("l1.promoted")
+
+        self.audit("plan.formulate", "agent", task_id=7, l1_insight="i")
+        with mock.patch.object(runner.audit, "max_id", lambda state: 0):
+            ask_one(Q, self.ctx, self.fake_ask(), self.clock.now, sleep)
+        self.assertIn("l1.promoted", (self.tmp / "rows" / "mail.one.jsonl").read_text())
+
+
+class L1Test(Case):
+    def test_every_row_is_removed_also_with_a_body_of_several_lines(self):
+        self.l1 = [(4, "one\n12 apples\n\n77"), (19, "two")]
+        runner.empty_l1(self.ctx)
+        self.assertEqual(self.l1, [])
+        self.assertEqual([c[3] for c in self.cli_calls if c[2] == "remove"], ["4", "19"])
+
+    def test_an_unknown_format_or_a_failure_stops_the_run(self):
+        for done, pattern in ((CompletedProcess([], 0, "none\n", ""), "heading"),
+                              (CompletedProcess([], 0, HEAD + "x\n", ""), "are left"),
+                              (CompletedProcess([], 1, "", "no database"), "no database")):
+            ctx = Context(self.ctx.program, {}, self.ctx.state, self.ctx.rows, lambda argv, **kw: done, print)
+            with self.assertRaisesRegex(RunError, pattern):
+                runner.empty_l1(ctx)
+
+
+class RunTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.world = self.p.worlds / WORLD
+        (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS]))
+        (self.p.prompts / "sub").mkdir()
+        (self.p.prompts / "sub" / "a.md").write_text("prompt")
+        self.found = {
+            "world_key": WORLD, "world_dir": str(self.world), "model": "m", "live_mode": "beside-live",
+            "live_was_active": True, "binaries_sha256": {"kastellan": "d1"},
+            "settings": {"KASTELLAN_LLM_LOCAL_MODEL": "m", "KASTELLAN_LLM_FRONTIER_API_KEY": "hush"}}
+        self.write_instance()
+        self.markers = []
+        self.patch(runner, "running", lambda p, name: 77)
+        self.patch(instance, "marker", lambda p, run, env: self.markers.pop(0) if self.markers else WORLD)
+        self.runs = self.tmp / "runs"
+        self.dir = self.runs / "20261222T010203-quick-s5"
+
+    def write_instance(self, **changes):
+        self.found.update(changes)
+        (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(self.found))
+
+    def go(self, resume=False, fake=None, size="quick", split="dev"):
+        return runner.run(self.p, self.world, self.dir, size, split, resume, env=self.env, call=self.call,
+                          popen=fake or self.fake_ask(), now=self.clock.now, sleep=self.clock.sleep,
+                          clock=lambda: 0, say=self.said.append)
+
+    def records(self):
+        return {path.stem: json.loads(path.read_text()) for path in (self.dir / "answers").glob("*.json")}
+
+    def test_a_run_leaves_what_score_needs(self):
+        self.assertEqual(self.go(), 0)
+        records = self.records()
+        self.assertEqual(sorted(records), ["mail.one", "mail.three", "mail.two"])
+        self.assertEqual({r["marker"] for r in records.values()}, {WORLD})
+        self.assertEqual(self.children[0].env["KASTELLAN_DATA_DIR"], str(self.p.pg_data))
+        made, reasons = score.report(self.dir)
+        self.assertEqual((reasons, made["skills"]["mail"]["mean_points"]), ([], 1.0))
+
+    def test_run_json_says_what_ran_and_hides_credentials(self):
+        self.go()
+        text = (self.dir / "run.json").read_text()
+        self.assertNotIn("hush", text)
+        run = json.loads(text)
+        self.assertEqual(run["settings"], {"KASTELLAN_LLM_LOCAL_MODEL": "m",
+                                           "KASTELLAN_LLM_FRONTIER_API_KEY": "[hidden]"})
+        want = {"run_id": self.dir.name, "world_key": WORLD, "world_dir": str(self.world),
+                "marker_at_start": WORLD, "size": "quick", "split": "dev", "model": "m", "commit": "abc",
+                "dirty": True, "binaries_sha256": {"kastellan": "d1"}, "live_mode": "beside-live",
+                "demanded": {"mail": 3}, "questions": ["mail.one", "mail.two", "mail.three"]}
+        self.assertEqual({name: run[name] for name in want}, want)
+        self.assertEqual(list(run["prompts_sha256"]), ["sub/a.md"])
+
+    def test_settings_not_masked_in_the_instance_file_are_masked_here(self):
+        self.assertEqual(self.found["settings"]["KASTELLAN_LLM_FRONTIER_API_KEY"], "hush")
+        self.go()
+        for path in self.dir.rglob("*.json"):
+            self.assertNotIn("hush", path.read_text())
+
+    def test_l1_is_emptied_before_each_question(self):
+        real, seen = self.fake_ask(), []
+
+        def ask(argv, **kwargs):
+            seen.append(list(self.l1))
+            self.l1.append((len(seen), "left by a question"))
+            return real(argv, **kwargs)
+
+        self.l1 = [(9, "x")]
+        self.go(fake=ask)
+        self.assertEqual(seen, [[], [], []])
+
+    def test_a_wrong_marker_aborts_the_run(self):
+        self.markers = [WORLD, WORLD, "s6-x"]
+        with self.assertRaisesRegex(RunError, "s6-x"):
+            self.go()
+        self.assertEqual(sorted(self.records()), ["mail.one"])
+        self.assertIn("mail.two has no record", score.report(self.dir)[1])
+
+    def test_a_daemon_that_is_gone_aborts_the_run(self):
+        self.patch(runner, "running", lambda p, name: None)
+        with self.assertRaisesRegex(RunError, "daemon"):
+            self.go()
+        self.assertFalse(self.runs.exists())
+
+    def test_the_run_goes_on_after_a_parked_question(self):
+        self.go(fake=self.fake_ask(finalize=None))
+        self.assertEqual([r["state"] for r in self.records().values()], ["parked"] * 3)
+
+    def test_a_closed_output_does_not_end_the_run(self):
+        def closed(line):
+            raise BrokenPipeError
+
+        self.said = mock.Mock(append=closed)
+        self.go()
+        self.assertEqual(len(self.records()), 3)
+
+    def test_without_an_instance_or_enough_questions_it_is_refused(self):
+        with self.assertRaisesRegex(lifecycle.Refused, "needs 3 mail questions"):
+            self.go(split="test")
+        (self.p.run / lifecycle.INSTANCE_FILE).unlink()
+        with self.assertRaisesRegex(lifecycle.Refused, "kbench up"):
+            self.go()
+        self.assertFalse(self.runs.exists())
+
+    def test_a_second_run_at_the_same_time_is_refused(self):
+        held = guard.take_lock(self.p.run / "run.lock")
+        self.addCleanup(os.close, held)
+        with self.assertRaisesRegex(lifecycle.Refused, "another kbench run"):
+            self.go()
+
+    def test_resume_skips_questions_that_have_a_record(self):
+        self.go()
+        kept = (self.dir / "answers" / "mail.one.json").read_text()
+        (self.dir / "answers" / "mail.two.json").unlink()
+        before = (self.dir / "run.json").read_text()
+        self.children.clear()
+        self.go(resume=True)
+        self.assertEqual([child.text for child in self.children], ["Text of two?"])
+        self.assertEqual((self.dir / "answers" / "mail.one.json").read_text(), kept)
+        self.assertEqual((self.dir / "run.json").read_text(), before)
+
+    def test_resume_refuses_another_model_other_binaries_and_other_prompts(self):
+        self.go()
+        self.children.clear()
+
+        def refused(pattern):
+            with self.assertRaisesRegex(lifecycle.Refused, pattern):
+                self.go(resume=True)
+            self.assertEqual(self.children, [])
+
+        self.write_instance(model="other")
+        refused("the model was m, now it is other")
+        self.write_instance(model="m", binaries_sha256={"kastellan": "d2"})
+        refused("binaries differ: kastellan")
+        self.write_instance(binaries_sha256={"kastellan": "d1"})
+        (self.p.prompts / "new.md").write_text("x")
+        refused("prompt files differ: new.md")
+
+    def test_resume_takes_the_newest_run_of_the_same_world_size_and_split(self):
+        for name, world_key, split in (("20261222T01-a", "w", "dev"), ("20261222T02-b", "w", "dev"),
+                                       ("20261222T03-c", "w", "test"), ("20261222T04-d", "v", "dev")):
+            (self.runs / name).mkdir(parents=True)
+            (self.runs / name / "run.json").write_text(
+                json.dumps({"world_key": world_key, "size": "all", "split": split}))
+        self.assertEqual(runner.resumable(self.runs, "w", "all", "dev").name, "20261222T02-b")
+        with self.assertRaisesRegex(lifecycle.Refused, "no run"):
+            runner.resumable(self.runs, "w", "quick", "dev")
+
+    def test_the_name_of_a_run(self):
+        self.assertEqual(runner.new_run_dir(Path("/r"), "quick", 5, lambda: 86400).name,
+                         "19700102T000000-quick-s5")
+
+
+class BenchTest(Case):
+    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.steps, self.handlers = [], {}
+        self.patch(signal, "signal", self.set_handler)
+        self.patch(os, "environ", dict(os.environ, **self.env))
+        self.patch(__main__.time, "sleep", lambda seconds: self.steps.append("wait"))
+        anchor = WORLD.split("-")[1]
+        self.argv = ["bench", "--seed", "5", "--mail-size", "50", "--size", "quick", "--beside-live",
+                     "--anchor", "{}-{}-{}".format(anchor[:4], anchor[4:6], anchor[6:])]
+        (self.p.worlds / WORLD / "manifest.json").write_text("{}")
+        for target, name, value in ((lifecycle, "up", {"binaries_sha256": {}}), (lifecycle, "down", []),
+                                    (__main__, "_run", 0), (__main__, "_score", 0), (__main__, "_generate", 0)):
+            self.patch(target, name, self.step(name.strip("_"), value))
+
+    def set_handler(self, number, handler):
+        before = self.handlers.get(number, signal.SIG_DFL)
+        self.handlers[number] = handler
+        return before
+
+    def tearDown(self):
+        self.assertEqual(set(self.handlers.values()) - {signal.SIG_DFL}, set())
+
+    def step(self, name, *outcomes):
+        """A stand-in that notes its name; an exception among the outcomes is raised."""
+        left = list(outcomes)
+
+        def stand_in(*args, **kwargs):
+            self.steps.append(name)
+            outcome = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(outcome, signal.Signals):
+                handler = self.handlers[outcome]
+                if callable(handler):
+                    handler(outcome, None)
+                self.steps.append(name + " went on")
+                return []
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return stand_in
+
+    def bench(self, *more):
+        self.steps.clear()
+        self.err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
+            return __main__.main(self.argv + list(more))
+
+    def test_the_steps_and_the_warning(self):
+        self.assertEqual(self.bench(), 0)
+        self.assertEqual(self.steps, ["up", "run", "down", "score"])
+        self.assertIn("pre-check is not built yet", self.err.getvalue())
+        self.bench("--no-precheck")
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_an_absent_world_is_made_first(self):
+        (self.p.worlds / WORLD / "manifest.json").unlink()
+        self.bench()
+        self.assertEqual(self.steps[0], "generate")
+        self.patch(__main__, "_generate", self.step("generate", 2))
+        self.assertEqual(self.bench(), 2)
+        self.assertEqual(self.steps, ["generate"])
+
+    def test_the_exit_code_is_scores_unless_down_had_problems(self):
+        self.patch(__main__, "_score", self.step("score", 1))
+        self.assertEqual(self.bench(), 1)
+        self.patch(__main__, "_score", self.step("score", 0))
+        self.patch(lifecycle, "down", self.step("down", ["live core: x"]))
+        self.assertEqual(self.bench(), 1)
+        self.assertEqual(self.steps[-1], "score")
+
+    def test_down_runs_after_an_error_or_an_interrupt_in_the_run(self):
+        for error, code in ((RunError("x"), 1), (KeyboardInterrupt(), 130), (BrokenPipeError(), 1),
+                            (lifecycle.Refused("x"), 2), (SystemExit(3), None)):
+            self.patch(__main__, "_run", self.step("run", error))
+            if code is None:
+                with self.assertRaises(SystemExit):
+                    self.bench()
+            else:
+                self.assertEqual(self.bench(), code)
+            self.assertEqual(self.steps, ["up", "run", "down"], error)
+
+    def test_down_runs_after_an_up_that_failed_or_was_interrupted(self):
+        # An interrupt may come out of `up` although the instance is fully up.
+        for error, code in ((lifecycle.UpError("x"), 1), (KeyboardInterrupt(), 130), (BrokenPipeError(), 1)):
+            self.patch(lifecycle, "up", self.step("up", error))
+            self.assertEqual(self.bench(), code)
+            self.assertEqual(self.steps, ["up", "down"])
+
+    def test_what_up_refused_to_touch_is_left_alone(self):
+        for error in (lifecycle.Refused("serve already runs"), instance.IsolationError("x"),
+                      instance.SettingsError("x")):
+            self.patch(lifecycle, "up", self.step("up", error))
+            self.assertEqual(self.bench(), 2)
+            self.assertEqual(self.steps, ["up"])
+
+    def test_each_signal_in_the_run_leads_to_down(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            self.patch(__main__, "_run", self.step("run", number))
+            self.assertEqual(self.bench(), 130)
+            self.assertEqual(self.steps, ["up", "run", "down"])
+
+    def test_a_signal_just_as_down_begins_does_not_skip_it(self):
+        # `up` or `run` took a first signal on handlers of its own, so ours are still armed.
+        for first in (0, KeyboardInterrupt()):
+            self.patch(__main__, "_run", self.step("run", first))
+            self.patch(lifecycle, "down", self.step("down", signal.SIGTERM))
+            self.assertEqual(self.bench(), 130)
+            self.assertEqual(self.steps, ["up", "run", "down", "down", "down went on"])
+
+    def test_down_is_tried_again_while_another_kbench_has_the_lock(self):
+        busy = lifecycle.Refused("another kbench up or down is running")
+        self.patch(lifecycle, "down", self.step("down", busy, busy, []))
+        self.assertEqual(self.bench(), 0)
+        self.assertEqual(self.steps, ["up", "run", "down", "wait", "down", "wait", "down", "score"])
+        self.assertEqual(self.err.getvalue().count("waiting to stop"), 1)
+
+    def test_a_closed_output_while_stopping_is_no_reason_to_stop_stopping(self):
+        self.patch(__main__, "_say", mock.Mock(side_effect=BrokenPipeError))
+        self.assertEqual(self.bench(), 0)
+        self.assertEqual(self.steps, ["up", "run", "down", "score"])
+
+    def test_the_real_down_puts_the_live_core_back_after_an_interrupted_run(self):
+        outside = test_lifecycle.Outside("setUp")
+        outside.setUp()
+        self.addCleanup(outside.doCleanups)
+
+        def up(*args, **kwargs):
+            outside.p.run.mkdir(parents=True, exist_ok=True)
+            live.stop(outside.p, outside.run_fake, outside.h / ".config" / "kastellan")
+            return {"binaries_sha256": {}}
+
+        def run(args):
+            self.assertEqual(outside.active, "inactive")
+            outside.handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+        self.patch(lifecycle, "up", up)
+        self.patch(lifecycle, "down", lambda p, call, say: REAL_DOWN(
+            outside.p, outside.run_fake, env=outside.env, say=say))
+        self.patch(__main__, "_run", run)
+        code = self.bench()
+        self.assertEqual(code, 130, self.err.getvalue())
+        self.assertEqual(outside.active, "active")
+
+
+class CommandTest(Case):
+    def test_run_then_score_by_default_takes_the_newest(self):
+        """The two commands together, with only `runner.run` faked."""
+        (self.p.worlds / WORLD / "manifest.json").write_text('{"seed": 5}')
+        (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(
+            {"world_key": WORLD, "world_dir": str(self.p.worlds / WORLD)}))
+        runs = self.tmp / "runs"
+        calls = []
+
+        def fake(p, world_dir, run_dir, size, split, resume, say):
+            calls.append((world_dir.name, run_dir.parent, size, split, resume))
+            return 0
+
+        self.patch(os, "environ", dict(self.env, KBENCH_RUNS=str(runs)))
+        self.patch(runner, "run", fake)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(__main__.main(["run", "--size", "quick"]), 0)
+            self.assertEqual(__main__.main(["score"]), 2)
+        self.assertEqual(calls, [(WORLD, runs, "quick", "dev", False)])
+        self.assertRegex(out.getvalue(), r"runs/\d{8}T\d{6}-quick-s5\n$")
+        self.assertIn("there is no run in", err.getvalue())
+
+        for name in ("20261222T01-quick-s5", "20261222T02-quick-s5"):
+            (runs / name).mkdir(parents=True)
+            (runs / name / "run.json").write_text(json.dumps({
+                "run_id": name, "world_key": WORLD, "world_dir": "/none", "marker_at_start": WORLD,
+                "questions": [], "demanded": {"mail": 3}, "commit": None, "dirty": None}))
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(__main__.main(["score"]), 1)
+        self.assertEqual([path.parent.name for path in runs.glob("*/report.md")], ["20261222T02-quick-s5"])
+        self.assertIn("not valid: no task reached", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
