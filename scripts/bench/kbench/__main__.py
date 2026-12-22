@@ -12,7 +12,7 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, precheck, runner, score, tap, world
+from kbench import GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap, world
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench")
 
@@ -27,7 +27,7 @@ def _generate(args: argparse.Namespace) -> int:
         out = p.worlds / world.key_name(args.seed, anchor, args.mail_size)
     try:
         manifest = world.generate(args.seed, anchor, out, args.mail_size)
-    except ValueError as refused:  # a mail size the facts do not fit in
+    except facts.CannotBuild as refused:
         print("kbench generate: {}".format(refused), file=sys.stderr)
         return 2
     print(out / "manifest.json")

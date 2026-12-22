@@ -160,6 +160,10 @@ class Graph:
     never_visited: str
 
 
+class CannotBuild(Exception):
+    """There is no such world: the mail size is too small, or the facts leave nothing to choose from."""
+
+
 def _draw(make, ok, what: str):
     """The first value from `make` that `ok` accepts, within 1 000 draws."""
     for _ in range(1000):
@@ -236,7 +240,10 @@ def _invoices(stream: Stream, anchor: date, orgs: list, contacts: tuple) -> list
     # The traps, as indices into the received drafts (the first 14).
     received = list(range(len(senders)))
     # A reminder follows the due date and a payment follows the reminder, all 4 or more days ago.
-    reminded = stream.pick([i for i in received if drafts[i][4] <= -6])
+    long_due = [i for i in received if drafts[i][4] <= -6]
+    if not long_due:
+        raise CannotBuild("no invoice was due long enough ago for a reminder and a payment since; take another seed")
+    reminded = stream.pick(long_due)
     rest = stream.shuffle([i for i in received if i != reminded])
     paid, forwarded = rest[:3], rest[3]
 

@@ -5,6 +5,7 @@ import dataclasses
 import re
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 from kbench import facts
 
@@ -260,6 +261,14 @@ class GraphTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "nothing"):
             facts._draw(lambda: calls.append(1), lambda value: False, "nothing")
         self.assertEqual(len(calls), 1000)
+
+    def test_no_invoice_to_remind_of_is_said_in_words(self):
+        # Every invoice issued ten days ago and due after the anchor.
+        real = facts._between
+        with mock.patch.object(facts, "_between", lambda stream, lo, hi: 10 if (lo, hi) == (10, 330)
+                               else real(stream, lo, hi)):
+            with self.assertRaisesRegex(facts.CannotBuild, "no invoice was due long enough ago"):
+                facts.build_graph(11, ANCHOR)
 
     def test_dates_are_aware_and_graph_is_frozen(self):
         self.assertIs(G.bookings[0].legs[0].depart.tzinfo, timezone.utc)

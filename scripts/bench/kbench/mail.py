@@ -6,7 +6,8 @@ The signal messages carry the facts and their traps; personal threads and noise
 
 The mail server's keyword search does not look inside PDFs, so whatever a
 question could start from is also in a subject, a sender, a body or a file name.
-Noise and personal mail hold no identifier and no amount.
+Noise and personal mail hold no identifier and no amount. They do have attachments, the words of
+the signal mail and its senders (`shadow`), or one filter would find the few messages that matter.
 """
 from __future__ import annotations
 
@@ -14,9 +15,9 @@ import hashlib
 import re
 from datetime import date, datetime, time, timedelta, timezone
 
-from . import pdf
-from .facts import Bill, Booking, Graph, Invoice
-from .filler import NOISE, SLOTS, THREADS
+from . import pdf, shadow
+from .facts import Bill, Booking, CannotBuild, Graph, Invoice
+from .filler import ATTACHED_THREADS, NOISE, PAPERS, SLOTS, THREAD_PAPERS, THREADS
 from .mbox import Message
 from .rng import Stream
 
@@ -34,7 +35,17 @@ _OLDEST_AGE = 546
 
 _PERSONAL_SHARE = 10  # one message in this many
 
+# The first threads, so that even a small world has them: these many, and the next one in so many after.
+_ATTACHED_FIRST = 8
+_ATTACHED_SHARE = 4
+# Of the noise that shadows no message: one in so many is from an organisation of the facts, and one in so
+# many of those that are written from `NOISE` has an attachment.
+_FACT_ORG_SHARE = 5
+_PAPER_SHARE = 8
+_SHADOW_DAYS = 10  # a shadow is at most this far from its message
+
 _SLOT = re.compile(r"\{(\w+)\}")
+_MONTH_YEAR = re.compile(r"\b(?:" + "|".join(_MONTHS) + r") [0-9]{4}\b")
 
 
 def fmt_amount(cents: int) -> str:
@@ -197,49 +208,104 @@ def _capital(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _month(d: date) -> str:
+    return "{} {}".format(_MONTHS[d.month - 1], d.year)
+
+
+def _stamp(d: date) -> str:
+    return "{:04d}-{:02d}".format(d.year, d.month)
+
+
+def _paper(stem: str, title: str, day: date, topic: str) -> tuple:
+    """The one attachment of a message that carries no fact."""
+    lines = [title, _month(day), "", "This sheet is about {}.".format(topic), "Copies are free to share."]
+    return (("{}-{}.pdf".format(stem, _stamp(day)), pdf.write(lines)),)
+
+
 def _personal_messages(graph: Graph, count: int) -> list:
     """`count` messages in short threads between the person and the contacts."""
     stream = Stream(graph.seed, "personal#{}".format(graph.attempt))
     key = "{}#{}".format(graph.seed, graph.attempt)
+    threads = 0
     out: list = []
     while len(out) < count:
-        subject, opening, answers = stream.pick(THREADS)
+        paper = None
+        if threads < _ATTACHED_FIRST or stream.below(_ATTACHED_SHARE) == 0:
+            chosen = threads % len(ATTACHED_THREADS) if threads < _ATTACHED_FIRST \
+                else stream.below(len(ATTACHED_THREADS))
+            (subject, opening, answers), paper = ATTACHED_THREADS[chosen], THREAD_PAPERS[chosen]
+        else:
+            subject, opening, answers = stream.pick(THREADS)
         length = 2 + stream.below(len(answers))
         texts = (opening,) + answers[:length - 1]
         values = _slots(stream, subject, *texts)
         subject = _capital(subject.format(**values))
         contact = stream.pick(graph.contacts)
-        i_start = stream.below(2)
+        # Of the first threads each side begins half, each of them with every kind of attachment.
+        i_start = threads // len(ATTACHED_THREADS) % 2 if threads < _ATTACHED_FIRST else stream.below(2)
+        threads += 1
         # One message a day, the last of them old enough.
         oldest = _NEWEST_AGE + length - 1
         age = oldest + stream.below(_OLDEST_AGE - oldest + 1)
         for turn, text in enumerate(texts[:count - len(out)]):
             mine = turn % 2 != i_start
             sender, to = (graph.me, contact) if mine else (contact, graph.me)
+            day = graph.anchor - timedelta(days=age - turn)
             out.append(Message(
                 box="sent" if mine else "inbox", message_id=msg_id("personal", key, len(out)),
                 sender=_address(sender), to=_address(to), subject=("Re: " if turn else "") + subject,
-                when=_at(stream, graph.anchor - timedelta(days=age - turn)),
-                body=_text(_capital(text.format(**values)), sender.name.split()[0]), role="personal"))
+                when=_at(stream, day), body=_text(_capital(text.format(**values)), sender.name.split()[0]),
+                attachments=_paper(*paper, day, stream.pick(SLOTS["topic"])) if paper and not turn else (),
+                role="personal"))
     return out
 
 
-def _noise_messages(graph: Graph, count: int) -> list:
+def _shadowed(graph: Graph, m: Message, stream: Stream) -> tuple:
+    """(role, organisation, day, months, stamp) of the shadow of a message with a fact."""
+    org = next(o for o in graph.orgs if o.name in m.sender + m.to + m.subject)
+    age = (graph.anchor - m.when.date()).days + stream.below(2 * _SHADOW_DAYS + 1) - _SHADOW_DAYS
+    day = graph.anchor - timedelta(days=min(max(age, _NEWEST_AGE), _OLDEST_AGE))
+    # The same months, whenever the shadow itself is sent, or a month would tell the two apart.
+    named = list(dict.fromkeys(_MONTH_YEAR.findall(m.subject + "\n" + m.body))) or [_month(m.when.date())]
+    return m.role, org, day, " and ".join(named), _stamp(m.when)
+
+
+def _noise_messages(graph: Graph, count: int, signal: list) -> list:
+    """`count` messages from organisations: first a shadow for each message with a fact, then any."""
     stream = Stream(graph.seed, "noise#{}".format(graph.attempt))
     key = "{}#{}".format(graph.seed, graph.attempt)
-    senders = [o for o in graph.orgs if o.kind == "noise"]
+    noisy = [o for o in graph.orgs if o.kind == "noise"]
+    of_facts = [o for o in graph.orgs if o.kind != "noise"]
+    shadows = stream.shuffle([m for m in signal if m.role in shadow.ROLES])
     to = _address(graph.me)
     out = []
     for i in range(count):
-        org = stream.pick(senders)
-        subject, body = stream.pick(NOISE)
-        values = _slots(stream, subject, body)
-        values["org"] = org.name
-        age = _NEWEST_AGE + stream.below(_OLDEST_AGE - _NEWEST_AGE + 1)
+        attachments = ()
+        like = None
+        if i < len(shadows):
+            like = _shadowed(graph, shadows[i], stream)
+            org, day = like[1:3]
+        else:
+            org = stream.pick(of_facts if stream.below(_FACT_ORG_SHARE) == 0 else noisy)
+            day = graph.anchor - timedelta(days=_NEWEST_AGE + stream.below(_OLDEST_AGE - _NEWEST_AGE + 1))
+            if org.kind != "noise" and stream.below(2):
+                like = (stream.pick(shadow.BY_KIND[org.kind]), org, day, _month(day), _stamp(day))
+        if like:
+            role, _, _, months, stamp = like
+            subject, body, attachments = shadow.write(role, org, months, stamp, stream.pick(SLOTS["topic"]),
+                                                      stream.pick)
+        else:
+            subject, body = stream.pick(NOISE)
+            values = _slots(stream, subject, body)
+            values["org"] = org.name
+            subject, body = _capital(subject.format(**values)), body.format(**values)
+            if stream.below(_PAPER_SHARE) == 0:
+                stem, title, called = stream.pick(PAPERS)
+                body += "\nAttached: {}, {}.\n".format(called, _month(day))
+                attachments = _paper(stem, "{}: {}".format(org.name, title), day, stream.pick(SLOTS["topic"]))
         out.append(Message(
-            box="inbox", message_id=msg_id("noise", key, i), sender=_address(org), to=to,
-            subject=_capital(subject.format(**values)), when=_at(stream, graph.anchor - timedelta(days=age)),
-            body=body.format(**values), role="noise"))
+            box="inbox", message_id=msg_id("noise", key, i), sender=_address(org), to=to, subject=subject,
+            when=_at(stream, day), body=body, attachments=attachments, role="noise"))
     return out
 
 
@@ -247,8 +313,8 @@ def render_world(graph: Graph, mail_size: int) -> list:
     """`mail_size` messages for the graph, sorted by (when, message_id)."""
     signal = _signal_messages(graph)
     if len(signal) > mail_size:
-        raise ValueError("mail_size {} is too small: the facts alone need {} messages".format(
+        raise CannotBuild("mail_size {} is too small: the facts alone need {} messages".format(
             mail_size, len(signal)))
     personal = _personal_messages(graph, min(mail_size // _PERSONAL_SHARE, mail_size - len(signal)))
-    noise = _noise_messages(graph, mail_size - len(signal) - len(personal))
+    noise = _noise_messages(graph, mail_size - len(signal) - len(personal), signal)
     return sorted(signal + personal + noise, key=lambda m: (m.when, m.message_id))

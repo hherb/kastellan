@@ -25,8 +25,8 @@ FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "qu
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
 PINNED = (2, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
-    "mail/inbox.mbox": "be612604c1d7e32136948c5aa006787d503bcdc7232db3cd716e6836f33b6860",
-    "mail/sent.mbox": "bcf8ef687fb82bb49778cb1bc54c18674528ea27b680545e6fb39c2c7f041334",
+    "mail/inbox.mbox": "7a152f01d2a265ab85d1bba34f876902a19599a45399b2e1c9ab5db155721385",
+    "mail/sent.mbox": "f8caa0f945e40a67cf6c5fc0ea4aff47437125cc19f9f93edf77522a53b6ce32",
     "questions.json": "489d083d1ce4c6ca5e7883fee59ee92e2f6c507270531e3aeab7a6666482e196",
 })
 
@@ -273,6 +273,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((code, printed), (2, ""))
         self.assertRegex(err.getvalue(), r"^kbench generate: mail_size 10 is too small: .* \d+ messages\n$")
         self.assertFalse(out.exists())
+
+    def test_any_other_value_error_shows_its_traceback(self):
+        with mock.patch.object(world, "generate", side_effect=ValueError("odd")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_cli("generate", "--seed", "11", "--out", str(temp(self) / "w"))
+        self.assertEqual(code, 1)
+        self.assertRegex(err.getvalue(), r"^Traceback[\s\S]*\nValueError: odd\n$")
 
     def test_a_problem_found_by_verify_exits_1(self):
         out = temp(self) / "w"

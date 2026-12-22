@@ -103,7 +103,7 @@ class MailTest(unittest.TestCase):
 
     def test_too_small_a_size_is_refused_with_the_size_that_fits(self):
         signal = sum(m.role in SIGNAL_ROLES for m in MS)
-        with self.assertRaisesRegex(ValueError, r"\b{}\b".format(signal)):
+        with self.assertRaisesRegex(facts.CannotBuild, r"\b{}\b".format(signal)):
             mail.render_world(G, signal - 1)
         smallest = mail.render_world(G, signal)
         self.assertEqual(len(smallest), signal)
@@ -137,8 +137,10 @@ class MailTest(unittest.TestCase):
         n = sum(m.role == "noise" for m in big)
         self.assertTrue(0.80 <= n / 5000 <= 0.90)
         self.assertEqual(sum(m.role == "personal" for m in big), 500)
-        senders = {address(o) for o in G.orgs if o.kind == "noise"}
-        self.assertEqual({m.sender for m in big if m.role == "noise"}, senders)
+        noise = Counter(m.sender for m in big if m.role == "noise")
+        self.assertEqual(set(noise), {address(o) for o in G.orgs})
+        from_fact_organisations = sum(noise[address(o)] for o in G.orgs if o.kind != "noise")
+        self.assertTrue(0.15 <= from_fact_organisations / n <= 0.30, from_fact_organisations)
         months = {(m.when.year, m.when.month) for m in big if m.role == "noise"}
         self.assertGreaterEqual(len(months), 18)
 
@@ -159,8 +161,8 @@ class MailTest(unittest.TestCase):
 
     def test_noise_and_personal_carry_no_identifier_and_no_amount(self):
         identifiers = [i.number for i in G.invoices] + [b.ref for b in G.bookings]
-        organisations = [o.name for o in G.orgs if o.kind != "noise"]
-        noise_senders = {address(o) for o in G.orgs if o.kind == "noise"}
+        organisations = {address(o): o.name for o in G.orgs if o.kind != "noise"}
+        senders = {address(o) for o in G.orgs}
         self.assertGreater(len(FILLER), 4000)
         for m in FILLER:
             text = every_text(m)
@@ -169,15 +171,16 @@ class MailTest(unittest.TestCase):
             self.assertIsNone(INVOICE_NUMBER.search(text), text)
             self.assertIsNone(BOOKING_REF.search(text), text)
             self.assertNotIn("AUD", text)
-            for name in organisations:
-                self.assertNotIn(name, text)
+            for sender, name in organisations.items():
+                if m.sender != sender:
+                    self.assertNotIn(name, text)
             if m.role == "noise":
-                self.assertIn(m.sender, noise_senders)
+                self.assertIn(m.sender, senders)
 
     def test_filler_names_no_place(self):
         place = re.compile(r"\b(?:{})\b".format("|".join(map(re.escape, facts.PLACES))), re.IGNORECASE)
         for m in FILLER:
-            self.assertIsNone(place.search(m.subject + "\n" + m.body), m.subject + "\n" + m.body)
+            self.assertIsNone(place.search(every_text(m)), every_text(m))
 
     def test_filler_states_no_booking_by_the_mailbox_owner(self):
         # A question counts the owner's bookings; no filler may add to them.
@@ -185,7 +188,8 @@ class MailTest(unittest.TestCase):
         sent = [m for m in FILLER if m.sender == owner]
         self.assertGreater(len(sent), 100)
         for m in sent:
-            self.assertNotIn("book", (m.subject + "\n" + m.body).lower(), m.subject + "\n" + m.body)
+            text = every_text(m).replace(m.to, "")
+            self.assertNotIn("book", text.lower(), text)
         claim = re.compile(r"\b(?:i am booking|i booked|i have booked|we booked|we have booked)\b", re.IGNORECASE)
         for m in FILLER:
             if m.role == "personal":

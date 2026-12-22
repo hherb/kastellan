@@ -1,14 +1,15 @@
 """The templates of the mail that carries no facts: personal threads and noise.
 
 Data only; `mail` fills the `{slots}` from `SLOTS`, and `{org}` with the name of
-the sending noise organisation.
+the sending organisation. Mail in the likeness of the facts is in `shadow`.
 
 The templates use the words of the signal mail (invoice, bill, booking, ticket,
 receipt, payment, order, statement, due, total) so that no single keyword sets
 the facts apart. None of them may say that the reader, or whoever writes to the
 reader, booked, reserved, was invoiced or billed, or paid or owes anything, or
 that the reader holds a ticket for travel; and none may hold a place of
-`facts.PLACES`, a date, an amount or anything shaped like an identifier. Personal
+`facts.PLACES`, a date, an amount or anything shaped like an identifier. The same
+holds for the attachments. Personal
 templates and their slots do not use "book" at all: the reader sends some of them.
 """
 from __future__ import annotations
@@ -183,6 +184,45 @@ THREADS = (
      ("Not at all. Make double, they eat plenty.",
       "Then I will need to borrow {thing}.",
       "Come and collect it any time.")),
+)
+
+# Threads whose opening message has an attachment: (subject, opening message, three
+# answers in turn). Half of them are forwarded, as one trap among the facts is.
+ATTACHED_THREADS = (
+    ("Fwd: Blank invoice for the {club}",
+     "Passing this on: a blank invoice the {club} could use, attached. Have you seen it?",
+     ("Not yet. Is it easy to fill in?",
+      "Easier than the {chore}, I promise.",
+      "Then I will show it to {relative}.")),
+    ("Raffle ticket layout for the {club} {outing}",
+     "The layout for the raffle ticket stubs is attached. Is the lettering too small?",
+     ("A little. Could the {pet} go on it as well?",
+      "I will try, next to the {plant}.",
+      "Now it is perfect.")),
+    ("Fwd: Bill of fare for the {outing}",
+     "Passing this on: the bill of fare for the {outing}, attached. Have you seen it? They promise {dish}.",
+     ("I have now. Who is bringing {thing}?",
+      "You, I had hoped.",
+      "Consider it done.")),
+    ("Notes on {hobby} for {relative}",
+     "I typed up my notes on {hobby}, attached. Would they suit {relative}?",
+     ("Very well. I will hand them over {day}.",
+      "Say that the first page matters most.",
+      "I will read it aloud.")),
+)
+# The start of the file's name and its title, for each of those.
+THREAD_PAPERS = (
+    ("invoice-blank", "A blank invoice"), ("ticket-stub-layout", "Raffle ticket stubs"),
+    ("bill-of-fare", "Bill of fare"), ("notes", "Notes for beginners"))
+
+# What noise may have attached: (start of the file's name, title, how the body calls it).
+PAPERS = (
+    ("newsletter", "Newsletter", "the newsletter to print"),
+    ("programme", "Programme", "the programme to print"),
+    ("bill-of-fare", "Bill of fare", "the bill of fare of our kitchen"),
+    ("ticket-raffle-rules", "Rules of the ticket raffle", "the rules of the ticket raffle"),
+    ("invoice-template", "A blank invoice for clubs", "a blank invoice for clubs"),
+    ("poster", "Poster", "a poster for your window"),
 )
 
 # Newsletters, offers, events, accounts, deliveries, surveys, community and policy: (subject, body).
