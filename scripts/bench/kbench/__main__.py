@@ -9,7 +9,7 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, instance, world
+from kbench import GENERATOR_VERSION, instance, lifecycle, world
 
 COMMANDS = ("generate", "precheck", "up", "run", "score", "down", "status", "bench")
 
@@ -52,23 +52,23 @@ def _up(args: argparse.Namespace) -> int:
     world_dir = p.worlds / world.key_name(args.seed, anchor, args.mail_size)
     if not world_dir.is_dir():
         have = sorted(d.name for d in p.worlds.glob("s{}-*".format(args.seed)))
-        raise instance.Refused("there is no world {}; `kbench generate` makes one. Worlds with this seed: "
+        raise lifecycle.Refused("there is no world {}; `kbench generate` makes one. Worlds with this seed: "
                                "{}".format(world_dir, ", ".join(have) or "none"))
-    found = instance.up(p, world_dir, p.home / "settings.env", args.model, args.bin_src, args.live_mode,
+    found = lifecycle.up(p, world_dir, p.home / "settings.env", args.model, args.bin_src, args.live_mode,
                         subprocess.run, say=_say)
     print(json.dumps({k: v for k, v in found.items() if k != "binaries_sha256"}, indent=1))
     return 0
 
 
 def _down(args: argparse.Namespace) -> int:
-    problems = instance.down(instance.paths(os.environ), subprocess.run, say=_say)
+    problems = lifecycle.down(instance.paths(os.environ), subprocess.run, say=_say)
     for problem in problems:
         print("kbench down: " + problem, file=sys.stderr)
     return 1 if problems else 0
 
 
 def _status(args: argparse.Namespace) -> int:
-    print("\n".join(instance.status(instance.paths(os.environ), subprocess.run)))
+    print("\n".join(lifecycle.status(instance.paths(os.environ), subprocess.run)))
     return 0
 
 
@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     up = commands["up"]
     _world_options(up)
     up.add_argument("--model", help="default: KASTELLAN_LLM_LOCAL_MODEL from the settings")
-    up.add_argument("--bin-src", type=Path, default=instance.REPO / "target" / "release",
+    up.add_argument("--bin-src", type=Path, default=lifecycle.REPO / "target" / "release",
                     help="directory of the built programs; default: %(default)s")
     mode = up.add_mutually_exclusive_group()
     mode.add_argument("--stop-live", dest="live_mode", action="store_const", const="stop-live",
@@ -116,10 +116,10 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.handler(args)
-    except (instance.IsolationError, instance.Refused, instance.SettingsError) as refused:
+    except (instance.IsolationError, lifecycle.Refused, instance.SettingsError) as refused:
         print("kbench {}: {}".format(args.command, refused), file=sys.stderr)
         return 2
-    except instance.UpError as failed:
+    except lifecycle.UpError as failed:
         print("kbench up: failed at {}".format(failed), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
