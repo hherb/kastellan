@@ -2,4 +2,4 @@
 from __future__ import annotations
 
 # Part of the identity of a generated world: raise it whenever the same seed would give different bytes.
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2

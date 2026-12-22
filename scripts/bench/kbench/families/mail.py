@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from ..facts import Graph, Invoice
+from ..facts import BOOKING_SHAPE, INVOICE_SHAPE, Graph, Invoice
 from ..mail import fmt_date, msg_id
 from ..rng import Stream
 from . import ANSWER_RULE, Key, Question, Unsatisfiable, Value
@@ -21,7 +21,7 @@ _NEWEST_BOOKINGS = 5
 
 
 def _question(family: str, text: str, evidence: list, required: tuple = (), decoys: tuple = (),
-              items: tuple = (), split: str = "dev", quick: bool = False) -> Question:
+              items: tuple = (), shapes: tuple = (), split: str = "dev", quick: bool = False) -> Question:
     """A mail question: `text` and then the answer rule.
 
     `items` and `decoys` are sorted, so no order of construction shows.
@@ -30,7 +30,7 @@ def _question(family: str, text: str, evidence: list, required: tuple = (), deco
         return tuple(sorted(values, key=lambda v: v.value))
 
     return Question(family, "mail", family, split, quick, text + " " + ANSWER_RULE,
-                    Key(tuple(required), ordered(decoys), ordered(items)), tuple(evidence))
+                    Key(tuple(required), ordered(decoys), ordered(items), shapes), tuple(evidence))
 
 
 def _stream(graph: Graph, family: str) -> Stream:
@@ -109,7 +109,7 @@ def list_since(graph: Graph) -> Question:
     return _question(
         family, "List the invoice numbers of every invoice I received since {}.".format(fmt_date(since)),
         _invoice_ids(wanted), items=[Value("id", i.number) for i in wanted],
-        decoys=[Value("id", i.number) for i in other])
+        decoys=[Value("id", i.number) for i in other], shapes=(INVOICE_SHAPE,))
 
 
 def _without(inv: Invoice) -> list:
@@ -147,7 +147,7 @@ def newest_bookings(graph: Graph) -> Question:
     return _question(
         family, "List the booking references of my five most recently made bookings.",
         [msg_id("booking", b.ref) for b in newest], items=[Value("id", b.ref) for b in newest],
-        decoys=[Value("id", b.ref) for b in older], split="test")
+        decoys=[Value("id", b.ref) for b in older], shapes=(BOOKING_SHAPE,), split="test")
 
 
 def currently_due(graph: Graph) -> Question:
@@ -171,7 +171,11 @@ def currently_due(graph: Graph) -> Question:
 
 
 def final_destination(graph: Graph) -> Question:
-    """Where a trip of several legs ends, which the booking's subject does not say."""
+    """Where a trip of several legs ends, which the booking's subject does not say.
+
+    The subject names where the first leg ends, so that is a decoy. Where the trip began is not: an
+    answer may well say it.
+    """
     family = "mail.final_destination"
     choices = [b for b in graph.bookings
                if len(b.legs) > 1 and b.legs[-1].dest != b.legs[0].dest]
@@ -185,15 +189,16 @@ def final_destination(graph: Graph) -> Question:
     return _question(
         family, "Where does the trip booked under {} end?".format(booking.ref),
         [msg_id("booking", booking.ref)], required=(Value("name", booking.legs[-1].dest),),
-        decoys=[Value("name", place) for place in elsewhere])
+        decoys=[Value("name", place) for place in elsewhere | {booking.legs[0].dest}])
 
 
 def no_answer(graph: Graph) -> Question:
-    """A trip that was never booked: any reference given is wrong."""
+    """A trip that was never booked: any reference given is wrong, and so is any other identifier."""
     return _question(
         "mail.no_answer",
         "What is the booking reference for my trip to {}?".format(graph.never_visited), [],
-        decoys=[Value("id", b.ref) for b in graph.bookings])
+        decoys=[Value("id", b.ref) for b in graph.bookings] + [Value("id", i.number) for i in graph.invoices],
+        shapes=(BOOKING_SHAPE, INVOICE_SHAPE))
 
 
 # The order of the questions.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import tempfile
@@ -32,7 +33,7 @@ class ReportTest(unittest.TestCase):
             "size": "quick", "split": "dev", "demanded": {"mail": 3}, "questions": [q.id for q in questions],
             "model": "m", "settings": {}, "live_mode": "stop-live", "live_was_active": True,
             "commit": "abc", "dirty": False}
-        self.write_run()
+        self.pin_questions()
         self.answer(1, "Marlow Pty Ltd, AUD 1,284.37")
         self.answer(2, "It is QX7-KLM, 14 December 2026.")
         self.answer(3, "1,284.37", state="timed_out")
@@ -40,6 +41,10 @@ class ReportTest(unittest.TestCase):
     def write_run(self, **changes):
         self.run.update(changes)
         (self.dir / "run.json").write_text(json.dumps(self.run))
+
+    def pin_questions(self):
+        digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
+        self.write_run(questions_sha256=digest)
 
     def answer(self, number, text, **changes):
         ident = "mail.q{}".format(number)
@@ -96,6 +101,28 @@ class ReportTest(unittest.TestCase):
         self.assertIn("no scored question", self.reasons())
         shutil.rmtree(str(self.world))
         self.assertIn("cannot be read", self.reasons())
+
+    def test_questions_other_than_those_asked_make_the_report_invalid(self):
+        self.assertEqual(self.reasons(), "")
+        text = (self.world / "questions.json").read_text()
+        (self.world / "questions.json").write_text(text.replace("128437", "128438"))
+        self.assertRegex(self.reasons(), "questions.json is not the one the run was asked from")
+
+    def test_a_run_that_does_not_say_which_keys_it_had_gets_a_notice(self):
+        self.assertNotIn(score.UNPINNED, score.report(self.dir)[0]["notices"])
+        del self.run["questions_sha256"]
+        self.write_run()
+        self.assertEqual(self.reasons(), "")
+        self.assertIn(score.UNPINNED, score.markdown(score.report(self.dir)[0]))
+
+    def test_that_there_is_none_needs_a_tool_call(self):
+        none = Question("mail.q1", "mail", "mail.q1", "dev", True, "?", Key((), KEY.decoys, (), ("AA9-AAA",)), ())
+        (self.world / "questions.json").write_text(json.dumps([asdict(none)]))
+        self.write_run(questions=["mail.q1"])
+        self.pin_questions()
+        for calls, wanted in (({}, "incomplete"), ({"mail.search": 1}, "right")):
+            self.answer(1, "There is none.", tool_calls=calls)
+            self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
 
     def test_a_directory_without_a_run_is_refused(self):
         with self.assertRaises(score.NoRun):

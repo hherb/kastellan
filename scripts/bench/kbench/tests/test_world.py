@@ -14,13 +14,21 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from kbench import GENERATOR_VERSION, __main__ as cli, mail, pdf, world
+from kbench import GENERATOR_VERSION, __main__ as cli, mail, pdf, score, world
 from kbench.families import Unsatisfiable
 from kbench.families import mail as families
 
 ANCHOR = date(2026, 12, 22)
 SIZE = 600
 FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "questions.json"]
+
+# (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
+PINNED = (2, {
+    "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
+    "mail/inbox.mbox": "be612604c1d7e32136948c5aa006787d503bcdc7232db3cd716e6836f33b6860",
+    "mail/sent.mbox": "bcf8ef687fb82bb49778cb1bc54c18674528ea27b680545e6fb39c2c7f041334",
+    "questions.json": "489d083d1ce4c6ca5e7883fee59ee92e2f6c507270531e3aeab7a6666482e196",
+})
 
 
 def temp(case):
@@ -94,7 +102,28 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g1")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g2")
+
+
+def answers(question):
+    """(answers that hold just what the key wants, answers with one decoy each, beside that and alone)"""
+    def said(value):
+        return {"amount": lambda v: mail.fmt_amount(v), "date": lambda v: mail.fmt_date(date.fromisoformat(v)),
+                "id": str, "name": str}[value.kind](value.value)
+
+    right = ", ".join(map(said, question.key.required + question.key.items)) or "There is none."
+    return right, [text for d in question.key.decoys for text in (said(d), right + " " + said(d))]
+
+
+class KeysTest(unittest.TestCase):
+    def test_in_25_worlds_the_right_answer_is_right_and_every_decoy_is_wrong(self):
+        for seed in range(1, 26):
+            for q in world.build(seed, ANCHOR, SIZE)[2]:
+                right, wrong = answers(q)
+                self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
+                self.assertTrue(wrong, (seed, q.id))
+                for text in wrong:
+                    self.assertEqual(score.verdict(text, q.key, "completed"), "wrong", (seed, q.id, text))
 
 
 class GenerateTest(unittest.TestCase):
@@ -143,7 +172,25 @@ class GenerateTest(unittest.TestCase):
 
     def test_load_questions_round_trips(self):
         out, _ = made(self)
-        self.assertEqual(world.load_questions(out), world.build(11, ANCHOR, SIZE)[2])
+        questions = world.load_questions(out)
+        self.assertEqual(questions, world.build(11, ANCHOR, SIZE)[2])
+        self.assertTrue(any(q.key.shapes for q in questions))
+
+    def test_questions_of_a_world_from_before_there_were_shapes_load(self):
+        out, _ = made(self)
+        found = json.loads((out / "questions.json").read_bytes())
+        for q in found:
+            del q["key"]["shapes"]
+        (out / "questions.json").write_text(json.dumps(found))
+        self.assertEqual({q.key.shapes for q in world.load_questions(out)}, {()})
+
+    def test_the_bytes_of_a_small_world_are_pinned(self):
+        """Worlds are reused by name, and the name holds the generator version."""
+        _, manifest = made(self)
+        self.assertEqual(
+            (GENERATOR_VERSION, manifest["sha256"]), PINNED,
+            "The generator writes other bytes than when this was pinned. If a version of it is in use, raise "
+            "GENERATOR_VERSION in kbench/__init__.py; then pin the new version and digests here.")
 
     def test_verify_is_clean_and_catches_a_tampered_mbox(self):
         out, _ = made(self)
@@ -208,7 +255,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g1"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g2"), FILES)
 
     def test_the_anchor_defaults_to_today_in_utc(self):
         out = temp(self) / "w"

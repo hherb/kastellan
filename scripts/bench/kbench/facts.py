@@ -73,6 +73,11 @@ Sealant and fillers,Surface preparation,Pressure cleaning,Site survey,Design dra
 Equipment hire,Fasteners and brackets,Insulation batts,Plasterboard sheets,Weatherproofing,Final clean
 """.replace("\n", "").split(","))
 
+# The forms of the two kinds of identifier, as `_code` reads them: "A" is a capital, "9" a digit. An
+# answer key carries them too, so that an identifier nobody ever wrote is known for one.
+INVOICE_SHAPE = "AA-99999"
+BOOKING_SHAPE = "AA9-AAA"
+
 _DOMAINS = ("example.com", "example.org", "example.net")
 _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _DIGITS = "0123456789"
@@ -216,7 +221,7 @@ def _invoices(stream: Stream, anchor: date, orgs: list, contacts: tuple) -> list
     numbers: list = []
     drafts = []  # (number, org, direction, issued offset, due offset, lines)
     for org, direction in [(o, "received") for o in senders] + [(o, "sent") for o in recipients]:
-        number = _draw(lambda: _code(stream, "AA-99999"), lambda n: n not in numbers, "unused invoice number")
+        number = _draw(lambda: _code(stream, INVOICE_SHAPE), lambda n: n not in numbers, "unused invoice number")
         numbers.append(number)
         issued, term = _draw(
             lambda: (-_between(stream, 10, 330), stream.pick((14, 21, 30))),
@@ -301,7 +306,7 @@ def _bookings(stream: Stream, anchor: date, orgs: list, invoices: list) -> list:
     refs: list = []
     out = []
     for i, offset in enumerate(booked):
-        ref = _draw(lambda: _code(stream, "AA9-AAA"), lambda r: r not in refs, "unused booking reference")
+        ref = _draw(lambda: _code(stream, BOOKING_SHAPE), lambda r: r not in refs, "unused booking reference")
         refs.append(ref)
         count = _between(stream, 2, 3) if i in multi else 1
         stops = [home] + stream.shuffle(away)[:count]

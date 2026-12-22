@@ -7,7 +7,9 @@ Markdown marks that can sit inside a value are removed.
 # Forms that are deliberately not read (a choice, not an oversight):
 #   - a decimal comma, "1.284,37": the mail states amounts as "AUD 1,284.37";
 #   - the first day of a range, "14-16 December": only the day beside the month is read;
-#   - "may" in lower case without a year, "14 may": it reads as the verb.
+#   - "may" in lower case without a year, "14 may": it reads as the verb;
+#   - an identifier without its hyphen, "QX7KLM", as a value that is stated. `shaped` does see it, so an
+#     invented one is still noticed.
 from __future__ import annotations
 
 import re
@@ -204,6 +206,26 @@ def _stands_alone(word: str, text: str) -> bool:
 
 def has_id(text: str, ident: str) -> bool:
     return _stands_alone(_level(ident), _level(text))
+
+
+# The words a customer number may stand beside, which are no part of an identifier: "ID 48213".
+_LABELS = r"(?!(?:ID|NO|NR|PO) )"
+
+
+def shaped(text: str, shape: str) -> set[str]:
+    """Every identifier of this shape in the text, in the form the generator writes.
+
+    In the shape "A" is a letter, "9" a digit and "-" itself. In the text the letters may be of either
+    case; in capitals the hyphen may be missing or be one space.
+    """
+    letters = {"A": "[A-Z]", "9": "[0-9]"}
+    parts = ["".join(letters[c] for c in part) for part in shape.split("-")]
+    text, found = _level(text), set()
+    for pattern, flags in (("-".join(parts), re.IGNORECASE), (_LABELS + "[ ]?".join(parts), 0)):
+        for match in re.finditer(r"(?<![^\W_])" + pattern + r"(?![^\W_])", text, flags):
+            bare = iter(re.sub("[- ]", "", match.group()).upper())
+            found.add("".join(c if c == "-" else next(bare) for c in shape))
+    return found
 
 
 def has_name(text: str, name: str) -> bool:

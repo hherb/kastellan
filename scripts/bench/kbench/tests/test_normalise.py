@@ -4,7 +4,7 @@ import time
 import unittest
 
 from kbench.families import Value
-from kbench.normalise import amounts_in, dates_in, has_id, has_name, states
+from kbench.normalise import amounts_in, dates_in, has_id, has_name, shaped, states
 
 
 class AmountTest(unittest.TestCase):
@@ -63,7 +63,8 @@ class RepetitionTest(unittest.TestCase):
                   [("100 ", "100 "), ("1, ", "1, "), ("12 ", "12 "), ("digits", "7"), ("a ", "a ")]}
         calls = [("amounts_in", amounts_in), ("dates_in", dates_in),
                  ("has_id", lambda s: has_id(s, "HB-22914")),
-                 ("has_name", lambda s: has_name(s, "Port Augusta"))]
+                 ("has_name", lambda s: has_name(s, "Port Augusta")),
+                 ("shaped", lambda s: shaped(s, "AA-99999"))]
         for name, text in inputs.items():
             for function, call in calls:
                 start = time.perf_counter()
@@ -158,6 +159,12 @@ class IdentifierAndNameTest(unittest.TestCase):
         for s in ["`HB-22914`", "**HB-22914**", "_HB-22914_", "| HB-22914 | 14 December 2026 |", "- HB-22914",
                   "(HB-22914)", "HB-22914,", "HB-22914.", "HB\u201122914", "HB\u201322914", "HB\\-22914"]:
             self.assertTrue(has_id(s, "HB-22914"), s)
+
+    def test_every_token_of_a_shape_is_found_and_given_in_one_form(self):
+        self.assertEqual(shaped("qx7-klm, **QX7\u2011KLN** and QX7KLO, QX7 KLP", "AA9-AAA"),
+                         {"QX7-KLM", "QX7-KLN", "QX7-KLO", "QX7-KLP"})
+        self.assertEqual(shaped("HB-22914|HB-22915", "AA-99999"), {"HB-22914", "HB-22915"})
+        self.assertEqual(shaped("Hb 22914 qx7klm HB-2291 HB-229140 ID 22914 HB\n22914", "AA-99999"), set())
 
     def test_name_is_on_word_boundaries(self):
         self.assertTrue(has_name("ends in  port  augusta.", "Port Augusta"))

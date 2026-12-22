@@ -288,6 +288,11 @@ def resumable(runs: Path, world_key: str, size: str, split: str) -> Path:
         world_key, size, split, runs))
 
 
+def _questions_sha256(world_dir: Path) -> str:
+    """The digest of the questions and keys, by which `score` knows that they are still the same."""
+    return json.loads((world_dir / world.MANIFEST).read_text(encoding="utf-8"))["sha256"][world.QUESTIONS]
+
+
 def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, size: str, split: str,
               questions: list, marker: Optional[str], call, env: Mapping[str, str], clock) -> dict:
     """The contents of `run.json`."""
@@ -297,7 +302,7 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
     changes = _git(call, env, "status", "--porcelain")
     return {
         "run_id": run_dir.name, "world_key": found["world_key"], "world_dir": str(world_dir),
-        "marker_at_start": marker, "size": size, "split": split,
+        "marker_at_start": marker, "questions_sha256": _questions_sha256(world_dir), "size": size, "split": split,
         "demanded": demanded, "questions": [q.id for q in questions],
         "model": found["model"], "settings": lifecycle.shown_settings(found["settings"]),
         "live_mode": found["live_mode"], "live_was_active": found["live_was_active"],
@@ -311,9 +316,10 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
 
 def _check_same(before: dict, now: dict) -> None:
     """Refuse to continue a run with anything that decides its answers or its times changed."""
-    before = dict({"tap": False}, **before)  # a run from before there was a tap
+    # What a run from before there was a tap, or before the questions' digest was kept, does not say.
+    before = dict({"tap": False, "questions_sha256": now["questions_sha256"]}, **before)
     differences = []
-    for name in ("model", "live_mode", "live_was_active", "tap"):
+    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256"):
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.

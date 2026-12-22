@@ -259,7 +259,11 @@ class KeyTest(unittest.TestCase):
         self.assertEqual(q.key.required, (Value("name", booking.legs[-1].dest),))
         on_trip = {p for leg in booking.legs for p in (leg.origin, leg.dest)}
         others = {b.legs[-1].dest for b in G.bookings if b != booking} - on_trip
-        self.assertEqual(q.key.decoys, tuple(Value("name", p) for p in sorted(others)))
+        # Where the first leg ends is what the subject says: the answer the question is there to provoke.
+        first = booking.legs[0].dest
+        self.assertIn(Value("name", first), q.key.decoys)
+        self.assertNotIn(Value("name", booking.legs[0].origin), q.key.decoys)
+        self.assertEqual(q.key.decoys, tuple(Value("name", p) for p in sorted(others | {first})))
         self.assertEqual(q.evidence, (mail.msg_id("booking", booking.ref),))
 
     def test_final_destination_is_not_in_the_booking_subject(self):
@@ -267,12 +271,20 @@ class KeyTest(unittest.TestCase):
         subject = next(m.subject for m in MS if m.message_id == q.evidence[0])
         self.assertNotIn(q.key.required[0].value, subject)
 
-    def test_no_answer_has_no_required_and_every_reference_as_decoy(self):
+    def test_no_answer_has_no_required_and_every_identifier_as_decoy(self):
         q = QS["mail.no_answer"]
         self.assertEqual(q.text, asked("What is the booking reference for my trip to {}?".format(G.never_visited)))
         self.assertNotIn(G.never_visited, {p for b in G.bookings for x in b.legs for p in (x.origin, x.dest)})
         self.assertEqual((q.key.required, q.key.items, q.evidence), ((), (), ()))
-        self.assertEqual(values(q.key.decoys), sorted(b.ref for b in G.bookings))
+        self.assertEqual(values(q.key.decoys), sorted([b.ref for b in G.bookings] + [i.number for i in G.invoices]))
+
+    def test_the_keys_made_of_identifiers_name_their_shapes(self):
+        shapes = {"mail.list_since": (facts.INVOICE_SHAPE,), "mail.newest_bookings": (facts.BOOKING_SHAPE,),
+                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE)}
+        for q in QS.values():
+            self.assertEqual(q.key.shapes, shapes.get(q.id, ()), q.id)
+            if any(v.kind == "id" for v in q.key.required + q.key.items):
+                self.assertTrue(q.key.shapes, q.id)
 
 
 class UnsatisfiableTest(unittest.TestCase):

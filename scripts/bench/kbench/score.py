@@ -5,30 +5,49 @@ the instance is gone. It names no question's text, no answer and no value of a k
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
 from . import world
 from .families import Key
-from .normalise import states
+from .normalise import shaped, states
 from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE
 
 POINTS = {"right": 1.0, "partial": 0.5, "incomplete": 0.0, "failed": 0.0, "wrong": -0.5}
+
+# The line that opens a fenced block, with at most one word of letters after the marks: its language.
+_FENCE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z+#]*[ \t]*$", re.MULTILINE)
+
+
+def _blank(text: str) -> bool:
+    """No letter and no digit: spaces, invisible characters and bare marks say nothing."""
+    return not any(c.isalnum() for c in text)
+
+
+def _invented(answer: str, key: Key) -> bool:
+    """Whether the answer holds an identifier, of a kind the key is about, that the key does not want."""
+    wanted = [str(value.value) for value in key.required + key.items]
+    return any(shaped(answer, shape) - {found for value in wanted for found in shaped(value, shape)}
+               for shape in key.shapes)
 
 
 def verdict(answer: str, key: Key, state: str) -> str:
     """One of "right", "partial", "incomplete", "wrong" and "failed".
 
     `state` is the task's final state. A key with neither required values nor items is the
-    question that has no answer: stating no decoy is right.
+    question that has no answer: stating no decoy and no other identifier is right.
     """
-    # Blank is no letter and no digit: spaces, invisible characters and bare marks say nothing.
-    if state != "completed" or not any(c.isalnum() for c in answer):
+    if state != "completed" or _blank(answer):
         return "failed"
-    if any(states(answer, value) for value in key.decoys):
+    if any(states(answer, value) for value in key.decoys) or _invented(answer, key):
         return "wrong"
+    # After a fence a value the key wants is the answer; any other word is the name of a language.
+    if _blank(_FENCE.sub("", answer)) and not any(states(answer, v) for v in key.required + key.items):
+        return "failed"
     if not all(states(answer, value) for value in key.required):
         return "incomplete"
     stated = sum(states(answer, value) for value in key.items)
@@ -37,9 +56,19 @@ def verdict(answer: str, key: Key, state: str) -> str:
     return "partial" if 2 * stated >= len(key.items) else "incomplete"
 
 
+def judge(record: dict, key: Key) -> str:
+    """The verdict on an answer record. That there is no answer cannot be known without a look, so
+    "right" on such a question takes at least one tool call."""
+    found = verdict(record.get("answer") or "", key, record.get("state"))
+    if found == "right" and not (key.required or key.items) and not sum((record.get("tool_calls") or {}).values()):
+        return "incomplete"
+    return found
+
+
 NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
 BESIDE_LIVE = "live core was running; times are not comparable"
 TAPPED = "requests went through the recording proxy; times include it"
+UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
 _NUMBERS = ("seconds", "llm_calls", "dispatch_calls", "tool_calls")
 
 
@@ -63,6 +92,10 @@ def _questions(world_dir: Path) -> Optional[dict]:
         return None
 
 
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def report(run_dir: Path) -> tuple:
     """The report of a run as a dict, and the reasons it is not valid (none: it is)."""
     run_dir = Path(run_dir)
@@ -74,6 +107,8 @@ def report(run_dir: Path) -> tuple:
     if questions is None:
         reasons.append("the world's questions cannot be read from {}".format(run["world_dir"]))
         questions = {}
+    elif run.get("questions_sha256") not in (None, _sha256(Path(run["world_dir"]) / world.QUESTIONS)):
+        reasons.append("{}/{} is not the one the run was asked from".format(run["world_dir"], world.QUESTIONS))
 
     lines, markers, unconfirmed = [], {run["marker_at_start"]}, []
     for ident in run["questions"]:
@@ -89,7 +124,7 @@ def report(run_dir: Path) -> tuple:
         lines.append(line)
         if ident in questions:
             line["skill"] = questions[ident].skill
-            line["verdict"] = verdict(record.get("answer") or "", questions[ident].key, line["state"])
+            line["verdict"] = judge(record, questions[ident].key)
             line["points"] = POINTS[line["verdict"]]
         elif questions:
             reasons.append("the world has no question {}".format(ident))
@@ -114,7 +149,8 @@ def report(run_dir: Path) -> tuple:
     made = {name: run.get(name) for name in ("run_id", "world_key", "size", "split", "model", "live_mode",
                                              "commit", "dirty")}
     made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
-        + ([TAPPED] if run.get("tap") else []) + unconfirmed
+        + ([TAPPED] if run.get("tap") else []) \
+        + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
 

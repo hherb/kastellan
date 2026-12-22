@@ -1,6 +1,7 @@
 """The runner. `ask` is a fake Popen that appends to an audit mirror in a temp directory."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -362,6 +363,8 @@ class RunTest(Case):
         super().setUp()
         self.world = self.p.worlds / WORLD
         (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS]))
+        self.digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
+        self.write_manifest(self.digest)
         (self.p.prompts / "sub").mkdir()
         (self.p.prompts / "sub" / "a.md").write_text("prompt")
         self.found = {
@@ -374,6 +377,9 @@ class RunTest(Case):
         self.patch(instance, "marker", lambda p, run, env: self.markers.pop(0) if self.markers else WORLD)
         self.runs = self.tmp / "runs"
         self.dir = self.runs / "20261222T010203-quick-s5"
+
+    def write_manifest(self, digest):
+        (self.world / "manifest.json").write_text(json.dumps({"sha256": {"questions.json": digest}}))
 
     def write_instance(self, **changes):
         self.found.update(changes)
@@ -404,7 +410,7 @@ class RunTest(Case):
         self.assertEqual(run["settings"], {"KASTELLAN_LLM_LOCAL_MODEL": "m",
                                            "KASTELLAN_LLM_FRONTIER_API_KEY": "[hidden]"})
         want = {"run_id": self.dir.name, "world_key": WORLD, "world_dir": str(self.world),
-                "marker_at_start": WORLD, "size": "quick", "split": "dev", "model": "m", "commit": "abc",
+                "marker_at_start": WORLD, "questions_sha256": self.digest, "size": "quick", "split": "dev", "model": "m", "commit": "abc",
                 "dirty": True, "binaries_sha256": {"kastellan": "d1"}, "live_mode": "beside-live",
                 "demanded": {"mail": 3}, "questions": ["mail.one", "mail.two", "mail.three"]}
         self.assertEqual({name: run[name] for name in want}, want)
@@ -563,6 +569,16 @@ class RunTest(Case):
         self.write_instance(binaries_sha256={"kastellan": "d1"})
         (self.p.prompts / "new.md").write_text("x")
         refused("prompt files differ: new.md")
+
+    def test_resume_refuses_other_questions(self):
+        self.go()
+        self.write_manifest("another")
+        with self.assertRaisesRegex(lifecycle.Refused, "questions_sha256 was {}, now it is another".format(self.digest)):
+            self.go(resume=True)
+        run = json.loads((self.dir / "run.json").read_text())
+        del run["questions_sha256"]  # a run from before it was recorded
+        (self.dir / "run.json").write_text(json.dumps(run))
+        self.assertEqual(self.go(resume=True), 0)
 
     def test_resume_refuses_another_live_mode(self):
         self.go()

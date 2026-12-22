@@ -17,8 +17,8 @@ from .families import Key, Question, Unsatisfiable, Value
 from .families import mail as mail_families
 
 BOXES = ("inbox", "sent")
-_MANIFEST = "manifest.json"
-_QUESTIONS = "questions.json"
+MANIFEST = "manifest.json"
+QUESTIONS = "questions.json"
 _FACTS = "facts.json"
 _ATTEMPTS = 50
 
@@ -28,7 +28,7 @@ def _box_file(box: str) -> str:
 
 
 # Every file of a world but the manifest, which holds their digests.
-_FILES = tuple(_box_file(box) for box in BOXES) + (_QUESTIONS, _FACTS)
+_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS)
 
 
 def key_name(seed: int, anchor: date, mail_size: int) -> str:
@@ -66,12 +66,12 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     out = Path(out)
     (out / "mail").mkdir(parents=True, exist_ok=True)
     # Written last, so a world with a manifest is a whole one.
-    if (out / _MANIFEST).exists():
-        (out / _MANIFEST).unlink()
+    if (out / MANIFEST).exists():
+        (out / MANIFEST).unlink()
 
     counts = {box: mbox.write_box([m for m in messages if m.box == box], out / _box_file(box))
               for box in BOXES}
-    _write_json(out / _QUESTIONS, [asdict(q) for q in questions])
+    _write_json(out / QUESTIONS, [asdict(q) for q in questions])
     _write_json(out / _FACTS, asdict(graph))
 
     manifest = {
@@ -84,7 +84,7 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
         "distinct_message_ids": len({m.message_id for m in messages}),
         "sha256": {name: _sha256(out / name) for name in _FILES},
     }
-    _write_json(out / _MANIFEST, manifest)
+    _write_json(out / MANIFEST, manifest)
     return manifest
 
 
@@ -94,24 +94,25 @@ def _values(found: list) -> tuple:
 
 def load_questions(world_dir: Path) -> list:
     """The questions of a generated world, keys and all."""
-    found = json.loads((Path(world_dir) / _QUESTIONS).read_bytes())
+    found = json.loads((Path(world_dir) / QUESTIONS).read_bytes())
     return [Question(
         q["id"], q["skill"], q["family"], q["split"], q["quick"], q["text"],
-        Key(_values(q["key"]["required"]), _values(q["key"]["decoys"]), _values(q["key"]["items"])),
+        Key(_values(q["key"]["required"]), _values(q["key"]["decoys"]), _values(q["key"]["items"]),
+            tuple(q["key"].get("shapes", ()))),  # a version 1 world has none
         tuple(q["evidence"])) for q in found]
 
 
 def verify(world_dir: Path) -> list:
     """What is wrong with a generated world, in sentences; empty means sound."""
     world_dir = Path(world_dir)
-    if not (world_dir / _MANIFEST).is_file():
-        return ["{} is missing.".format(_MANIFEST)]
+    if not (world_dir / MANIFEST).is_file():
+        return ["{} is missing.".format(MANIFEST)]
     try:
-        manifest = json.loads((world_dir / _MANIFEST).read_bytes())
+        manifest = json.loads((world_dir / MANIFEST).read_bytes())
         version, digests, counts = manifest["generator_version"], manifest["sha256"], manifest["messages"]
         digests, counts = dict(digests), dict(counts)
     except (ValueError, KeyError, TypeError) as error:
-        return ["{} cannot be read: {!r}.".format(_MANIFEST, error)]
+        return ["{} cannot be read: {!r}.".format(MANIFEST, error)]
 
     problems = []
     if version != GENERATOR_VERSION:
@@ -135,9 +136,9 @@ def verify(world_dir: Path) -> list:
         if count != counts.get(box):
             problems.append("{} holds {} messages; the manifest says {}.".format(name, count, counts.get(box)))
 
-    if _QUESTIONS not in missing:
+    if QUESTIONS not in missing:
         try:
             load_questions(world_dir)
         except (ValueError, KeyError, TypeError) as error:
-            problems.append("The questions in {} do not load: {!r}.".format(_QUESTIONS, error))
+            problems.append("The questions in {} do not load: {!r}.".format(QUESTIONS, error))
     return problems

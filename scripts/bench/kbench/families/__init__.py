@@ -24,6 +24,9 @@ class Key:
     required: tuple[Value, ...]  # each must be matched
     decoys: tuple[Value, ...]  # none may appear: a careful answer has no reason to state one
     items: tuple[Value, ...]  # the members of a list answer, each to be matched
+    # The forms of the identifiers the answer is made of (as in `facts`). Anything of such a form in an
+    # answer that is not a required value or an item is a wrong item, whether or not it is a decoy.
+    shapes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

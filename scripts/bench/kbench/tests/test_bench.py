@@ -10,13 +10,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from kbench import __main__, bench, instance, lifecycle, live, precheck
+from kbench import GENERATOR_VERSION, __main__, bench, instance, lifecycle, live, precheck
 from kbench.runner import RunError
 from kbench.tests import test_lifecycle
 
 REAL_DOWN = lifecycle.down
 REAL_PRECHECK = __main__._precheck
-WORLD = "s5-20261222-m50-g1"
+WORLD = "s5-20261222-m50-g{}".format(GENERATOR_VERSION)
 
 
 class BenchTest(unittest.TestCase):

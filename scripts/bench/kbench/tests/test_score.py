@@ -3,12 +3,16 @@ from __future__ import annotations
 import unittest
 
 from kbench.families import Key, Value
-from kbench.score import POINTS, verdict
+from kbench.score import POINTS, judge, verdict
 
 K1 = Key(required=(Value("amount", 128437),), decoys=(Value("amount", 99901),), items=())
 LIST = Key(required=(), decoys=(Value("id", "ZZ-00001"),),
            items=tuple(Value("id", "AA-0000{}".format(i)) for i in range(1, 5)))
 NONE = Key(required=(), decoys=(Value("id", "QX7-KLM"),), items=())
+INVOICE, BOOKING = "AA-99999", "AA9-AAA"  # the shapes of the generator's identifiers
+SHAPED_LIST = Key(LIST.required, LIST.decoys, LIST.items, (INVOICE,))
+SHAPED_NONE = Key((), (Value("id", "QX7-KLM"), Value("id", "KN-48213")), (), (BOOKING, INVOICE))
+EVERY = "AA-00001, AA-00002, AA-00003, AA-00004"
 
 
 class VerdictTest(unittest.TestCase):
@@ -46,6 +50,17 @@ class VerdictTest(unittest.TestCase):
         for answer in ["\u200b", "\ufeff", "**", "---", "```\n```"]:
             self.assertEqual(verdict(answer, NONE, "completed"), "failed", repr(answer))
 
+    def test_a_fence_with_only_a_language_tag_is_blank(self):
+        for answer in ["```text\n```", "```json\n\n```\n", "~~~ python\n~~~", "```c++\n```"]:
+            for key in (NONE, SHAPED_NONE, K1, LIST):
+                self.assertEqual(verdict(answer, key, "completed"), "failed", repr(answer))
+
+    def test_a_fence_that_holds_the_answer_is_not_blank(self):
+        self.assertEqual(verdict("```text\nAUD 1,284.37\n```", K1, "completed"), "right")
+        self.assertEqual(verdict("```\nThere is none.\n```", NONE, "completed"), "right")
+        named = Key((Value("name", "Marrowgate"),), (), ())
+        self.assertEqual(verdict("```Marrowgate\n```", named, "completed"), "right")
+
     def test_an_unfinished_task_is_failed_even_with_a_decoy(self):
         self.assertEqual(verdict("999.01", K1, "failed"), "failed")
 
@@ -57,6 +72,63 @@ class VerdictTest(unittest.TestCase):
     def test_points(self):
         self.assertEqual(POINTS, {"right": 1.0, "partial": 0.5, "incomplete": 0.0, "failed": 0.0,
                                   "wrong": -0.5})
+
+
+class InventedIdentifierTest(unittest.TestCase):
+    """An identifier-shaped value that the key does not want is a wrong item, though no decoy names it."""
+
+    def check(self, answer, key, wanted):
+        self.assertEqual(verdict(answer, key, "completed"), wanted, answer)
+
+    def test_a_made_up_reference_for_a_trip_never_booked(self):
+        for said in ["It is ZZ9-ZZZ.", "zz9-zzz", "**ZZ9\u2011ZZZ**", "Reference ZZ9ZZZ", "Reference ZZ9 ZZZ"]:
+            self.check(said, SHAPED_NONE, "wrong")
+
+    def test_an_invoice_number_offered_as_the_reference(self):
+        for said in ["The reference is KN-48213.", "The reference is KN-99999."]:
+            self.check(said, SHAPED_NONE, "wrong")
+
+    def test_right_items_beside_invented_ones(self):
+        self.check(EVERY, SHAPED_LIST, "right")
+        self.check(EVERY + ", BB-10001, BB-10002, BB-10003, BB-10004, BB-10005", SHAPED_LIST, "wrong")
+        self.check("AA-00001, AA-00002, BB-10001", SHAPED_LIST, "wrong")
+
+    def test_a_wanted_identifier_in_another_form_is_not_a_wrong_item(self):
+        for form in ["AA 00001", "AA00001", "aa-00001", "`AA\u201300001`", "AA\\-00001", "invoice-AA-00001.pdf"]:
+            self.check("{} ({})".format(EVERY, form), SHAPED_LIST, "right")
+
+    def test_a_shaped_token_inside_a_wanted_value_is_not_a_wrong_item(self):
+        key = Key((Value("name", "Plan KN-48213 Ltd"),), (), (), (INVOICE,))
+        self.check("Plan KN-48213 Ltd", key, "right")
+        self.check("Plan KN-48213 Ltd, KN-48214", key, "wrong")
+
+    def test_what_only_resembles_an_identifier_is_not_one(self):
+        for said in ["customer number 48213", "Customer ID 48213", "no 48213", "CO2 and heat", "XKN-48213", "KN-482134",
+                     "A-48213", "2026-12345", "on 14 December 2026 at 07:40"]:
+            self.check("{} ({})".format(EVERY, said), SHAPED_LIST, "right")
+            self.check("None. " + said, SHAPED_NONE, "right")
+
+    def test_a_key_without_a_shape_is_scored_by_its_decoys_only(self):
+        self.check("It is ZZ9-ZZZ.", NONE, "right")
+        self.check("Not 14 December but AUD 1,284.37", K1, "right")
+
+
+class NeedsALookTest(unittest.TestCase):
+    """That there is none cannot be known without looking."""
+
+    def test_none_without_a_tool_call_is_incomplete(self):
+        for calls, wanted in ((None, "incomplete"), ({}, "incomplete"), ({"mail.search": 0}, "incomplete"),
+                              ({"mail.search": 1}, "right")):
+            record = {"answer": "I could not find it.", "state": "completed", "tool_calls": calls}
+            self.assertEqual(judge(record, SHAPED_NONE), wanted, calls)
+
+    def test_it_changes_no_other_verdict(self):
+        for answer, key, state, wanted in (("ZZ9-ZZZ", SHAPED_NONE, "completed", "wrong"),
+                                           ("none", SHAPED_NONE, "failed", "failed"),
+                                           ("", SHAPED_NONE, "completed", "failed"),
+                                           ("1,284.37", K1, "completed", "right"),
+                                           (EVERY, SHAPED_LIST, "completed", "right")):
+            self.assertEqual(judge({"answer": answer, "state": state}, key), wanted)
 
 
 if __name__ == "__main__":
