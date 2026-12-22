@@ -130,12 +130,12 @@ class TapTest(Case):
 
     def test_a_folded_header_passes_as_one_line_both_ways(self):
         # A header value may come folded over several lines. Passed on as it came, the tap would
-        # write a line break inside a header value; a proxy has to put a space there instead
-        # (RFC 7230, section 3.2.4).
+        # write a line break inside a header value; a proxy has to put spaces there instead
+        # (RFC 7230, section 3.2.4: one or more).
         self.reply(200, ANSWER, ("X-Answer", "one\r\n two\r\n\tthree"))
         _, _, back = self.ask(headers={"X-Odd": "one\r\n two"})
-        self.assertIn(("X-Odd", "one two"), self.stub.seen[0][2])
-        self.assertIn(("X-Answer", "one two three"), back)
+        self.assertIn(("X-Odd", "one   two"), self.stub.seen[0][2])
+        self.assertIn(("X-Answer", "one   two  \tthree"), back)
 
     def test_a_streamed_answer_passes_and_is_recorded_whole(self):
         self.stub.reply = (200, (("Transfer-Encoding", "chunked"),),
@@ -233,12 +233,15 @@ class OneLineTest(unittest.TestCase):
         for value in ("", "plain", "two words", "a\tb", "Bearer abc.def=="):
             self.assertEqual(tap.one_line(value), value)
 
-    def test_every_line_break_becomes_one_space_with_the_blanks_around_it(self):
-        for folded in ("a\r\n b", "a\n\tb", "a \r\n  b", "a\rb", "a\r\n\r\n b", "a\nb"):
-            self.assertEqual(tap.one_line(folded), "a b", repr(folded))
+    def test_each_carriage_return_and_each_line_feed_becomes_a_space(self):
+        for folded, flat in (("a\nb", "a b"), ("a\rb", "a b"), ("a\r\n b", "a   b"), ("a\n\tb", "a \tb"),
+                             ("\r\nX-Made-Up: 1\r\n", "  X-Made-Up: 1  ")):
+            self.assertEqual(tap.one_line(folded), flat, repr(folded))
 
-    def test_no_line_break_is_left_wherever_it_stands(self):
-        self.assertEqual(tap.one_line("\r\nX-Made-Up: 1\r\n"), " X-Made-Up: 1 ")
+    def test_no_line_break_is_left_whatever_stands_around_it(self):
+        for text in ("a\r\rb", "\n", "a \r\n\r\n  b\n", "\ra", "a\n\n\n"):
+            self.assertNotRegex(tap.one_line(text), "[\r\n]")
+            self.assertEqual(len(tap.one_line(text)), len(text))
 
 
 class AddressTest(unittest.TestCase):
