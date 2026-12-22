@@ -622,9 +622,9 @@ refused`, and `web-research` lists the page as
   and query, and a search result can point `web-research` at any path there. Do
   not declare a service where merely requesting a page (a `GET`) changes or
   triggers something. The search-result case applies whenever this Kastellan also
-  searches the public web. Until it is closed, do not set the key on an instance
-  whose search endpoint returns public results, unless every declared service is
-  safe to `GET` at any path.
+  searches the public web, and no release yet prevents it. So do not set the key
+  on an instance whose search endpoint returns public results, unless every
+  declared service is safe to `GET` at any path.
 - Do not declare your SearXNG or embedding address unless you want the agent to
   fetch pages from it directly. With
   `KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1` or
