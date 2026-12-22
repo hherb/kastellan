@@ -9,11 +9,14 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
 UNIT = "kastellan-core.service"
-_TIMER = "kbench-restore-live"
+_NET = "kbench-restore-live"
+_TIMER = _NET + ".timer"
+_TIMEOUT_S = 20
 RECORD = "live.json"
 # A unit on its way up is one to stop and to bring back.
 _UP = ("active", "activating", "reloading")
@@ -23,8 +26,15 @@ class LiveError(Exception):
     """The live core could not be handled safely."""
 
 
+class NoAnswer(LiveError):
+    """A command for the user manager did not end in time."""
+
+
 def _call(run, argv: list):
-    return run(argv, capture_output=True, text=True)
+    try:
+        return run(argv, capture_output=True, text=True, timeout=_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise NoAnswer("`{}` did not end within {} seconds".format(" ".join(argv), _TIMEOUT_S)) from None
 
 
 def _systemctl(run, *args: str):
@@ -72,15 +82,24 @@ def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) 
         return
     armed = False
     try:
-        armed = _call(run, ["systemd-run", "--user", "--unit", _TIMER,
+        # What an earlier net left behind would keep the name taken. With nothing there both fail.
+        _systemctl(run, "stop", _TIMER, _NET + ".service")
+        _systemctl(run, "reset-failed", _TIMER, _NET + ".service")
+        armed = _call(run, ["systemd-run", "--user", "--unit", _NET,
                             "--on-active={}h".format(ceiling_hours),
                             "systemctl", "--user", "start", UNIT]).returncode == 0
     finally:
-        # Nothing has been stopped yet, so there is nothing to remember.
+        # Nothing has been stopped yet, so there is nothing to remember, or to restore: the timer
+        # may have been set even so, if the call was interrupted or did not end.
         if not armed:
-            record.unlink()
+            try:
+                _systemctl(run, "stop", _TIMER)
+            except (OSError, LiveError):
+                pass
+            finally:
+                record.unlink()
     if not armed:
-        raise LiveError("could not arm the safety net {}; {} was left running".format(_TIMER, UNIT))
+        raise LiveError("could not arm the safety net {}; {} was left running".format(_NET, UNIT))
     if _systemctl(run, "stop", UNIT).returncode != 0:
         raise LiveError("could not stop {}; run `kbench down` to restore it".format(UNIT))
 
@@ -127,23 +146,28 @@ def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
     if found is None:
         return ["{} cannot be read, so how {} was found is unknown; check it by hand, then remove "
                 "the file.".format(record, UNIT)]
-    problems = []
-    up = True
-    if found["active"]:
-        _systemctl(run, "start", UNIT)
-        deadline = now() + wait_s
-        while _systemctl(run, "is-active", UNIT).stdout.strip() != "active":
-            if now() >= deadline:
-                up = False
-                problems.append("{} did not become active within {:g} seconds; run `kbench down` "
-                                "again, or start it by hand.".format(UNIT, wait_s))
-                break
-            sleep(1)
-    problems += _config_problems(found["config_sha256"], config_dir)
-    if up:
-        # Fails harmlessly when no timer was armed.
-        _systemctl(run, "stop", _TIMER + ".timer")
-        if _systemctl(run, "is-active", _TIMER + ".timer").stdout.strip() in _UP:
-            problems.append("the safety-net timer could not be stopped")
-        record.unlink()
+    try:
+        problems, up = _start(run, wait_s, sleep, now) if found["active"] else ([], True)
+        problems += _config_problems(found["config_sha256"], config_dir)
+        if up:
+            # Fails harmlessly when no timer was armed.
+            _systemctl(run, "stop", _TIMER)
+            if _systemctl(run, "is-active", _TIMER).stdout.strip() in _UP:
+                problems.append("the safety-net timer could not be stopped")
+            record.unlink()
+    except NoAnswer as error:
+        return (["{}; run `kbench down` again, or start {} by hand.".format(error, UNIT)]
+                + _config_problems(found["config_sha256"], config_dir))
     return problems
+
+
+def _start(run, wait_s: float, sleep, now) -> tuple:
+    """(problems, whether the core is up)."""
+    _systemctl(run, "start", UNIT)
+    deadline = now() + wait_s
+    while _systemctl(run, "is-active", UNIT).stdout.strip() != "active":
+        if now() >= deadline:
+            return ["{} did not become active within {:g} seconds; run `kbench down` again, or start it "
+                    "by hand.".format(UNIT, wait_s)], False
+        sleep(1)
+    return [], True

@@ -211,8 +211,8 @@ def pg_bin_dir(env: Mapping[str, str], run=subprocess.run, patterns=_PG_DIRS) ->
     if env.get("KBENCH_PG_BIN"):
         return Path(env["KBENCH_PG_BIN"])
     try:
-        found = run(["pg_config", "--bindir"], capture_output=True, text=True)
-    except OSError:
+        found = run(["pg_config", "--bindir"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
         found = None
     if found is not None and found.returncode == 0 and found.stdout.strip():
         return Path(found.stdout.strip())

@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
 from kbench import instance, live
 
@@ -14,6 +14,16 @@ UNIT = "kastellan-core.service"
 STOP = ["systemctl", "--user", "stop", UNIT]
 START = ["systemctl", "--user", "start", UNIT]
 TIMER_STOP = ["systemctl", "--user", "stop", "kbench-restore-live.timer"]
+NET = ["kbench-restore-live.timer", "kbench-restore-live.service"]
+CLEAR = [["systemctl", "--user", "stop"] + NET, ["systemctl", "--user", "reset-failed"] + NET]
+
+
+def hangs_on(*wanted):
+    """An `on_call` that times out on the given argv, or on every call of a program."""
+    def on_call(argv):
+        if argv in wanted or argv[0] in wanted:
+            raise TimeoutExpired(argv, 20)
+    return on_call
 
 
 def which(name):
@@ -28,8 +38,8 @@ class Recorder:
         self.word, self.starts, self.fail, self.on_call = word, starts, fail, on_call
         self.calls = []
 
-    def __call__(self, argv, capture_output=False, text=False):
-        assert capture_output and text
+    def __call__(self, argv, capture_output=False, text=False, timeout=None):
+        assert capture_output and text and timeout == 20
         self.calls.append(list(argv))
         if self.on_call:
             self.on_call(argv)
@@ -109,13 +119,13 @@ class StateTest(Case):
 class StopTest(Case):
     def test_saves_state_before_stopping_and_arms_the_safety_net(self):
         order = []
-        rec = Recorder(on_call=lambda argv: order.append((argv[0], argv[2], self.saved.exists())))
+        rec = Recorder(on_call=lambda argv: order.append((argv[0], argv, self.saved.exists())))
         self.stop(rec)
         self.assertEqual([c for c in rec.calls if c[0] == "systemd-run"], [
             ["systemd-run", "--user", "--unit", "kbench-restore-live", "--on-active=10h"] + START])
         self.assertEqual(rec.calls[-1], STOP)
         self.assertEqual(rec.calls[-2][0], "systemd-run")
-        self.assertEqual([saved for name, verb, saved in order if name == "systemd-run" or verb == "stop"],
+        self.assertEqual([saved for name, argv, saved in order if name == "systemd-run" or argv == STOP],
                          [True, True])
         self.assertTrue(json.loads(self.saved.read_text())["active"])
         self.assertNotIn("CONTENT-ONE", self.saved.read_text())
@@ -165,6 +175,47 @@ class StopTest(Case):
         self.assertNotIn(STOP, rec.calls)
         self.assertFalse(self.saved.exists())
 
+    def test_an_older_safety_net_is_cleared_before_the_new_one(self):
+        rec = Recorder()
+        self.stop(rec)
+        self.assertEqual(rec.calls[-4:-2], CLEAR)
+        # With nothing left over both commands fail, which is no matter.
+        self.assertEqual(self.restore(rec), [])
+        self.stop(Recorder(fail=("reset-failed",)))
+
+    def test_an_interrupt_just_after_arming_disarms_and_forgets(self):
+        def interrupt(argv):
+            if argv[0] == "systemd-run":
+                raise KeyboardInterrupt
+
+        rec = Recorder(on_call=interrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            self.stop(rec)
+        self.assertEqual(rec.calls[-1], TIMER_STOP)
+        self.assertNotIn(STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_the_record_goes_even_if_disarming_hangs(self):
+        rec = Recorder(on_call=hangs_on("systemd-run", TIMER_STOP))
+        with self.assertRaises(live.LiveError):
+            self.stop(rec)
+        self.assertNotIn(STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_a_state_that_hangs_changes_nothing(self):
+        rec = Recorder(on_call=hangs_on("systemctl"))
+        with self.assertRaisesRegex(live.LiveError, "is-active.*20 seconds"):
+            self.stop(rec)
+        self.assertEqual(len(rec.calls), 1)
+        self.assertFalse(self.saved.exists())
+
+    def test_a_stop_that_hangs_keeps_the_record_and_the_safety_net(self):
+        rec = Recorder(on_call=hangs_on(STOP))
+        with self.assertRaisesRegex(live.LiveError, "20 seconds"):
+            self.stop(rec)
+        self.assertEqual(rec.calls[-1], STOP)
+        self.assertTrue(self.saved.exists())
+
     def test_a_failed_stop_raises_and_keeps_the_record(self):
         rec = Recorder(fail=("stop",))
         with self.assertRaises(live.LiveError):
@@ -202,6 +253,22 @@ class RestoreTest(Case):
         self.assertEqual(rec.calls[-1],
                          ["systemctl", "--user", "is-active", "kbench-restore-live.timer"])
         self.assertFalse(self.saved.exists())
+
+    def test_a_call_that_hangs_is_a_problem_and_keeps_the_record_and_the_safety_net(self):
+        is_active = ["systemctl", "--user", "is-active", UNIT]
+        for hanging in (START, is_active, TIMER_STOP):
+            rec = self.stopped()
+            rec.on_call = hangs_on(hanging)
+            (self.cfg / "env").write_text("CONTENT-TWO")
+            problems = self.restore(rec)
+            self.assertEqual(len(problems), 2, hanging)
+            self.assertRegex(problems[0], "20 seconds.*kbench down")
+            self.assertEqual(problems[1], "The config file env changed.")
+            self.assertTrue(self.saved.exists())
+            if hanging is not TIMER_STOP:
+                self.assertNotIn(TIMER_STOP, rec.calls)
+            self.saved.unlink()
+            (self.cfg / "env").write_text("CONTENT-ONE")
 
     def test_reports_a_changed_config_file(self):
         rec = self.stopped()

@@ -10,10 +10,44 @@ from pathlib import Path
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
+@contextmanager
+def _blocked():
+    """Keep signals waiting while handlers change, where the platform can."""
+    mask = getattr(signal, "pthread_sigmask", None)
+    if mask is None:
+        yield
+        return
+    before = mask(signal.SIG_BLOCK, ())
+    try:
+        mask(signal.SIG_BLOCK, _SIGNALS)
+        yield
+    finally:
+        mask(signal.SIG_SETMASK, before)
+
+
+def _install(handler, set_handler, before: dict, keep_ignored: bool = False) -> None:
+    """Set one handler for all the signals; what was there goes into `before`."""
+    with _blocked():
+        for number in _SIGNALS:
+            before[number] = set_handler(number, handler)
+            if keep_ignored and before[number] == signal.SIG_IGN:  # under nohup, say
+                set_handler(number, signal.SIG_IGN)
+
+
 def _restore(before: dict, set_handler) -> None:
-    for number, handler in before.items():
-        # None: installed by something other than Python, which cannot be put back.
-        set_handler(number, signal.SIG_DFL if handler is None else handler)
+    """Put every handler back, and only then raise what came up meanwhile."""
+    raised = None
+    with _blocked():
+        for number, handler in before.items():
+            # None: installed by something other than Python, which cannot be put back.
+            handler = signal.SIG_DFL if handler is None else handler
+            try:
+                set_handler(number, handler)
+            except BaseException as error:
+                raised = error
+                set_handler(number, handler)
+    if raised is not None:
+        raise raised
 
 
 @contextmanager
@@ -25,20 +59,26 @@ def interrupts(set_handler=None):
     """
     set_handler = set_handler or signal.signal
     before = {}
+    ending = late = False
 
     def interrupted(number, frame):
-        for each in _SIGNALS:
-            set_handler(each, signal.SIG_IGN)
+        nonlocal late
+        if ending:
+            late = True  # raised once the handlers are back
+            return
+        _install(signal.SIG_IGN, set_handler, {})
         raise KeyboardInterrupt
 
     try:
-        for each in _SIGNALS:
-            before[each] = set_handler(each, interrupted)
-            if before[each] == signal.SIG_IGN:  # under nohup, say
-                set_handler(each, signal.SIG_IGN)
+        _install(interrupted, set_handler, before, keep_ignored=True)
         yield
     finally:
-        _restore(before, set_handler)
+        try:
+            ending = True
+        finally:
+            _restore(before, set_handler)
+    if late:
+        raise KeyboardInterrupt
 
 
 @contextmanager
@@ -48,8 +88,7 @@ def held(set_handler=None):
     set_handler = set_handler or signal.signal
     before = {}
     try:
-        for each in _SIGNALS:
-            before[each] = set_handler(each, signal.SIG_IGN)
+        _install(signal.SIG_IGN, set_handler, before)
         yield
     finally:
         _restore(before, set_handler)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -15,6 +16,9 @@ PROGRAMS = ("initdb", "pg_ctl", "psql", "createdb", "dropdb")
 _MARKER_DB = "kbench"
 _TIMEOUT_S = 60
 _CTL_TIMEOUT_S = 120
+# How long `stop` waits for a server that has a pid file but does not answer, and for one answer.
+ANSWER_WAIT_S = 30
+_ANSWER_TIMEOUT_S = 10
 _MARKER_SQL = """CREATE TABLE IF NOT EXISTS marker (world_key text NOT NULL, started timestamptz NOT NULL);
 BEGIN;
 DELETE FROM marker;
@@ -25,6 +29,10 @@ COMMIT;
 
 class PgError(Exception):
     """A Postgres program failed, or the server is not the benchmark's."""
+
+
+class OtherServer(PgError):
+    """A server answered on our socket, but it serves another data directory."""
 
 
 def clean_env(env: Mapping[str, str]) -> dict:
@@ -59,8 +67,8 @@ class Cluster:
             raise PgError("{}: {}".format(name, (done.stderr or done.stdout).strip() or "failed"))
         return done.stdout
 
-    def _client(self, name: str, *args: str, stdin: str = "") -> str:
-        return self._checked([self._bin / name, "-h", self._sockets, "-w"] + list(args), stdin)
+    def _client(self, name: str, *args: str, stdin: str = "", timeout: int = _TIMEOUT_S) -> str:
+        return self._checked([self._bin / name, "-h", self._sockets, "-w"] + list(args), stdin, timeout)
 
     def _ctl(self, *args) -> None:
         self._checked([self._bin / "pg_ctl", "-D", self._data] + list(args), timeout=_CTL_TIMEOUT_S)
@@ -92,32 +100,64 @@ class Cluster:
         self.check()
         return started
 
-    def stop(self) -> str:
+    def state(self) -> str:
+        """For `status`: a server that does not answer is not the same as none."""
+        if self.running():
+            return "running"
+        if self._pid_file().exists():
+            return "does not answer, but postmaster.pid is present; a server may still be running"
+        return "not running"
+
+    def _pid_file(self) -> Path:
+        return self._data / "postmaster.pid"
+
+    def stop(self, say=lambda line: None, sleep=time.sleep, now=time.monotonic) -> str:
         """Stop the server; what was done, in words.
 
         `pg_ctl stop` signals the pid in `postmaster.pid` whoever that is, so it is run only
-        right after our own server has answered.
+        right after our own server has answered. One that is still starting gets some time to;
+        PgError if there may be a server that could not be stopped.
         """
-        if self.running():
-            self._ctl("-w", "-m", "fast", "stop")
-            return "stopped"
-        if (self._data / "postmaster.pid").exists():
-            return "postmaster.pid is present but no benchmark server answers; nothing was signalled"
-        return "not running"
+        if not self._data.is_dir():
+            return "not running"
+        deadline = now() + ANSWER_WAIT_S
+        waiting = False
+        while True:
+            try:
+                self.check(timeout=_ANSWER_TIMEOUT_S)
+                break
+            except OtherServer as error:
+                raise PgError("{}; nothing was signalled".format(error)) from None
+            except PgError:
+                if not self._pid_file().exists():
+                    return "not running"
+            if now() >= deadline:
+                raise PgError("a server may still be running on {}: postmaster.pid is present but nobody "
+                              "answers; nothing was signalled; run `kbench down` again".format(self._data))
+            if not waiting:
+                say("waiting up to 40 seconds for an answer; interrupts wait")
+                waiting = True
+            sleep(1)
+        say("stopping, which can take 2 minutes; interrupts wait")
+        self._ctl("-w", "-m", "fast", "stop")
+        return "stopped"
 
-    def check(self) -> None:
+    def check(self, timeout: int = _TIMEOUT_S) -> None:
         """Refuse a server that serves any other data directory."""
-        found = self.sql("postgres", "SHOW data_directory;").strip()
+        found = self._psql("postgres", "SHOW data_directory;", {}, timeout).strip()
         if not os.path.isabs(found) or os.path.realpath(found) != os.path.realpath(str(self._data)):
-            raise PgError("refusing to go on: the server at {} serves {!r}, not {}".format(
+            raise OtherServer("refusing to go on: the server at {} serves {!r}, not {}".format(
                 self._sockets, found, self._data))
 
     def sql(self, database: str, text: str, **variables: str) -> str:
         """Run statements; `:'name'` in the text is the quoted value of a variable."""
+        return self._psql(database, text, variables, _TIMEOUT_S)
+
+    def _psql(self, database: str, text: str, variables: dict, timeout: int) -> str:
         args = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", database]
         for name, value in variables.items():
             args += ["-v", "{}={}".format(name, value)]
-        return self._client("psql", *args, stdin=text)
+        return self._client("psql", *args, stdin=text, timeout=timeout)
 
     def exists(self, database: str) -> bool:
         return bool(self.sql("postgres", "SELECT 1 FROM pg_database WHERE datname = :'name';",

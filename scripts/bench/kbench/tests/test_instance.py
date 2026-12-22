@@ -8,7 +8,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
 from kbench.instance import (
     IsolationError, MailEndpoint, SettingsError, assert_isolated, cli_env, copy_binaries, daemon_env,
@@ -222,6 +222,13 @@ class PgBinTest(Case):
         patterns = (str(self.tmp / "pg" / "*" / "bin"),)
         for run in (self.runner(None), self.runner("", 1), self.runner("")):
             self.assertEqual(pg_bin_dir({}, run=run, patterns=patterns), newest)
+
+    def test_a_pg_config_that_hangs_is_passed_over(self):
+        def run(argv, **kwargs):
+            raise TimeoutExpired(argv, kwargs["timeout"])
+
+        found = self.make("16")
+        self.assertEqual(pg_bin_dir({}, run=run, patterns=(str(self.tmp / "pg" / "*" / "bin"),)), found)
 
     def test_else_a_clear_error(self):
         with self.assertRaisesRegex(FileNotFoundError, "KBENCH_PG_BIN"):

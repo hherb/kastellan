@@ -231,16 +231,15 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
 
 
 def _undo(p: instance.Paths, step: str, run, env: Mapping[str, str], say) -> list:
-    def attempt() -> list:
-        with guard.held():
-            say("failed at: {}; stopping what was started".format(step))
-            return _stop_all(p, run, env, say)
-
-    try:
-        return attempt()
-    except KeyboardInterrupt:
-        # It came in the moment before signals were held off, and none can follow it.
-        return attempt()
+    done = []
+    while not done:
+        try:
+            with guard.held():
+                say("failed at: {}; stopping what was started".format(step))
+                done.append(_stop_all(p, run, env, say))
+        except KeyboardInterrupt:
+            pass  # it came in the moment before signals were held off, or just after
+    return done[0]
 
 
 def down(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ, say=print) -> list:
@@ -257,14 +256,16 @@ def _stop_all(p: instance.Paths, run, env: Mapping[str, str], say) -> list:
     """`down` without the lock. `say` must not raise."""
     problems = []
 
+    def problem(name: str, text: str) -> None:
+        problems.append("{}: {}".format(name, text))
+        say("{}: PROBLEM: {}".format(name, text))
+
     def attempt(name: str, action) -> None:
         # Each is tried whatever became of the others, and each gets its line.
         try:
             say("{}: {}".format(name, action()))
         except BaseException as error:
-            problem = str(error) or type(error).__name__
-            problems.append("{}: {}".format(name, problem))
-            say("{}: PROBLEM: {}".format(name, problem))
+            problem(name, str(error) or type(error).__name__)
 
     def stop(name: str) -> str:
         pid = running(p, name)
@@ -273,19 +274,15 @@ def _stop_all(p: instance.Paths, run, env: Mapping[str, str], say) -> list:
         return stop_pid(p, name)
 
     def stop_postgres() -> str:
-        server = instance.cluster(p, run, env)
-        if server.running():
-            say("Postgres: stopping, which can take 2 minutes; interrupts wait")
-        return server.stop()
+        return instance.cluster(p, run, env).stop(say=lambda line: say("Postgres: " + line))
 
     def restore() -> str:
         if not (p.run / live.RECORD).exists():
             return "was not stopped by kbench; left alone"
         say("live core: starting it again, which can take a minute; interrupts wait")
         found = live.restore(p, run, instance.live_config_dir(env))
-        for problem in found:
-            problems.append("live core: " + problem)
-            say("live core: PROBLEM: " + problem)
+        for text in found:
+            problem("live core", text)
         return "not restored cleanly" if found else "restored"
 
     def forget() -> None:
@@ -301,7 +298,7 @@ def _stop_all(p: instance.Paths, run, env: Mapping[str, str], say) -> list:
     try:
         forget()
     except OSError as error:
-        problems.append("{}: {}".format(INSTANCE_FILE, error))
+        problem(INSTANCE_FILE, str(error))
     return problems
 
 
@@ -309,7 +306,8 @@ def leftover(p: instance.Paths) -> Optional[str]:
     """A last line for the operator while the live core is stopped on kbench's account."""
     if not (p.run / live.RECORD).exists():
         return None
-    return "the live core was stopped by kbench and is not back yet; `kbench down` restores it"
+    return ("the live core was stopped by kbench and is not back yet, and benchmark processes may still be "
+            "running; `kbench down` stops them and restores it")
 
 
 def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> list:
@@ -320,7 +318,7 @@ def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> li
         pid = running(p, name)
         lines.append("{}: {}".format(name, "not running" if pid is None else "running, pid {}".format(pid)))
     server = instance.cluster(p, run, env)
-    lines.append("Postgres: {}".format("running" if server.running() else "not running"))
+    lines.append("Postgres: " + server.state())
     lines.append("world: {}".format(server.marker() or "none"))
     active = _live_active(run, env)
     lines.append("live core: {}".format({True: "active", False: "not active", None: "cannot tell"}[active]))

@@ -56,6 +56,70 @@ class SignalTest(unittest.TestCase):
         self.assertEqual(self.handlers[signal.SIGTERM], signal.SIG_DFL)
 
 
+    def test_handlers_are_as_they_were_however_it_ends(self):
+        """Normally, by an error, and with a signal at any point while they are put back."""
+        def during(context, hit, body_raises):
+            """(handlers afterwards, changes made on the way in, changes in all)"""
+            handlers = Handlers({signal.SIGINT: "a", signal.SIGTERM: None, signal.SIGHUP: signal.SIG_IGN})
+            changes, entered = [0], 0
+
+            def change(number, handler):
+                changes[0] += 1
+                ours = [h for h in handlers.values() if callable(h)]
+                before = handlers.set(number, handler)
+                if changes[0] == hit:
+                    if ours:
+                        ours[0](signal.SIGTERM, None)
+                    else:
+                        raise KeyboardInterrupt  # from a handler of the caller's
+                return before
+
+            try:
+                with context(change):
+                    entered = changes[0]
+                    if body_raises:
+                        raise ValueError
+            except (KeyboardInterrupt, ValueError):
+                pass
+            return dict(handlers), entered, changes[0]
+
+        want = {signal.SIGINT: "a", signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_IGN}
+        for context in (guard.interrupts, guard.held):
+            for body_raises in (False, True):
+                got, entered, last = during(context, 0, body_raises)
+                self.assertEqual(got, want)
+                self.assertEqual(last - entered, 3)
+                for hit in range(entered + 1, last + 1):
+                    self.assertEqual(during(context, hit, body_raises)[0], want, (context, hit))
+
+    def test_signals_are_blocked_while_handlers_change_and_not_in_the_body(self):
+        def blocked():
+            return set(signal.pthread_sigmask(signal.SIG_BLOCK, ())) >= set(ALL)
+
+        def change(number, handler):
+            self.assertTrue(blocked())
+            return self.handlers.set(number, handler)
+
+        for context in (guard.interrupts, guard.held):
+            with context(change):
+                self.assertFalse(blocked())
+            self.assertFalse(blocked())
+
+    def test_a_signal_during_the_last_change_is_not_lost(self):
+        armed = []
+
+        def change(number, handler):
+            before = self.handlers.set(number, handler)
+            if armed:
+                armed.pop()(signal.SIGTERM, None)
+            return before
+
+        with self.assertRaises(KeyboardInterrupt):
+            with guard.interrupts(change):
+                armed.append(self.handlers[signal.SIGTERM])
+        self.assertEqual(dict(self.handlers), {s: "own" for s in ALL})
+
+
 class QuietTest(unittest.TestCase):
     def test_a_closed_stream_is_not_an_error_but_anything_else_is(self):
         for error, passes in ((BrokenPipeError, True), (ValueError, True), (TypeError, False)):

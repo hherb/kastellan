@@ -17,6 +17,7 @@ class Runner:
 
     def __init__(self, data, running=True, out=""):
         self.data, self.up, self.out, self.calls = str(data), running, out, []
+        self.answers_after = 0  # so many clients are turned away first
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
@@ -25,6 +26,9 @@ class Runner:
             if argv[-1] != "status":
                 self.up = argv[-1] == "start"
         out = ""
+        if name == "psql" and self.answers_after:
+            self.answers_after -= 1
+            return CompletedProcess(argv, 2, "", "the database system is starting up")
         if name == "psql" and not self.up:
             return CompletedProcess(argv, 2, "", "connection to server on socket failed")
         if name == "psql":
@@ -100,22 +104,56 @@ class ClusterTest(unittest.TestCase):
         self.assertFalse(self.cluster(run).running())
         self.assertEqual(run.calls, [])
 
-    def test_a_pid_file_without_our_server_signals_nothing(self):
+    def stop_with_pid_file(self, run):
+        """What `stop` returns or raises, and how long it slept."""
         (self.data / "postmaster.pid").write_text("4242\n")
-        # Nobody answers; another server answers; psql hangs.
-        for run in (Runner(self.data, running=False), Runner("/other"), None):
-            calls = []
+        clock = [0.0]
 
-            def hang(argv, **kwargs):
-                calls.append(argv)
-                raise TimeoutExpired(argv, kwargs["timeout"])
+        def sleep(seconds):
+            clock[0] += seconds
 
-            c = self.cluster(run or hang)
-            self.assertFalse(c.running())
-            self.assertEqual(c.stop(), "postmaster.pid is present but no benchmark server answers; "
-                                       "nothing was signalled")
-            names = run.names() if run else [Path(argv[0]).name for argv in calls]
-            self.assertEqual(set(names), {"psql"})
+        try:
+            return self.cluster(run).stop(sleep=sleep, now=lambda: clock[0]), clock[0]
+        except PgError as error:
+            return error, clock[0]
+
+    def test_a_server_still_starting_is_waited_for_and_then_stopped(self):
+        run = Runner(self.data)
+        run.answers_after = 2
+        self.assertEqual(self.stop_with_pid_file(run), ("stopped", 2))
+        self.assertEqual(run.names(), ["psql", "psql", "psql", "pg_ctl"])
+
+    def test_a_server_that_never_answers_is_a_problem_and_is_not_signalled(self):
+        def hang(argv, **kwargs):
+            hung.append(Path(argv[0]).name)
+            raise TimeoutExpired(argv, kwargs["timeout"])
+
+        hung, silent = [], Runner(self.data, running=False)
+        for run, names in ((silent, silent.names), (hang, lambda: hung)):
+            error, slept = self.stop_with_pid_file(run)
+            self.assertIsInstance(error, PgError)
+            self.assertRegex(str(error), "may still be running.*nothing was signalled.*kbench down")
+            self.assertEqual(slept, 30)
+            self.assertEqual(set(names()), {"psql"})
+
+    def test_another_server_on_the_socket_is_reported_at_once_and_not_signalled(self):
+        run = Runner("/other")
+        error, slept = self.stop_with_pid_file(run)
+        self.assertRegex(str(error), "/other.*nothing was signalled")
+        self.assertEqual((slept, run.names()), (0, ["psql"]))
+
+    def test_without_a_pid_file_there_is_nothing_to_wait_for(self):
+        run = Runner(self.data, running=False)
+        self.assertEqual(self.cluster(run).stop(sleep=lambda s: self.fail("waited")), "not running")
+        self.assertEqual(run.names(), ["psql"])
+
+    def test_running_and_unanswering_are_told_apart(self):
+        c = self.cluster(Runner(self.data, running=False))
+        self.assertEqual(c.state(), "not running")
+        (self.data / "postmaster.pid").write_text("4242\n")
+        self.assertRegex(c.state(), "does not answer")
+        self.assertFalse(c.running())
+        self.assertEqual(self.cluster(Runner(self.data)).state(), "running")
 
     def test_our_server_is_asked_who_it_is_right_before_it_is_stopped(self):
         run = Runner(self.data)
@@ -131,7 +169,10 @@ class ClusterTest(unittest.TestCase):
         c.start(self.data / "log")
         c.drop("x")
         for argv, kwargs in run.calls:
-            self.assertEqual(kwargs["timeout"], 120 if Path(argv[0]).name == "pg_ctl" else 60)
+            if argv is not run.calls[1][0]:
+                self.assertEqual(kwargs["timeout"], 120 if Path(argv[0]).name == "pg_ctl" else 60)
+        # `stop` asks who is there with interrupts held off, so it does not wait a minute.
+        self.assertEqual((Path(run.calls[1][0][0]).name, run.calls[1][1]["timeout"]), ("psql", 10))
 
         def hang(argv, **kwargs):
             raise TimeoutExpired(argv, kwargs["timeout"])

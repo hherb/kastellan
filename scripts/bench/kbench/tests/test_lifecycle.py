@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest import mock
 
 from kbench import __main__, guard, lifecycle, live
@@ -156,6 +156,17 @@ class RefusalTest(Outside):
         # Asked about the live unit at most; nothing was changed.
         for argv in self.calls:
             self.assertIn(argv[2], ("is-active", "show"))
+
+    def test_a_live_core_that_cannot_be_asked_needs_a_choice_too(self):
+        real = self.run_fake
+
+        def run(argv, **kwargs):
+            if argv[0] == "systemctl":
+                raise TimeoutExpired(argv, kwargs["timeout"])
+            return real(argv, **kwargs)
+
+        self.run_fake = run
+        self.refused("may be running", mode=None)
 
     def test_an_active_or_unknown_live_core_needs_a_choice_and_is_not_touched(self):
         for self.active in ("active", ""):
@@ -318,7 +329,7 @@ class FailureTest(Outside):
 
         def held():
             tries.append(1)
-            if len(tries) == 1:
+            if len(tries) <= 2:
                 raise KeyboardInterrupt
             return real()
 
@@ -368,6 +379,36 @@ class DownTest(Outside):
         self.assertIsNone(lifecycle.leftover(self.p))
         self.assertEqual(self.said[-1], "live core: restored")
 
+    def test_no_postgres_programs_is_a_problem_and_the_live_core_still_comes_back(self):
+        asked = []
+
+        def none(env, run):
+            asked.append(self.active)
+            raise FileNotFoundError("no Postgres server programs found")
+
+        self.patch(lifecycle.instance, "pg_bin_dir", none)
+        live.stop(self.p, self.run_fake, self.h / ".config" / "kastellan")
+        self.assertEqual(self.down(), ["Postgres: no Postgres server programs found"])
+        self.assertIn("Postgres: PROBLEM: no Postgres server programs found", self.said)
+        self.assertEqual(asked, ["inactive"])  # once, and before the restore
+        self.assertEqual(self.active, "active")
+
+    def test_a_postgres_that_does_not_answer_is_a_problem(self):
+        self.p.pg_data.mkdir(parents=True)
+        (self.p.pg_data / "postmaster.pid").write_text("4242\n")
+        self.patch(lifecycle.pg, "ANSWER_WAIT_S", 0)
+        problems = self.down()
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], "^Postgres: .*may still be running")
+        self.assertNotIn("pg_ctl", [Path(argv[0]).name for argv in self.calls])
+
+    def test_an_instance_file_that_stays_is_said(self):
+        (self.p.run / lifecycle.INSTANCE_FILE).mkdir(parents=True)  # `unlink` refuses a directory
+        problems = self.down()
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], "^instance.json: ")
+        self.assertIn(problems[0].replace(": ", ": PROBLEM: ", 1), self.said)
+
     def test_holds_signals_off_while_it_works(self):
         seen = []
         self.patch(lifecycle, "stop_pid", lambda p, name: seen.append(set(self.handlers.values())))
@@ -414,11 +455,19 @@ class CommandLineTest(Case):
             if line:
                 self.assertIn(line, said[0])
 
+    def test_an_unexpected_error_shows_its_traceback_and_then_the_last_line(self):
+        self.p.run.mkdir(parents=True)
+        (self.p.run / live.RECORD).write_text("{}")
+        code, said = self.main(ZeroDivisionError("odd"))
+        self.assertEqual(code, 1)
+        self.assertEqual(said[-2], "ZeroDivisionError: odd")
+        self.assertIn("benchmark processes may still be running", said[-1])
+
     def test_a_live_core_still_stopped_is_the_last_line(self):
         self.p.run.mkdir(parents=True)
         (self.p.run / live.RECORD).write_text("{}")
         for outcome in ([[]], [["x: y"]], KeyboardInterrupt()):
-            self.assertIn("`kbench down` restores it", self.main(outcome)[1][-1])
+            self.assertIn("`kbench down` stops them and restores it", self.main(outcome)[1][-1])
 
 
 if __name__ == "__main__":

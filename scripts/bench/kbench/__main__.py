@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -131,6 +132,10 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         _complain("kbench {}: interrupted".format(args.command))
         return 130
+    except Exception:
+        # Printed here rather than by Python, which would print it after the line below.
+        _complain(traceback.format_exc().rstrip())
+        return 1
     finally:
         if args.command in ("up", "down"):
             left = lifecycle.leftover(instance.paths(os.environ))
