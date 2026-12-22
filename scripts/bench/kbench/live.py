@@ -14,7 +14,7 @@ from pathlib import Path
 
 UNIT = "kastellan-core.service"
 _TIMER = "kbench-restore-live"
-_RECORD = "live.json"
+RECORD = "live.json"
 # A unit on its way up is one to stop and to bring back.
 _UP = ("active", "activating", "reloading")
 
@@ -59,13 +59,13 @@ def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) 
     """Record how things are, arm a timer that restarts the core, then stop it."""
     if which("systemctl") is None:
         raise NotImplementedError("--stop-live is Linux-only for now")
-    record = p.run / _RECORD
+    record = p.run / RECORD
     if record.exists():
         raise LiveError("{} is left from an earlier run and says how things were found; "
                         "run `kbench down` first".format(record))
     found = state(run, config_dir)
     p.run.mkdir(parents=True, exist_ok=True)
-    temporary = record.with_name(_RECORD + ".new")
+    temporary = record.with_name(RECORD + ".new")
     temporary.write_text(json.dumps(found, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     os.replace(str(temporary), str(record))
     if not found["active"]:
@@ -120,7 +120,7 @@ def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
     The record and the safety-net timer are removed only once the core is as found, so a
     restore that fails or is interrupted can be run again and the timer still fires.
     """
-    record = p.run / _RECORD
+    record = p.run / RECORD
     if not record.exists():
         return []
     found = _read_record(record)

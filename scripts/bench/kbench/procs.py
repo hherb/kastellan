@@ -114,6 +114,44 @@ def _parse_pid(data: bytes) -> Optional[tuple]:
     return (pid, lines[1], lines[2]) if pid > 1 else None
 
 
+def _is_ours(record: tuple, proc_exe, proc_start) -> Optional[bool]:
+    """None if there is no process, False if it is someone else's."""
+    pid, exe, started = record
+    # The start token first: it is readable even for another user's process.
+    now = proc_start(pid)
+    if now is None:
+        return None
+    if now != started:
+        return False
+    found = proc_exe(pid)
+    return None if found is None else found == exe
+
+
+def running(p, name: str, proc_exe=proc_exe, proc_start=proc_start) -> Optional[int]:
+    """The pid of the recorded process while it runs, else None. Changes nothing."""
+    try:
+        record = _parse_pid((p.run / (name + ".pid")).read_bytes())
+    except FileNotFoundError:
+        return None
+    return record[0] if record and _is_ours(record, proc_exe, proc_start) else None
+
+
+def launch(p, name: str, argv: list, env: dict, log: Path) -> subprocess.Popen:
+    """Start a process that outlives this one, its output appended to `log`, and record it."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(log), "ab") as out:
+        child = subprocess.Popen(argv, env=env, cwd=str(p.home), stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        write_pid(p, name, child.pid, proc_exe(child.pid) or "")
+    except BaseException:
+        # Unrecorded, `stop_pid` would never find it.
+        child.kill()
+        child.wait()
+        raise
+    return child
+
+
 def _gone_within(is_ours, seconds: float, sleep) -> bool:
     """Poll until `is_ours` no longer answers True; False if it still does after `seconds`."""
     waited = 0.0
@@ -142,18 +180,10 @@ def stop_pid(p, name: str, proc_exe=proc_exe, kill=os.kill, wait_s: float = 20,
     if record is None:
         pidfile.unlink()
         return "stale pidfile removed"
-    pid, exe, started = record
+    pid = record[0]
 
     def is_ours() -> Optional[bool]:
-        """None if there is no process, False if it is someone else's."""
-        # The start token first: it is readable even for another user's process.
-        now = proc_start(pid)
-        if now is None:
-            return None
-        if now != started:
-            return False
-        running = proc_exe(pid)
-        return None if running is None else running == exe
+        return _is_ours(record, proc_exe, proc_start)
 
     found = is_ours()
     if found is not True:

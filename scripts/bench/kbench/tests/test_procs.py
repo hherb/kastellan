@@ -10,7 +10,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 
 from kbench.instance import paths
-from kbench.procs import StopError, proc_exe, proc_start, stop_pid, write_pid
+from kbench.procs import StopError, proc_exe, proc_start, running, stop_pid, write_pid
 
 EXE = "/bench/bin/kastellan"
 TOKEN = "boot:100"
@@ -125,6 +125,17 @@ class PidTest(unittest.TestCase):
     def assert_stale(self, fake):
         self.assertEqual((self.stop(fake), fake.sent), ("stale pidfile removed", []))
         self.assertFalse(self.pidfile.exists())
+
+    def test_running_answers_the_pid_only_for_ours_and_changes_nothing(self):
+        def ask(fake):
+            return running(self.p, "daemon", proc_exe=fake.proc_exe, proc_start=fake.proc_start)
+
+        self.assertIsNone(ask(Fake()))
+        self.write()
+        self.assertEqual(ask(Fake()), 4242)
+        for other in (Fake(token="boot:999"), Fake(exe="/usr/bin/vim"), Fake(exe=None), Fake(token=None)):
+            self.assertIsNone(ask(other))
+        self.assertTrue(self.pidfile.exists())
 
     def test_write_pid_writes_three_lines(self):
         self.write()
