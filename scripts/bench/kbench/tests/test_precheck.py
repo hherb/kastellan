@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-from kbench import __main__, instance, precheck
+from kbench import __main__, instance, precheck, turns
 from kbench.precheck import check_reply, classify, to_fixture, unclean
 
 FIXTURES_EXPECTED = 6
@@ -32,9 +33,29 @@ def request(system, user="u", **more):
                                                {"role": "user", "content": user}], "max_tokens": 5}, **more)
 
 
-def planner(user="u"):
+def turn(*statuses, **more):
+    """A planner's user message, with a step of each of these statuses."""
+    steps = [{"id": number, "status": status} for number, status in enumerate(statuses, 1)]
+    return json.dumps(dict({"instruction": "i", "notebook": {"steps": steps, "findings": []},
+                            "turn_budget": {"this_turn": 1, "max_turns": 40}}, **more))
+
+
+ROUTINE = turn("done", "pending", current_step={"id": 2, "last_result": {"status": "ok"}})
+
+
+def planner(user=turn()):
     # As the daemon's prompt assembly wraps it.
     return request("<base>\n" + PLANNER + "</base>\n\n<tools>\n</tools>\n", user)
+
+
+EFFORT, KWARGS = {"reasoning_effort": "none"}, {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def rust(name, file):
+    """The text of a constant in the daemon's source."""
+    source = (precheck.PROMPTS.parent / "core" / "src" / "scheduler" / "notebook" / file).read_text(encoding="utf-8")
+    text = re.search(r'const {}: &str = "(.*?)";'.format(name), source, re.DOTALL).group(1)
+    return re.sub(r"\\\n\s*", "", text)
 
 
 def with_finish(reply, reason):
@@ -105,7 +126,7 @@ class RunTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
-        for name, body in (("a", planner()), ("b", request(SORTER)), ("c", planner("last"))):
+        for name, body in (("a", planner()), ("b", request(SORTER)), ("c", planner(ROUTINE))):
             kind = "sorter" if name == "b" else "planner"
             fixture = dict(to_fixture({"request": body}, kind, "d"), name=name)
             (self.tmp / (name + ".json")).write_text(json.dumps(fixture))
@@ -121,7 +142,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual([(name, bool(problems)) for name, problems in got], [("a", True), ("b", False), ("c", True)])
         self.assertEqual({url for url, _ in sent}, {"http://h/v1/chat/completions"})
         self.assertEqual([body["model"] for _, body in sent], ["new"] * 3)
-        self.assertEqual(sent[2][1], dict(planner("last"), model="new"))
+        self.assertEqual(sent[2][1], dict(planner(ROUTINE), model="new", **KWARGS))
 
     def test_a_reply_found_inside_other_text_passes_and_the_line_can_say_so(self):
         told = []
@@ -180,49 +201,100 @@ class RunTest(unittest.TestCase):
             self.assertTrue(problems, reply)
             self.assertEqual((note, count), ("", 1), reply)
 
-    def sent(self, settings, **bodies):
-        """What is sent for fixtures of these kinds, whose requests carry these keys."""
-        for path in self.tmp.glob("*.json"):
-            path.unlink()
-        for kind, more in bodies.items():
-            fixture = to_fixture({"request": request(SORTER if kind == "sorter" else PLANNER, **more)}, kind, "d")
-            (self.tmp / (kind + ".json")).write_text(json.dumps(fixture))
-        before = {path.name: path.read_bytes() for path in self.tmp.iterdir()}
-        sent = {}
+    def sent(self, settings, body, kind="planner"):
+        """The thinking keys a request is sent with; the fixture file must stay as it is."""
+        home = self.tmp / "sent"
+        home.mkdir(exist_ok=True)
+        (home / "f.json").write_text(json.dumps(to_fixture({"request": body}, kind, "d")))
+        before = (home / "f.json").read_bytes()
+        keys = []
 
-        def post(url, body):
-            sent["sorter" if body["messages"][0]["content"] == SORTER else "planner"] = {
-                key: body[key] for key in ("reasoning_effort", "chat_template_kwargs") if key in body}
-            return OK
+        def post(url, got):
+            keys.append({key: got[key] for key in ("reasoning_effort", "chat_template_kwargs") if key in got})
+            return with_content(OK, '{"keep": false}') if kind == "sorter" else OK
 
-        precheck.run("http://h/v1", "m", self.tmp, settings, post=post)
-        self.assertEqual({path.name: path.read_bytes() for path in self.tmp.iterdir()}, before)
-        return sent
+        results = precheck.run("http://h/v1", "m", home, settings, post=post)
+        self.assertEqual(results[0][1], [])
+        self.assertEqual((home / "f.json").read_bytes(), before)
+        self.assertEqual(len(keys), 1)
+        return keys[0]
 
-    def test_the_thinking_switch_is_this_hosts_and_not_the_captures(self):
-        effort, kwargs = {"reasoning_effort": "none"}, {"chat_template_kwargs": {"enable_thinking": False}}
+    def rows(self):
+        """(settings, what a request that is not to think carries), then how a capture may look."""
         switch = "KASTELLAN_LLM_THINKING_SWITCH"
-        for settings, want in (({}, kwargs), ({switch: ""}, kwargs), ({switch: "chat_template_kwargs"}, kwargs),
-                               ({switch: " Reasoning_Effort "}, effort)):
-            for captured in (effort, kwargs):
-                self.assertEqual(self.sent(settings, planner=captured, sorter=captured),
-                                 {"planner": want, "sorter": want}, (settings, captured))
+        return [({}, KWARGS), ({switch: ""}, KWARGS), ({switch: "chat_template_kwargs"}, KWARGS),
+                ({switch: " Reasoning_Effort "}, EFFORT)], ({}, EFFORT, KWARGS)
 
-    def test_with_suppression_off_the_planner_gets_no_key_and_the_sorter_still_does(self):
-        # The sorter asks for no thinking itself (`ThinkingPolicy::Suppress`), whatever the setting.
-        effort = {"reasoning_effort": "none"}
-        for off in ("0", "false", "No", " off "):
-            self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": off,
-                                        "KASTELLAN_LLM_THINKING_SWITCH": "reasoning_effort"},
-                                       planner=effort, sorter=effort), {"planner": {}, "sorter": effort})
+    def test_the_committed_planner_fixtures_turns(self):
+        kinds = {}
+        for path in precheck.FIXTURES.glob("planner-*.json"):
+            fixture = json.loads(path.read_text(encoding="utf-8"))
+            kinds[path.stem] = turns.kind_of(fixture["request"])
+            for settings, key in self.rows()[0]:
+                want = {} if path.stem == "planner-smallest" else key
+                self.assertEqual(self.sent(settings, fixture["request"]), want, (path.stem, settings))
+                off = dict(settings, KASTELLAN_LLM_DISABLE_THINKING="0")
+                self.assertEqual(self.sent(off, fixture["request"]), {}, path.stem)
+        self.assertEqual(kinds, {"planner-smallest": "plan", "planner-median": "routine",
+                                 "planner-largest": "routine"})
 
-    def test_a_request_captured_without_a_thinking_key_gets_none(self):
-        self.assertEqual(self.sent({}, planner={}, sorter={}), {"planner": {}, "sorter": {}})
+    def test_a_routine_turn_follows_the_settings_whatever_the_capture_had(self):
+        settings_rows, captures = self.rows()
+        for captured in captures:
+            body = dict(planner(ROUTINE), **captured)
+            for settings, key in settings_rows:
+                self.assertEqual(self.sent(settings, body), key, (settings, captured))
+            for off in ("0", "false", "No", " off "):
+                self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": off}, body), {}, captured)
+
+    def test_the_turns_that_may_think_get_no_key(self):
+        write_answer = rust("WRITE_ANSWER_DIRECTIVE", "thinking.rs")
+        for name, user in (
+                ("plan", turn()),
+                ("replan", turn("failed", "pending", last_failure={"step": 1, "result": {}})),
+                ("replan", turn("failed", last_failure={"step": 1, "result": {}}, blocks=["b"])),
+                ("write answer", turn("done", turn_budget={"directive": write_answer}))):
+            self.assertEqual(turns.kind_of(planner(user)), name)
+            for captured in self.rows()[1]:
+                self.assertEqual(self.sent({}, dict(planner(user), **captured)), {}, (name, captured))
+
+    def test_the_turns_that_never_think_get_the_key_also_with_suppression_off(self):
+        asked_again = planner(ROUTINE)
+        asked_again["messages"] += [{"role": "assistant", "content": "x"}, {"role": "user", "content": "again"}]
+        forced = planner(turn("pending", turn_budget={"directive": rust("ANSWER_DIRECTIVE", "run.rs")}))
+        for name, body in (("re-ask", asked_again), ("forced answer", forced)):
+            self.assertEqual(turns.kind_of(body), name)
+            self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": "0"}, body), KWARGS)
+
+    def test_a_sorter_always_gets_the_key_also_when_captured_without(self):
+        settings_rows, captures = self.rows()
+        for captured in captures:
+            for settings, key in settings_rows:
+                for off in ("1", "0"):
+                    self.assertEqual(self.sent(dict(settings, KASTELLAN_LLM_DISABLE_THINKING=off),
+                                               request(SORTER, **captured), "sorter"), key)
+
+    def test_a_turn_that_cannot_be_told_is_a_problem_and_not_a_guess(self):
+        no_user = planner()
+        del no_user["messages"][1]
+        three = planner()
+        three["messages"].append({"role": "user", "content": "x"})
+        for body in (planner("prose"), planner("[1]"), planner("{}"), planner('{"notebook": {}, "turn_budget": {}}'),
+                     planner(turn(turn_budget=3)), planner(turn("done", turn_budget={"directive": "new words"})),
+                     # A block stays in the message for good, so it does not say that the last call was blocked.
+                     planner(turn("pending", blocks=["b"], current_step={"id": 1, "last_result": {}})),
+                     no_user, three):
+            (self.tmp / "a.json").write_text(json.dumps(dict(to_fixture({"request": body}, "planner", "d"), name="a")))
+            asked, told = [], []
+            got = precheck.run("http://h/v1", "m", self.tmp, {}, post=lambda url, sent: asked.append(sent) or OK,
+                               done=lambda name, problems, seconds, note: told.append(name))
+            self.assertEqual(got[0], ("a", ["cannot tell what kind of planner turn this is"]), body)
+            self.assertEqual((len(got), told), (3, ["a", "b", "c"]))  # and the rest still runs
 
     def test_a_setting_the_router_refuses_is_refused(self):
         for key in ("KASTELLAN_LLM_THINKING_SWITCH", "KASTELLAN_LLM_DISABLE_THINKING"):
             with self.assertRaisesRegex(instance.SettingsError, key):
-                self.sent({key: "maybe"}, planner={})
+                self.sent({key: "maybe"}, planner())
 
     def test_a_connection_failure_or_timeout_is_a_problem_line_and_the_rest_still_runs(self):
         failures = [ConnectionRefusedError(111, "refused"), socket.timeout("timed out")]
@@ -463,7 +535,7 @@ class CommandTest(unittest.TestCase):
         with open(str(self.p.home / "settings.env"), "a") as settings:
             settings.write("KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort\n")
         fixture = json.loads((self.fixtures / "one.json").read_text())
-        fixture["request"]["chat_template_kwargs"] = {"enable_thinking": False}
+        fixture["request"] = dict(planner(ROUTINE), model="MODEL", chat_template_kwargs={"enable_thinking": False})
         (self.fixtures / "one.json").write_text(json.dumps(fixture))
         bodies = []
         self.patch(precheck, "http_post", lambda url, body: bodies.append(body) or OK)

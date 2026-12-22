@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from . import instance, replies
+from . import instance, replies, turns
 
 FIXTURES = Path(__file__).resolve().parent / "precheck"
 PROMPTS = Path(__file__).resolve().parents[3] / "prompts"
@@ -108,20 +108,23 @@ def _thinking(settings: Mapping[str, str]) -> tuple:
     return off, {key: _DIALECTS[key]}
 
 
-def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict) -> dict:
+def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict) -> Optional[dict]:
     """The fixture's request with what belongs to the host: the model, and how it is told not to think.
 
-    A request captured without the latter gets none: the daemon wanted the model to think. In one that
-    has it, the sorter asked for it whatever the settings say (`router_sorter.rs`, `ThinkingPolicy::Suppress`);
-    for the planner the settings decide. `off` and `switch` are what `_thinking` gives.
+    How the capture was told decides nothing. The sorter is always told (`router_sorter.rs`,
+    `ThinkingPolicy::Suppress`); for the planner it depends on the kind of turn (`turns`), and in a
+    routine turn on the settings. `off` and `switch` are what `_thinking` gives. None: the kind of
+    turn cannot be told.
     """
-    request = dict(fixture["request"], model=model)
-    template = request.get("chat_template_kwargs") or {}
-    if "reasoning_effort" not in request and "enable_thinking" not in template:
-        return request
-    for key in _DIALECTS:
-        request.pop(key, None)
-    return dict(request, **switch) if off or fixture["kind"] == "sorter" else request
+    request = {key: value for key, value in fixture["request"].items() if key not in _DIALECTS}
+    request["model"] = model
+    if fixture["kind"] == "planner":
+        turn = turns.kind_of(request)
+        if turn is None:
+            return None
+        if turn in turns.MAY_THINK or (turn == turns.ROUTINE and not off):
+            return request
+    return dict(request, **switch)
 
 
 def http_post(url: str, body: dict) -> dict:
@@ -197,7 +200,8 @@ def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], p
         done=lambda name, problems, seconds, note: None) -> list:
     """Send every fixture to `<url>/chat/completions`; returns (name, problems) for each.
 
-    A reply of the wrong shape is asked for once more, as the daemon does, but with the same request.
+    A reply of the wrong shape is asked for once more, with the same request: a model may miss the shape
+    now and then, and one such reply should not refuse it.
     `settings` are those of the daemon whose requests these stand for. `done` is called after each
     fixture; its `note` says what a pass is owed to, if not to a plain first reply.
     """
@@ -207,6 +211,8 @@ def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], p
         body = _as_sent_here(fixture, model, off, switch)
 
         def ask() -> tuple:
+            if body is None:
+                return ["cannot tell what kind of planner turn this is"], "", False
             return _ask(url.rstrip("/") + "/chat/completions", fixture["kind"], body, post)
 
         started = time.monotonic()
