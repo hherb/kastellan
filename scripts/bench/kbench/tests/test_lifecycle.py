@@ -413,6 +413,19 @@ class TapTest(Outside):
         self.assertEqual(found["settings"]["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")
         self.assertIn("tap: running, pid 78", lifecycle.status(self.p, self.run_fake, env=self.env))
 
+    def test_embeddings_do_not_go_through_it_when_the_settings_give_them_no_address(self):
+        # The router would fall back to the model's address, which is the tap's.
+        for line in ("", "KASTELLAN_LLM_EMBEDDING_URL=\n"):
+            self.settings.write_text("KASTELLAN_LLM_LOCAL_URL=http://127.0.0.1:11434/v1\n" + line)
+            for name, use_tap in (("a", False), ("b", True)):
+                self.patch(lifecycle.time, "strftime", lambda *args: name + str(len(line)))
+                self.up(use_tap)
+                self.assertEqual(self.daemon_env.get("KASTELLAN_LLM_EMBEDDING_URL") or None,
+                                 "http://127.0.0.1:11434/v1" if use_tap else None)
+                # The guard has no such fallback: without an address there is no guard.
+                self.assertNotIn("KASTELLAN_LLM_GUARD_URL", self.daemon_env)
+                self.down()
+
     def test_without_it_nothing_changes(self):
         found = self.up(use_tap=False)
         self.assertEqual(self.daemon_env["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")

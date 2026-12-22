@@ -39,6 +39,7 @@ def verdict(answer: str, key: Key, state: str) -> str:
 
 NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
 BESIDE_LIVE = "live core was running; times are not comparable"
+TAPPED = "requests went through the recording proxy; times include it"
 _NUMBERS = ("seconds", "llm_calls", "dispatch_calls", "tool_calls")
 
 
@@ -112,7 +113,8 @@ def report(run_dir: Path) -> tuple:
 
     made = {name: run.get(name) for name in ("run_id", "world_key", "size", "split", "model", "live_mode",
                                              "commit", "dirty")}
-    made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) + unconfirmed
+    made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
+        + ([TAPPED] if run.get("tap") else []) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
 

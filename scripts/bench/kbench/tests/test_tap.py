@@ -8,6 +8,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -141,6 +142,49 @@ class TapTest(Case):
                 self.ask()
         self.assertEqual(self.records(), [])
         self.assertEqual(self.log, ["POST /v1/chat/completions: IncompleteRead"] * 2)
+
+    def test_two_requests_at_once_get_a_record_each(self):
+        self.stub.answer.clear()
+        bodies = [b'{"n": 1}', b'{"n": 2}']
+        clients = [threading.Thread(target=self.ask, kwargs={"body": body}) for body in bodies]
+        for client in clients:
+            client.start()
+        deadline = time.monotonic() + 10
+        while len(self.stub.seen) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        both = len(self.stub.seen)  # at the model server together, neither answered
+        self.stub.answer.set()
+        for client in clients:
+            client.join()
+        self.assertEqual(both, 2)
+        self.assertEqual(sorted(os.listdir(str(self.out))), ["00001.json", "00002.json"])
+        self.assertEqual(sorted(record["request"]["n"] for record in self.records()), [1, 2])
+
+    def test_a_request_without_a_length_is_refused_and_not_passed_on_without_its_body(self):
+        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(client.close)
+        client.putrequest("POST", CHAT)
+        client.putheader("Transfer-Encoding", "chunked")
+        client.endheaders()
+        answer = client.getresponse()
+        answer.read()
+        self.assertEqual(answer.status, 411)
+        self.assertEqual((self.stub.seen, self.records()), ([], []))
+
+    def test_a_dead_port_shows_as_soon_as_it_does_for_the_router(self):
+        limits = []
+        real = http.client.HTTPConnection
+
+        def connection(host, port, timeout):
+            limits.append(timeout)
+            return real(host, port, timeout=timeout)
+
+        with mock.patch.object(tap.http.client, "HTTPConnection", side_effect=connection):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=10) as client:
+                client.sendall(b"GET /props HTTP/1.1\r\n\r\n")
+                while client.recv(65536):
+                    pass
+        self.assertEqual(limits, [5])  # `connect_timeout` in llm-router/src/lib.rs
 
     def test_a_model_server_that_is_gone_is_a_failed_connection(self):
         with socket.socket() as free:

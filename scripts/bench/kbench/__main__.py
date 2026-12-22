@@ -12,7 +12,7 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, precheck, runner, score, world
+from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, precheck, runner, score, tap, world
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench")
 
@@ -105,7 +105,9 @@ def _score(args: argparse.Namespace) -> int:
 
 def _precheck(args: argparse.Namespace) -> int:
     p = instance.paths(os.environ)
-    settings = {} if args.url and args.model else instance.read_settings(p.home / "settings.env")
+    path = p.home / "settings.env"
+    # Needed for more than the two options, but where there is none the router's defaults hold.
+    settings = {} if args.url and args.model and not path.exists() else instance.read_settings(path)
     url = args.url or settings.get("KASTELLAN_LLM_LOCAL_URL")
     model = args.model or settings.get("KASTELLAN_LLM_LOCAL_MODEL")
     if not url or not model:
@@ -113,13 +115,18 @@ def _precheck(args: argparse.Namespace) -> int:
                                      "in the settings, or --url and --model")
     if "@" in url:  # not quoted: what is before the @ is a credential
         raise instance.SettingsError("the pre-check cannot use a model address that holds a credential")
+    try:
+        tap.origin(url)
+    except ValueError as error:
+        raise instance.SettingsError("the pre-check cannot use this address: {}".format(error)) from None
     for name, prompt in precheck.stale(precheck.FIXTURES, precheck.PROMPTS):
         _complain("[WARN] {}: made with another version of prompts/{}; it still runs".format(name, prompt))
 
-    def done(name: str, problems: list, seconds: float) -> None:
-        _say("{}: {}, {:.0f} s".format(name, "PROBLEM: " + "; ".join(problems) if problems else "ok", seconds))
+    def done(name: str, problems: list, seconds: float, note: str) -> None:
+        verdict = "PROBLEM: " + "; ".join(problems) if problems else "ok ({})".format(note) if note else "ok"
+        _say("{}: {}, {:.0f} s".format(name, verdict, seconds))
 
-    results = precheck.run(url, model, precheck.FIXTURES, post=precheck.http_post, done=done)
+    results = precheck.run(url, model, precheck.FIXTURES, settings, post=precheck.http_post, done=done)
     if not results:
         _complain("kbench {}: there is no fixture in {}".format(args.command, precheck.FIXTURES))
     return 0 if results and not any(problems for _, problems in results) else 1

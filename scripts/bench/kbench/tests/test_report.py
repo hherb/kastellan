@@ -111,6 +111,13 @@ class ReportTest(unittest.TestCase):
             self.write_run(live_mode="beside-live", live_was_active=active)
             self.assertEqual(score.BESIDE_LIVE in score.markdown(score.report(self.dir)[0]), stated)
 
+    def test_a_run_through_the_tap_says_so_in_both_reports(self):
+        for tapped in (None, False, True):
+            self.write_run(tap=tapped)
+            made = score.report(self.dir)[0]
+            self.assertEqual(score.TAPPED in made["notices"], tapped is True)
+            self.assertEqual(score.TAPPED in score.markdown(made), tapped is True)
+
     def test_report_never_contains_an_answer_key(self):
         def no_key_in_the_files():
             score.save(self.dir, score.report(self.dir)[0])

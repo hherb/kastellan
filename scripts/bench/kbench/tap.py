@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from . import procs
 
 _HOST = "127.0.0.1"
-_CONNECT_S = 30
+_CONNECT_S = 5  # as the router's own
 _START_WAIT_S = 20
 # These belong to one connection, of which the tap has two. All others pass as they are.
 _OF_THE_CONNECTION = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding",

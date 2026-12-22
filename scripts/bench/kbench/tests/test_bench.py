@@ -96,6 +96,9 @@ class BenchTest(unittest.TestCase):
             self.patch(__main__, "_precheck", self.step("precheck", outcome))
             self.assertEqual(self.run_bench(), code)
             self.assertEqual(self.steps, ["precheck"])
+            said = [line for line in self.err.getvalue().splitlines() if "nothing was started" in line]
+            self.assertEqual(len(said), 1 if outcome == 1 else 0)
+            self.assertTrue(all("--no-precheck" in line for line in said))
 
     def test_the_real_pre_check_takes_benchs_arguments(self):
         self.patch(__main__, "_precheck", REAL_PRECHECK)

@@ -1,7 +1,7 @@
 """A cheap look, before a long run, at whether a model gives the reply shapes Kastellan needs.
 
 The fixtures in `precheck/` are requests a daemon really sent, recorded by `tap`. They are sent
-to the model again, and only the form of the replies is checked. The files are public.
+to the model again, and the check is whether the daemon would accept the replies. The files are public.
 """
 from __future__ import annotations
 
@@ -11,11 +11,14 @@ import http.client
 import json
 import re
 import socket
+import string
+import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
+from urllib.parse import urlsplit
+
+from . import instance, replies
 
 FIXTURES = Path(__file__).resolve().parent / "precheck"
 PROMPTS = Path(__file__).resolve().parents[3] / "prompts"
@@ -23,6 +26,12 @@ PROMPT_FILES = {"planner": "agent_notebook.md", "sorter": "sift_sorter.md"}
 LIMIT_S = 180
 _MAX_BYTES = 120 * 1024  # of a request that becomes a fixture
 _BASE = "<base>\n"  # the daemon's prompt assembly puts this before the planner's prompt file
+
+_ON_OFF = {"1": True, "0": False, "true": True, "false": False, "yes": True, "no": False, "on": True, "off": False}
+# The two ways to tell a model server not to think; only one is ever sent.
+_DIALECTS = {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"}
+# As `is_blank` in `llm-router/src/messages.rs`: white space, and characters of no width.
+_BLANK = string.whitespace + "\x85\xa0\u2028\u2029\u3000\u200b\u200c\u200d\u2060\ufeff"
 
 _FOREIGN_ADDRESS = "an e-mail address outside the example domains"
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@([\w-]+(?:\.[\w-]+)*)")
@@ -64,51 +73,105 @@ def to_fixture(record: dict, kind: str, prompt_sha256: str) -> dict:
     return {"name": kind, "kind": kind, "prompt_sha256": prompt_sha256, "request": request}
 
 
-def check_reply(kind: str, response) -> list:
-    """What is wrong with the form of a reply; empty: nothing."""
+def _examine(kind: str, response) -> tuple:
+    """(what is wrong with a reply, what the daemon has to look past to read it)."""
     try:
         choice = response["choices"][0]
         reason, content = choice.get("finish_reason"), choice["message"].get("content")
     except (AttributeError, IndexError, KeyError, TypeError):
-        return ["the answer holds no reply"]
+        return ["the answer holds no reply"], ""
     if reason == "length":
-        return ["the reply did not stop by itself, it was cut off"]
+        return ["the reply did not stop by itself, it was cut off"], ""
     problems = [] if reason == "stop" else ["finish_reason is {!r}, not 'stop'".format(reason)]
-    if not isinstance(content, str) or not content.strip():
-        return problems + ["the reply is empty"]
-    try:
-        value = json.loads(content.strip())
-    except ValueError:
-        return problems + ["the reply is not JSON alone; it begins {!r}".format(content.strip()[:60])]
-    if not isinstance(value, dict):
-        return problems + ["the reply is JSON, but not an object"]
-    if kind == "sorter" and not isinstance(value.get("keep"), bool):
-        problems.append("the reply has no true or false `keep`")
-    return problems
+    if not isinstance(content, str) or not content.strip(_BLANK):
+        return problems + ["the reply is empty"], ""
+    refused, note = replies.read(kind, content)
+    return problems + ([refused] if refused else []), note
+
+
+def check_reply(kind: str, response) -> list:
+    """What is wrong with a reply; empty: it ended by itself and the daemon would accept it."""
+    return _examine(kind, response)[0]
+
+
+def _thinking(settings: Mapping[str, str]) -> tuple:
+    """(whether thinking is off by default, the key that says so and its value), as the router reads them.
+
+    Mirrors `RouterConfig::from_env` and `ThinkingSwitch` in `llm-router/src/config.rs` and `thinking.rs`.
+    """
+    off = _ON_OFF.get((settings.get("KASTELLAN_LLM_DISABLE_THINKING") or "1").strip().lower())
+    if off is None:
+        raise instance.SettingsError("KASTELLAN_LLM_DISABLE_THINKING must be one of " + "/".join(_ON_OFF))
+    key = (settings.get("KASTELLAN_LLM_THINKING_SWITCH") or "chat_template_kwargs").strip().lower()
+    if key not in _DIALECTS:
+        raise instance.SettingsError("KASTELLAN_LLM_THINKING_SWITCH must be one of " + ", ".join(_DIALECTS))
+    return off, {key: _DIALECTS[key]}
+
+
+def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict) -> dict:
+    """The fixture's request with what belongs to the host: the model, and how it is told not to think.
+
+    A request captured without the latter gets none: the daemon wanted the model to think. In one that
+    has it, the sorter asked for it whatever the settings say (`router_sorter.rs`, `ThinkingPolicy::Suppress`);
+    for the planner the settings decide. `off` and `switch` are what `_thinking` gives.
+    """
+    request = dict(fixture["request"], model=model)
+    template = request.get("chat_template_kwargs") or {}
+    if "reasoning_effort" not in request and "enable_thinking" not in template:
+        return request
+    for key in _DIALECTS:
+        request.pop(key, None)
+    return dict(request, **switch) if off or fixture["kind"] == "sorter" else request
 
 
 def http_post(url: str, body: dict) -> dict:
-    """POST as JSON, within LIMIT_S; straight to the server, as the daemon does, whatever the environment says."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(url, json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                                     {"Content-Type": "application/json"})
-    deadline = time.monotonic() + LIMIT_S
-    pieces = []
+    """POST as JSON, straight to the server, whatever proxy the environment names; so does the daemon.
+
+    LIMIT_S is for all of it, so a timer ends the connection. A time-out on the socket would begin
+    again with every byte, and a server may send blanks to keep the line open.
+    """
+    parts = urlsplit(url)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = kind(parts.hostname, parts.port, timeout=LIMIT_S)
+    expired = threading.Event()
+    sockets = []  # `connection` forgets its own once the answer has begun
+
+    def expire() -> None:
+        expired.set()
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # closed already
+
+    timer = threading.Timer(LIMIT_S, expire)
+    timer.daemon = True
+    timer.start()
     try:
-        with opener.open(request, timeout=LIMIT_S) as answer:
-            while True:
-                piece = answer.read1(65536)
-                if not piece:
-                    break
-                pieces.append(piece)
-                if time.monotonic() > deadline:  # a server may send blanks to keep the line open
-                    raise socket.timeout()
-    except urllib.error.HTTPError as error:
-        with error:
-            said = error.read(300).decode("utf-8", "replace")
-        raise PostError("the server answered {}: {}".format(error.code, " ".join(said.split()))) from None
+        connection.connect()
+        sockets.append(connection.sock)
+        if expired.is_set():
+            raise socket.timeout()
+        connection.request("POST", parts.path + ("?" + parts.query if parts.query else ""),
+                           json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                           {"Content-Type": "application/json", "Connection": "close"})
+        with connection.getresponse() as answer:
+            status, said = answer.status, answer.read()
+    except (OSError, http.client.HTTPException):
+        if expired.is_set():
+            raise socket.timeout() from None
+        raise
+    finally:
+        timer.cancel()
+        connection.close()
+        timer.join()
+    if expired.is_set():  # an answer without a length just ends when the connection does
+        raise socket.timeout()
+    if not 200 <= status < 300:
+        text = " ".join(said[:300].decode("utf-8", "replace").split())
+        raise PostError("the server answered {}: {}".format(status, text))
     try:
-        return json.loads(b"".join(pieces))
+        return json.loads(said)
     except ValueError:
         raise PostError("the server's answer is not JSON") from None
 
@@ -117,25 +180,27 @@ def load(fixtures_dir: Path) -> list:
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(fixtures_dir.glob("*.json"))]
 
 
-def run(url: str, model: str, fixtures_dir: Path, post=http_post, done=lambda name, problems, seconds: None) -> list:
+def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], post=http_post,
+        done=lambda name, problems, seconds, note: None) -> list:
     """Send every fixture to `<url>/chat/completions`; returns (name, problems) for each.
 
-    `done` is called after each one.
+    `settings` are those of the daemon whose requests these stand for. `done` is called after each one;
+    its `note` says what the daemon has to look past to read the reply, "" if nothing.
     """
+    off, switch = _thinking(settings)
     results = []
     for fixture in load(fixtures_dir):
-        started = time.monotonic()
+        body = _as_sent_here(fixture, model, off, switch)
+        started, note = time.monotonic(), ""
         try:
-            reply = post(url.rstrip("/") + "/chat/completions", dict(fixture["request"], model=model))
-            problems = check_reply(fixture["kind"], reply)
+            problems, note = _examine(fixture["kind"], post(url.rstrip("/") + "/chat/completions", body))
         except PostError as error:
             problems = [str(error)]
         except (OSError, http.client.HTTPException) as error:
-            reason = getattr(error, "reason", error)  # of a URLError, which wraps some of them
-            problems = ["no answer within {} seconds".format(LIMIT_S) if isinstance(reason, socket.timeout)
-                        else "the connection failed: {}".format(reason or type(reason).__name__)]
+            problems = ["no answer within {} seconds".format(LIMIT_S) if isinstance(error, socket.timeout)
+                        else "the connection failed: {}".format(str(error) or type(error).__name__)]
         results.append((fixture["name"], problems))
-        done(fixture["name"], problems, time.monotonic() - started)
+        done(fixture["name"], problems, time.monotonic() - started, note)
     return results
 
 

@@ -9,8 +9,8 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
-import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -24,7 +24,7 @@ FIXTURES_EXPECTED = 6
 PLANNER = "# Agent Notebook Prompt\n\nYou plan.\n"
 SORTER = "# Sift Sorter Prompt\n\nYou sort.\n"
 HEADS = ("# Agent Notebook Prompt", "# Sift Sorter Prompt")
-OK = {"choices": [{"finish_reason": "stop", "message": {"content": ' {"tick": {"step": 1}} '}}]}
+OK = {"choices": [{"finish_reason": "stop", "message": {"content": ' {"answer": {"body": "b"}} '}}]}
 
 
 def request(system, user="u", **more):
@@ -77,7 +77,10 @@ class ShapeTest(unittest.TestCase):
         self.assertTrue(check_reply("sorter", ok))                      # no boolean `keep`
         self.assertEqual(check_reply("sorter", with_content(ok, '{"keep": false}')), [])
         self.assertTrue(check_reply("sorter", with_content(ok, '{"keep": "no"}')))
-        for content in ("[1]", "", None, '{"a": 1} {"b": 2}'):
+        # What the brief's example had: the daemon refuses it, as it neither calls, answers nor gives up.
+        self.assertTrue(check_reply("planner", with_content(ok, '{"tick": {"step": 1}}')))
+        self.assertEqual(check_reply("sorter", with_content(ok, '```json\n{"keep": false}\n```')), [])
+        for content in ("[1]", "", " \u200b\n", None, '{"a": 1} {"b": 2}'):
             self.assertTrue(check_reply("planner", with_content(ok, content)), content)
         for reason in ("tool_calls", None):
             self.assertTrue(check_reply("planner", with_finish(ok, reason)), reason)
@@ -114,21 +117,73 @@ class RunTest(unittest.TestCase):
             sent.append((url, body))
             return with_content(OK, '{"keep": true}') if len(sent) == 2 else with_finish(OK, "length")
 
-        got = precheck.run("http://h/v1/", "new", self.tmp, post=post)
+        got = precheck.run("http://h/v1/", "new", self.tmp, {}, post=post)
         self.assertEqual([(name, bool(problems)) for name, problems in got], [("a", True), ("b", False), ("c", True)])
         self.assertEqual({url for url, _ in sent}, {"http://h/v1/chat/completions"})
         self.assertEqual([body["model"] for _, body in sent], ["new"] * 3)
         self.assertEqual(sent[2][1], dict(planner("last"), model="new"))
 
+    def test_a_reply_found_inside_other_text_passes_and_the_line_can_say_so(self):
+        told = []
+        content = '```json\n{"answer": {"body": "b"}}\n```'
+        got = precheck.run("http://h/v1", "m", self.tmp, {}, post=lambda url, body: with_content(OK, content),
+                           done=lambda name, problems, seconds, note: told.append((name, note)))
+        self.assertEqual(got[0], ("a", []))
+        self.assertEqual(told[0], ("a", "JSON found inside other text"))
+
+    def sent(self, settings, **bodies):
+        """What is sent for fixtures of these kinds, whose requests carry these keys."""
+        for path in self.tmp.glob("*.json"):
+            path.unlink()
+        for kind, more in bodies.items():
+            fixture = to_fixture({"request": request(SORTER if kind == "sorter" else PLANNER, **more)}, kind, "d")
+            (self.tmp / (kind + ".json")).write_text(json.dumps(fixture))
+        before = {path.name: path.read_bytes() for path in self.tmp.iterdir()}
+        sent = {}
+
+        def post(url, body):
+            sent["sorter" if body["messages"][0]["content"] == SORTER else "planner"] = {
+                key: body[key] for key in ("reasoning_effort", "chat_template_kwargs") if key in body}
+            return OK
+
+        precheck.run("http://h/v1", "m", self.tmp, settings, post=post)
+        self.assertEqual({path.name: path.read_bytes() for path in self.tmp.iterdir()}, before)
+        return sent
+
+    def test_the_thinking_switch_is_this_hosts_and_not_the_captures(self):
+        effort, kwargs = {"reasoning_effort": "none"}, {"chat_template_kwargs": {"enable_thinking": False}}
+        switch = "KASTELLAN_LLM_THINKING_SWITCH"
+        for settings, want in (({}, kwargs), ({switch: ""}, kwargs), ({switch: "chat_template_kwargs"}, kwargs),
+                               ({switch: " Reasoning_Effort "}, effort)):
+            for captured in (effort, kwargs):
+                self.assertEqual(self.sent(settings, planner=captured, sorter=captured),
+                                 {"planner": want, "sorter": want}, (settings, captured))
+
+    def test_with_suppression_off_the_planner_gets_no_key_and_the_sorter_still_does(self):
+        # The sorter asks for no thinking itself (`ThinkingPolicy::Suppress`), whatever the setting.
+        effort = {"reasoning_effort": "none"}
+        for off in ("0", "false", "No", " off "):
+            self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": off,
+                                        "KASTELLAN_LLM_THINKING_SWITCH": "reasoning_effort"},
+                                       planner=effort, sorter=effort), {"planner": {}, "sorter": effort})
+
+    def test_a_request_captured_without_a_thinking_key_gets_none(self):
+        self.assertEqual(self.sent({}, planner={}, sorter={}), {"planner": {}, "sorter": {}})
+
+    def test_a_setting_the_router_refuses_is_refused(self):
+        for key in ("KASTELLAN_LLM_THINKING_SWITCH", "KASTELLAN_LLM_DISABLE_THINKING"):
+            with self.assertRaisesRegex(instance.SettingsError, key):
+                self.sent({key: "maybe"}, planner={})
+
     def test_a_connection_failure_or_timeout_is_a_problem_line_and_the_rest_still_runs(self):
-        failures = [urllib.error.URLError(ConnectionRefusedError(111, "refused")), socket.timeout("timed out")]
+        failures = [ConnectionRefusedError(111, "refused"), socket.timeout("timed out")]
 
         def post(url, body):
             if failures:
                 raise failures.pop(0)
             return OK
 
-        got = precheck.run("http://h/v1", "m", self.tmp, post=post)
+        got = precheck.run("http://h/v1", "m", self.tmp, {}, post=post)
         self.assertIn("refused", got[0][1][0])
         self.assertIn("180 seconds", got[1][1][0])
         self.assertEqual(got[2], ("c", []))
@@ -136,7 +191,7 @@ class RunTest(unittest.TestCase):
     def test_a_real_refused_connection_is_a_problem_line(self):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
-            got = precheck.run("http://127.0.0.1:{}/v1".format(free.getsockname()[1]), "m", self.tmp)
+            got = precheck.run("http://127.0.0.1:{}/v1".format(free.getsockname()[1]), "m", self.tmp, {})
         self.assertEqual([len(problems) for _, problems in got], [1, 1, 1])
 
 
@@ -168,6 +223,32 @@ class PostTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1", "no_proxy": ""}):
             self.assertEqual(precheck.http_post(url, {"a": "é"}), OK)
         self.assertEqual(seen, [("/v1/chat/completions", "application/json", {"a": "é"})])
+
+    def test_the_limit_is_a_total_however_the_answer_trickles(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        url = "http://127.0.0.1:{}/v1/chat/completions".format(listener.getsockname()[1])
+        for start in (b"HTTP/1.1 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nX: "):  # in the body, and in a header
+
+            def trickle():
+                peer, _ = listener.accept()
+                with peer:
+                    try:
+                        peer.recv(65536)
+                        peer.sendall(start)
+                        while True:
+                            peer.sendall(b" ")
+                            time.sleep(0.02)
+                    except OSError:
+                        pass
+
+            thread = threading.Thread(target=trickle)
+            thread.start()
+            started = time.monotonic()
+            with mock.patch.object(precheck, "LIMIT_S", 0.3), self.assertRaises(socket.timeout):
+                precheck.http_post(url, {})
+            self.assertLess(time.monotonic() - started, 2)
+            thread.join()
 
     def test_an_error_status_or_an_answer_that_is_not_json_is_a_problem(self):
         for status, body, said in ((404, b'{"error": "model not found"}', "404.*model not found"),
@@ -314,6 +395,32 @@ class CommandTest(unittest.TestCase):
         code, out, err = self.main("precheck", "--url", "http://u:hush@h/v1")
         self.assertEqual((code, self.asked), (2, []))
         self.assertNotIn("hush", out + err)
+
+    def test_an_address_that_is_none_is_refused_with_a_sentence(self):
+        for url in ("127.0.0.1:11434/v1", "h/v1", "ftp://h/v1", "http://h:port/v1"):
+            code, _, err = self.main("precheck", "--url", url)
+            self.assertEqual((code, self.asked), (2, []), url)
+            self.assertIn("http or https", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_the_thinking_switch_comes_from_the_settings_file(self):
+        with open(str(self.p.home / "settings.env"), "a") as settings:
+            settings.write("KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort\n")
+        fixture = json.loads((self.fixtures / "one.json").read_text())
+        fixture["request"]["chat_template_kwargs"] = {"enable_thinking": False}
+        (self.fixtures / "one.json").write_text(json.dumps(fixture))
+        bodies = []
+        self.patch(precheck, "http_post", lambda url, body: bodies.append(body) or OK)
+        for more in ((), ("--url", "http://u/v1", "--model", "m")):
+            self.assertEqual(self.main("precheck", *more)[0], 0)
+            self.assertEqual(bodies[-1].get("reasoning_effort"), "none")
+            self.assertNotIn("chat_template_kwargs", bodies[-1])
+
+    def test_a_lenient_pass_is_said(self):
+        self.reply = with_content(OK, 'Here: {"answer": {"body": "b"}}')
+        code, out, _ = self.main("precheck")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"^one: ok \(JSON found inside other text\), \d+ s\n$")
 
     def test_the_fixtures_command(self):
         self.p.tap.mkdir()

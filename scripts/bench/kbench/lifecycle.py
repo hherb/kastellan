@@ -227,6 +227,9 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
                 say("the last capture is now in {}".format(p.home / "old" / stamp))
             url = tap.start(p, settings["KASTELLAN_LLM_LOCAL_URL"], env)
             daemon_settings["KASTELLAN_LLM_LOCAL_URL"] = url
+            # Without an address for embeddings the router would use the tap's. It has none for the guard.
+            if not settings.get("KASTELLAN_LLM_EMBEDDING_URL"):
+                daemon_settings["KASTELLAN_LLM_EMBEDDING_URL"] = settings["KASTELLAN_LLM_LOCAL_URL"]
             say("recording the model's exchanges in {}".format(p.tap))
 
         begin("daemon")

@@ -21,6 +21,7 @@ def bench(args, precheck, generate, up, run, score, say, complain) -> int:
     if not args.no_precheck:
         code = precheck(args)
         if code:
+            complain("kbench bench: the pre-check failed; nothing was started (--no-precheck goes on without it)")
             return code
     # Fixed here, so that midnight cannot fall between making the world and using it.
     args.anchor = args.anchor or datetime.now(timezone.utc).date()
