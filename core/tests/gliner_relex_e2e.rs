@@ -10,6 +10,9 @@
 //! → JSON-RPC over stdio → Python `extract` dispatch → response decode
 //! through [`kastellan_core::workers::gliner_relex::ExtractResponse`].
 //!
+//! One test, `installed_venv`, builds its own non-editable venv and spawns
+//! that instead; it also needs `uv` on `PATH`.
+//!
 //! Without the venv + weights (and without a running Postgres, and
 //! without bwrap/Seatbelt), every test in this file `[SKIP]`s cleanly.
 //! That matches the default deployment posture: operators run
@@ -63,6 +66,11 @@ use kastellan_tests_common::{
 };
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
+
+// The installed (non-editable) venv shape, in its own file: this one is over
+// the 500-line cap already (issue 1088).
+#[path = "gliner_relex_e2e/installed_venv.rs"]
+mod installed_venv;
 
 /// Slice 2.5: gate container-mode e2e on the operator having built the
 /// image. Mirrors the venv-staged skip pattern in

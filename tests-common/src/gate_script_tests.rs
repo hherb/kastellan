@@ -277,6 +277,22 @@ fn every_e2e_floor_names_a_real_tier_and_demands_at_least_one_line() {
     assert!(floors_seen >= 4, "only {floors_seen} floors parsed — the table shape changed");
 }
 
+/// ...and every tier has a floor somewhere. Two knobs may share one variable
+/// (the gliner pair), so the variable being set does not show that both tiers
+/// are demanded.
+#[test]
+fn every_tier_the_tree_defines_has_a_floor_in_some_profile() {
+    let floors: Vec<String> = profiles().into_iter().map(|p| p.e2e_floors).collect();
+    for knob in KNOBS {
+        let floor = format!("{}=", knob.tier());
+        assert!(
+            floors.iter().any(|f| f.split(',').any(|pair| pair.starts_with(&floor))),
+            "no gate profile has an [E2E] floor for {}: {floors:?}",
+            knob.tier()
+        );
+    }
+}
+
 /// The `guard-tier` profile sets every knob its `bootstrap` consults.
 ///
 /// `bootstrap()` reads its `action` from the guard knob but its first three
