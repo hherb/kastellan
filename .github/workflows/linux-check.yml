@@ -353,13 +353,23 @@ jobs:
   # are worth running on every pull request. Once with the runner's own Python and
   # once with 3.9, the oldest the tool promises to run on: the syntax test parses
   # as 3.9, but only 3.9 itself shows a library call that is newer.
+  #
+  # The 3.9 leg names its runner image: `setup-python` has no 3.9 build for
+  # Ubuntu 26.04, which is what `ubuntu-latest` is now, and the leg failed there
+  # in eight seconds without running a test. 24.04 is the newest image that still
+  # has one. When that image is retired, this leg needs another source of 3.9;
+  # do not drop it while the tool promises to run on 3.9.
   kbench-unit:
     name: kbench unit tests (stdlib only, Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["runner", "3.9"]
+        include:
+          - python: "runner"
+            os: ubuntu-latest
+          - python: "3.9"
+            os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
