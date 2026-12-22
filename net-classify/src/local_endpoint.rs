@@ -53,7 +53,8 @@ impl std::error::Error for LocalEndpointError {}
 impl LocalEndpoints {
     /// `raw` is a JSON array of strings: `["127.0.0.1:18711", "[::1]:18712"]`.
     /// `None`, `""` and `"[]"` all give the empty set. One bad entry fails the
-    /// whole key.
+    /// whole key. A repeated entry (the same address and port) is kept once, at
+    /// its first position.
     pub fn parse(raw: Option<&str>) -> Result<Self, LocalEndpointError> {
         let raw = raw.unwrap_or("").trim();
         if raw.is_empty() {
@@ -61,11 +62,14 @@ impl LocalEndpoints {
         }
         let entries: Vec<String> = serde_json::from_str(raw)
             .map_err(|_| LocalEndpointError::NotJsonArray(raw.to_string()))?;
-        entries
-            .iter()
-            .map(|entry| parse_entry(entry))
-            .collect::<Result<_, _>>()
-            .map(Self)
+        let mut endpoints = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let addr = parse_entry(entry)?;
+            if !endpoints.contains(&addr) {
+                endpoints.push(addr);
+            }
+        }
+        Ok(Self(endpoints))
     }
 
     /// True iff nothing was declared.
@@ -152,6 +156,22 @@ mod tests {
         assert_eq!(LocalEndpoints::parse(Some(&l.to_env_json())).unwrap(), l, "round-trips");
     }
 
+    #[test]
+    fn a_repeated_entry_is_kept_once_in_first_occurrence_order() {
+        let l = LocalEndpoints::parse(Some(r#"["127.0.0.1:18711","127.0.0.1:18711"]"#)).unwrap();
+        assert_eq!(l.net_entries(), ["127.0.0.1:18711"]);
+        assert_eq!(l.to_env_json(), r#"["127.0.0.1:18711"]"#);
+        // Compared as addresses: two spellings of `[::1]:18712` are one entry.
+        let l = LocalEndpoints::parse(Some(
+            r#"["[::1]:18712","127.0.0.1:18711","[0:0:0:0:0:0:0:1]:18712"]"#,
+        ))
+        .unwrap();
+        assert_eq!(l.net_entries(), ["[::1]:18712", "127.0.0.1:18711"]);
+        // Distinct entries keep their order, also when only the port differs.
+        let l = LocalEndpoints::parse(Some(r#"["127.0.0.1:18712","127.0.0.1:18711"]"#)).unwrap();
+        assert_eq!(l.net_entries(), ["127.0.0.1:18712", "127.0.0.1:18711"]);
+    }
+
     type Check = fn(&LocalEndpointError) -> bool;
 
     #[test]
@@ -167,8 +187,13 @@ mod tests {
             (r#"["[::ffff:127.0.0.1]:8080"]"#, |e| matches!(e, NotLoopback(_))),
             (r#"["127.0.0.1"]"#, |e| matches!(e, BadPort(_))),
             (r#"["127.0.0.1:0"]"#, |e| matches!(e, BadPort(_))),
-            (r#"["127.0.0.1:70000"]"#, |e| matches!(e, BadPort(_))),
-            (r#"["127.0.0.1:18711","kb.lan:1"]"#, |e| matches!(e, NotLiteral(_))),
+            (r#"["127.0.0.1:70000"]"#, |e| matches!(e, BadPort(s) if s == "127.0.0.1:70000")),
+            (r#"["127.0.0.1:"]"#, |e| matches!(e, BadPort(_))),
+            (r#"["::1"]"#, |e| matches!(e, NotLiteral(_))),
+            (r#"["[127.0.0.1]:80"]"#, |e| matches!(e, NotLiteral(_))),
+            (r#"["[::1]"]"#, |e| matches!(e, BadPort(_))),
+            (r#"["[::1]8080"]"#, |e| matches!(e, NotLiteral(_))),
+            (r#"["127.0.0.1:18711","kb.lan:1"]"#, |e| matches!(e, NotLiteral(s) if s == "kb.lan:1")),
             (r#"127.0.0.1:18711"#, |e| matches!(e, NotJsonArray(_))),
             (r#"[18711]"#, |e| matches!(e, NotJsonArray(_))),
         ];
@@ -180,12 +205,17 @@ mod tests {
 
     #[test]
     fn the_error_message_names_the_entry_and_the_expected_shape() {
-        let e = LocalEndpoints::parse(Some(r#"["kb.lan:8080"]"#)).unwrap_err();
-        let msg = e.to_string();
-        assert!(msg.contains("kb.lan:8080"), "{msg}");
-        assert!(
-            msg.contains("a local endpoint is a literal loopback address with a port, like 127.0.0.1:18711"),
-            "{msg}"
-        );
+        for (raw, entry) in [
+            (r#"["kb.lan:8080"]"#, "kb.lan:8080"),
+            (r#"["127.0.0.1:18711","kb.lan:1"]"#, "kb.lan:1"),
+            (r#"["127.0.0.1:70000"]"#, "127.0.0.1:70000"),
+        ] {
+            let msg = LocalEndpoints::parse(Some(raw)).unwrap_err().to_string();
+            assert!(msg.contains(&format!("{entry:?}")), "{raw}: {msg}");
+            assert!(
+                msg.contains("a local endpoint is a literal loopback address with a port, like 127.0.0.1:18711"),
+                "{raw}: {msg}"
+            );
+        }
     }
 }

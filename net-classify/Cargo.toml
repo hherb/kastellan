@@ -1,6 +1,6 @@
 [package]
 name        = "kastellan-net-classify"
-description = "Pure IP-range classifier: the SSRF / DNS-rebinding deny predicate the egress proxy enforces at connect time, extracted to a single pure home so future consumers cannot drift from it."
+description = "Pure IP-range classifier: the SSRF / DNS-rebinding deny predicate the egress proxy enforces at connect time, extracted to a single pure home so future consumers cannot drift from it; plus the one parser for operator-declared local web endpoints (literal loopback ip:port)."
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
