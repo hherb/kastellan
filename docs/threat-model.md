@@ -202,20 +202,27 @@ declaration is enforced in three places:
 
 - the worker's per-hop URL rule accepts plain `http` only to a declared
   `ip:port`, so an undeclared port on the same address is refused, and the
-  declaration does not admit `https` to that address;
+  declaration does not admit `https` to that address. A local endpoint is
+  reached only as the first URL of a fetch or by a redirect from a local
+  endpoint: a redirect from a public (`https`, allowlisted) hop to a declared
+  endpoint is refused before the endpoint is requested;
 - the sandbox policy adds the endpoints to the worker's `Net::Allowlist`;
 - when force-routed, the egress proxy dials the allowlisted literal `ip:port`
-  through the carve-out of slice #1 and audits the request. Without
-  force-routing there is no proxy record.
+  through the carve-out of slice #1 and audits the connection. The record holds
+  the worker, host and port, not the URL path or query. Without force-routing
+  there is no proxy record.
 
-Fetched text is screened by the injection guard like any page. `browser-driver`
-and `web.search` do not get the key. The end-to-end tests
-(`core/tests/web_fetch_e2e.rs`) have been run on Linux only; their macOS
-Seatbelt legs have not been run.
+Fetched text passes the injection screen like any page. `browser-driver` and
+`web.search` do not get the key.
 
 **Residual risk.** A declared local service is trusted as much as an allowlisted
-website: its text reaches the planner (after the guard), and the agent can
-request any path on it. The proxy tunnels plain-`http` traffic without
+website: its text reaches the planner (after the injection screen). The
+operator does not choose the path and query requested there. The agent does, and
+web content can influence it, and a search result that names a declared endpoint
+is fetched by `web.research` without a further planner decision, at whatever path
+and query it carries. A service on which a `GET` has side effects must therefore
+not be declared. The redirect rule above is the worker's own and does not bind a
+compromised worker. The proxy tunnels plain-`http` traffic without
 inspecting it, so the credential-leak scan and SPKI pinning do not apply to
 these requests, and a *compromised* web worker can send arbitrary bytes to a
 declared port, not only HTTP `GET`s. The operator should therefore declare only
@@ -339,7 +346,7 @@ Already shipped:
 - `sandbox/tests/macos_smoke.rs` — Seatbelt denies `/etc/master.passwd`, `/Users/...`, raw `/dev/disk0`, and network under `Net::Deny`. Also: a worker calling `bootstrap_look_up("com.apple.coreservices.appleevents")` is denied (`worker_cannot_look_up_arbitrary_mach_services`, issue #1) — closes the largest pre-existing asymmetry vs the threat-model invariant; and the worker process is the leader of a fresh session, so any future attempt to open `/dev/tty` fails with ENXIO regardless of profile broadening (`worker_runs_in_its_own_session`, issue #2).
 - `sandbox/tests/linux_smoke.rs::worker_with_low_mem_max_is_oom_killed` — a worker that allocates 256 MiB under `MemoryMax=32M` is OOM-killed by the kernel. Closes the cgroup-resource layer.
 - `web-fetch` attempts a non-allowlisted host → blocked at the egress proxy boundary (`workers/egress-proxy` `decide_blocks_off_allowlist` / `handle_conn_reports_block_for_off_allowlist`), with the worker's own layer-2 refusal pinned by `core/tests/web_fetch_e2e.rs::host_outside_allowlist_is_denied`.
-- `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`; run on Linux).
+- `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`).
 
 ### Memory-write injection: the agent-raised L1 path
 

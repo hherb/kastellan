@@ -598,6 +598,15 @@ array of strings. Unset or empty means no local addresses. When the value is
 accepted, the log says `tool may reach declared local endpoints over plain
 http` for each tool.
 
+**When a fetch is refused:** a URL for a local service must use the declared
+address and port exactly. With `localhost` or an undeclared port, `web-fetch`
+answers `scheme "http" not allowed; https only` (`redirect scheme …` after a
+redirect), and `web-research` lists the page as not fetched, with
+`off-allowlist` or `fetch-failed: target scheme http not https`. A website also
+cannot redirect the tools to a local address: `web-fetch` answers `redirect from
+a public host to a local endpoint refused`, and `web-research` lists the page as
+`fetch-failed: redirect from a public host to a local endpoint refused`.
+
 **Before you declare an address:**
 
 - Declare only read-only services. Never declare a port that serves anything
@@ -605,17 +614,23 @@ http` for each tool.
   "Optional: the guard model"), localmail's API or admin, Ollama, or a SearXNG
   admin interface.
 - A declared service is trusted as much as an allowlisted website: its text
-  reaches the agent's planner (after the injection screen), and the agent can
-  request any path on it.
+  reaches the agent's planner (after the injection screen).
+- You do not choose which pages on it are requested. The agent chooses the path
+  and query, and a search result can point `web-research` at any path there. Do
+  not declare a service where merely requesting a page (a `GET`) changes or
+  triggers something.
 - Do not declare your SearXNG or embedding address unless you want the agent to
-  fetch pages from it directly. Where a broker helper is used, that address is
-  otherwise withheld from the web tool, and declaring it gives it back.
+  fetch pages from it directly. With
+  `KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1` or
+  `KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER=1`, that address is otherwise withheld
+  from `web-research`, and declaring it gives it back.
 - `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` is matched by address, ignoring the port.
   Suppose you have a certificate keyed on `127.0.0.1`, you declare a
-  `127.0.0.1:<port>` address, and a web tool also has other sites allowlisted.
-  With forced egress routing (the default), every start of that tool is then
-  refused, with a message. Use a different loopback address or remove one of
-  the two.
+  `127.0.0.1:<port>` address, and a web tool also reaches any other host: a site
+  on its allowlist, or for `web-research` a SearXNG or embedding server at
+  another address that it contacts itself. With forced egress routing (the
+  default), every start of that tool is then refused, with a message. Use a
+  different loopback address or remove one of the two.
 - If the web tools run in micro-VMs, rebuild their images first
   (`bash scripts/build-release.sh`, then
   `bash scripts/workers/microvm/rebuild-all-rootfs.sh`); an older image holds
