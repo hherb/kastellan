@@ -11,7 +11,7 @@ from datetime import timedelta
 from ..facts import Graph, Invoice
 from ..mail import fmt_date, msg_id
 from ..rng import Stream
-from . import Key, Question, Unsatisfiable, Value
+from . import ANSWER_RULE, Key, Question, Unsatisfiable, Value
 
 # The date in `list_since` has this many received invoices since it, and no invoice this close to it.
 _SINCE_FEWEST = 4
@@ -22,11 +22,14 @@ _NEWEST_BOOKINGS = 5
 
 def _question(family: str, text: str, evidence: list, required: tuple = (), decoys: tuple = (),
               items: tuple = (), split: str = "dev", quick: bool = False) -> Question:
-    """A mail question. `items` and `decoys` are sorted, so no order of construction shows."""
+    """A mail question: `text` and then the answer rule.
+
+    `items` and `decoys` are sorted, so no order of construction shows.
+    """
     def ordered(values):
         return tuple(sorted(values, key=lambda v: v.value))
 
-    return Question(family, "mail", family, split, quick, text,
+    return Question(family, "mail", family, split, quick, text + " " + ANSWER_RULE,
                     Key(tuple(required), ordered(decoys), ordered(items)), tuple(evidence))
 
 
@@ -163,7 +166,7 @@ def currently_due(graph: Graph) -> Question:
         owed + sum(2 * i.total_cents for i in forwarded),
     )
     return _question(
-        family, "What is the total of the invoices I have received and not paid yet?", _invoice_ids(unpaid),
+        family, "What is the total of the invoices (not utility bills) I have received and not paid yet?", _invoice_ids(unpaid),
         required=(Value("amount", owed),), decoys=[Value("amount", w) for w in wrong], quick=True)
 
 

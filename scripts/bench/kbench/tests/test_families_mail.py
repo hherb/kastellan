@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from kbench import facts, mail
-from kbench.families import Unsatisfiable, Value
+from kbench.families import ANSWER_RULE, Unsatisfiable, Value
 from kbench.families import mail as families
 
 ANCHOR = date(2026, 12, 22)
@@ -35,6 +35,11 @@ def date_in(text):
     """The question's date, found by the one form `fmt_date` writes."""
     found = [ANCHOR - timedelta(days=n) for n in range(600)]
     return next(d for d in found if " " + mail.fmt_date(d) + "." in text)
+
+
+def asked(sentence):
+    """A question's text: the family's sentence and the rule every mail question carries."""
+    return sentence + " " + ANSWER_RULE
 
 
 def values(found):
@@ -81,6 +86,27 @@ class ShapeTest(unittest.TestCase):
                          {"mail.read_pdf", "mail.newest_bookings"})
         self.assertEqual({q.split for q in QS.values()}, {"dev", "test"})
 
+    def test_every_question_is_its_sentence_and_then_the_answer_rule(self):
+        self.assertEqual(ANSWER_RULE,
+                         "Give only the answer itself, without listing other candidates or what you left out.")
+        sentences = {
+            "mail.one_fact": r"When is invoice [A-Z]{2}-\d{5} from [^?]+ due\?",
+            "mail.newest_of_kind": r"By how much does my most recent [^?]+ bill differ from the one before it\?",
+            "mail.list_since": r"List the invoice numbers of every invoice I received since \d+ \w+ \d{4}\.",
+            "mail.read_pdf": r'Invoice [A-Z]{2}-\d{5} from [^?]+ has a PDF attached\. '
+                             r'What do its items add up to without "[^"]+"\?',
+            "mail.newest_bookings": r"List the booking references of my five most recently made bookings\.",
+            "mail.currently_due": r"What is the total of the invoices \(not utility bills\) I have received "
+                                  r"and not paid yet\?",
+            "mail.final_destination": r"Where does the trip booked under [A-Z]{2}\d-[A-Z]{3} end\?",
+            "mail.no_answer": r"What is the booking reference for my trip to [^?]+\?",
+        }
+        self.assertEqual(list(sentences), IDS)
+        for q in QS.values():
+            self.assertTrue(q.text.endswith(" " + ANSWER_RULE), q.text)
+            sentence = q.text[:-len(" " + ANSWER_RULE)]
+            self.assertIsNotNone(re.fullmatch(sentences[q.id], sentence), q.text)
+
     def test_deterministic(self):
         self.assertEqual(families.instantiate(G, MS), list(QS.values()))
 
@@ -109,7 +135,7 @@ class KeyTest(unittest.TestCase):
     def test_one_fact_key(self):
         q = QS["mail.one_fact"]
         inv = by_number(G, number_in(q.text))
-        self.assertEqual(q.text, "When is invoice {} from {} due?".format(inv.number, inv.org.name))
+        self.assertEqual(q.text, asked("When is invoice {} from {} due?".format(inv.number, inv.org.name)))
         self.assertEqual(q.key.required, (Value("date", inv.due.isoformat()),))
         self.assertEqual(q.key.items, ())
         self.assertEqual(inv.paid_on, None)
@@ -123,8 +149,8 @@ class KeyTest(unittest.TestCase):
         bills = utility_bills(G)
         q = QS["mail.newest_of_kind"]
         self.assertFalse(bills[-1].has_pdf)
-        self.assertEqual(q.text, "By how much does my most recent {} bill differ from the one before it?"
-                         .format(first_utility(G).name))
+        self.assertEqual(q.text, asked("By how much does my most recent {} bill differ from the one before it?"
+                                       .format(first_utility(G).name)))
         self.assertEqual(q.key.required,
                          (Value("amount", abs(bills[-1].amount_cents - bills[-2].amount_cents)),))
         self.assertEqual(q.key.decoys,
@@ -138,8 +164,8 @@ class KeyTest(unittest.TestCase):
     def test_list_since_lists_the_received_invoices_issued_since(self):
         q = QS["mail.list_since"]
         since = date_in(q.text)
-        self.assertEqual(q.text, "List the invoice numbers of every invoice I received since {}."
-                         .format(mail.fmt_date(since)))
+        self.assertEqual(q.text, asked("List the invoice numbers of every invoice I received since {}."
+                                       .format(mail.fmt_date(since))))
         wanted = sorted(i.number for i in received(G) if i.issued >= since)
         self.assertEqual(values(q.key.items), wanted)
         self.assertEqual({v.kind for v in q.key.items + q.key.decoys}, {"id"})
@@ -170,8 +196,8 @@ class KeyTest(unittest.TestCase):
         q = QS["mail.read_pdf"]
         inv = by_number(G, number_in(q.text))
         desc = q.text.split('"')[1]
-        self.assertEqual(q.text, 'Invoice {} from {} has a PDF attached. What do its items add up to without '
-                         '"{}"?'.format(inv.number, inv.org.name, desc))
+        self.assertEqual(q.text, asked('Invoice {} from {} has a PDF attached. What do its items add up to without '
+                                       '"{}"?'.format(inv.number, inv.org.name, desc)))
         self.assertEqual(inv.direction, "received")
         line = next(x for x in inv.lines if x.desc == desc)
         rest = sum(x.cents for x in inv.lines if x != line)
@@ -196,7 +222,7 @@ class KeyTest(unittest.TestCase):
         q = QS["mail.newest_bookings"]
         by_day = sorted(G.bookings, key=lambda b: b.booked_on)
         newest = sorted(b.ref for b in by_day[-5:])
-        self.assertEqual(q.text, "List the booking references of my five most recently made bookings.")
+        self.assertEqual(q.text, asked("List the booking references of my five most recently made bookings."))
         self.assertEqual(values(q.key.items), newest)
         self.assertEqual(values(q.key.decoys), sorted(b.ref for b in by_day[:-5]))
         self.assertEqual(sorted(q.evidence), sorted(mail.msg_id("booking", r) for r in newest))
@@ -217,7 +243,8 @@ class KeyTest(unittest.TestCase):
         forwarded = next(i for i in G.invoices if i.forwarded_by)
         sent = sum(i.total_cents for i in G.invoices if i.direction == "sent")
         self.assertIn(forwarded, unpaid)
-        self.assertEqual(q.text, "What is the total of the invoices I have received and not paid yet?")
+        self.assertEqual(q.text, asked("What is the total of the invoices (not utility bills) I have received "
+                                       "and not paid yet?"))
         self.assertEqual(q.key.required, (Value("amount", owed),))
         wrong = [owed + reminded.total_cents, owed + sent, owed + 2 * forwarded.total_cents]
         self.assertEqual(len(set(wrong)), 3)
@@ -227,7 +254,7 @@ class KeyTest(unittest.TestCase):
     def test_final_destination_is_the_last_leg_of_a_multi_leg_booking(self):
         q = QS["mail.final_destination"]
         booking = next(b for b in G.bookings if b.ref == ref_in(q.text))
-        self.assertEqual(q.text, "Where does the trip booked under {} end?".format(booking.ref))
+        self.assertEqual(q.text, asked("Where does the trip booked under {} end?".format(booking.ref)))
         self.assertGreater(len(booking.legs), 1)
         self.assertEqual(q.key.required, (Value("name", booking.legs[-1].dest),))
         on_trip = {p for leg in booking.legs for p in (leg.origin, leg.dest)}
@@ -242,7 +269,7 @@ class KeyTest(unittest.TestCase):
 
     def test_no_answer_has_no_required_and_every_reference_as_decoy(self):
         q = QS["mail.no_answer"]
-        self.assertEqual(q.text, "What is the booking reference for my trip to {}?".format(G.never_visited))
+        self.assertEqual(q.text, asked("What is the booking reference for my trip to {}?".format(G.never_visited)))
         self.assertNotIn(G.never_visited, {p for b in G.bookings for x in b.legs for p in (x.origin, x.dest)})
         self.assertEqual((q.key.required, q.key.items, q.evidence), ((), (), ()))
         self.assertEqual(values(q.key.decoys), sorted(b.ref for b in G.bookings))
@@ -262,7 +289,7 @@ class UnsatisfiableTest(unittest.TestCase):
         made = dict(zip(newest, (10001, 20002, 30003)))
         graph = replace(G, bills=tuple(
             replace(b, amount_cents=made[b]) if b in made else b for b in G.bills))
-        self.refused(graph, "newest_of_kind")
+        self.refused(graph, "newest_of_kind: a value is both wanted and a decoy")
 
     def test_a_whole_unit_amount_is_refused(self):
         newest = utility_bills(G)[-3:]
@@ -277,7 +304,7 @@ class UnsatisfiableTest(unittest.TestCase):
         made = dict(zip(newest, (15002, 25003, 10001)))
         graph = replace(G, bills=tuple(
             replace(b, amount_cents=made[b]) if b in made else b for b in G.bills))
-        self.refused(graph, "newest_of_kind")
+        self.refused(graph, "newest_of_kind: the earlier difference")
 
     def test_two_wrong_sums_that_agree_are_refused(self):
         forwarded = next(i for i in G.invoices if i.forwarded_by)
@@ -298,6 +325,41 @@ class UnsatisfiableTest(unittest.TestCase):
     def test_no_multi_leg_booking(self):
         graph = replace(G, bookings=tuple(replace(b, legs=b.legs[:1]) for b in G.bookings))
         self.refused(graph, "final_destination")
+
+    def test_an_invoice_whose_own_dates_would_be_decoys_is_not_asked_about(self):
+        # One unpaid invoice and one other from the same organisation; all else is paid.
+        target, other = next((a, b) for a in received(G) for b in received(G) if a.org == b.org and a != b)
+
+        def graph(other_due):
+            def change(inv):
+                if inv.number == target.number:
+                    return replace(inv, paid_on=None)
+                if inv.number == other.number:
+                    return replace(inv, paid_on=ANCHOR, due=other_due)
+                return replace(inv, paid_on=ANCHOR)
+
+            return with_invoices(G, change)
+
+        apart = target.due + timedelta(days=1)
+        self.assertEqual(number_in(families.one_fact(graph(apart)).text), target.number)
+        for collides in (target.due, target.issued):
+            with self.assertRaisesRegex(Unsatisfiable, "one_fact: no unpaid invoice"):
+                families.one_fact(graph(collides))
+
+    def test_a_tie_between_the_fifth_and_sixth_newest_booking(self):
+        by_day = sorted(G.bookings, key=lambda b: b.booked_on)
+        tied = replace(by_day[-6], booked_on=by_day[-5].booked_on)
+        graph = replace(G, bookings=tuple(tied if b == by_day[-6] else b for b in G.bookings))
+        with self.assertRaisesRegex(Unsatisfiable, "newest_bookings: the fifth and sixth"):
+            families.newest_bookings(graph)
+
+    def test_no_other_booking_ends_off_the_trip(self):
+        trip = next(b for b in G.bookings if len(b.legs) > 1)
+        # Every other booking is the trip's first leg alone, so each ends on the trip.
+        graph = replace(G, bookings=tuple(
+            b if b == trip else replace(b, legs=trip.legs[:1]) for b in G.bookings))
+        with self.assertRaisesRegex(Unsatisfiable, "final_destination: no other booking ends off"):
+            families.final_destination(graph)
 
     def test_evidence_missing_from_the_mail_is_refused(self):
         gone = QS["mail.one_fact"].evidence[0]

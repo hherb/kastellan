@@ -8,6 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Union
 
+# Ends every mail question. A key counts some values as wrong wherever they appear, so an answer
+# that explains what it left out would be marked wrong for it; the question says not to.
+ANSWER_RULE = "Give only the answer itself, without listing other candidates or what you left out."
+
 
 @dataclass(frozen=True)
 class Value:

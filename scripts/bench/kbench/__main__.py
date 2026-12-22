@@ -27,7 +27,11 @@ def _generate(args: argparse.Namespace) -> int:
     # The one place the clock is read for a world: the rest of the generator is given the date.
     anchor = args.anchor or datetime.now(timezone.utc).date()
     out = args.out or _home() / "worlds" / world.key_name(args.seed, anchor, args.mail_size)
-    manifest = world.generate(args.seed, anchor, out, args.mail_size)
+    try:
+        manifest = world.generate(args.seed, anchor, out, args.mail_size)
+    except ValueError as refused:  # a mail size the facts do not fit in
+        print("kbench generate: {}".format(refused), file=sys.stderr)
+        return 2
     print(out / "manifest.json")
     for box in world.BOXES:
         print("{}: {} messages".format(box, manifest["messages"][box]))

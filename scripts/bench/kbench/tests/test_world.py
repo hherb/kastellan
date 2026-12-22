@@ -218,6 +218,15 @@ class CommandTest(unittest.TestCase):
         anchor = json.loads((out / "manifest.json").read_bytes())["anchor"]
         self.assertIn(anchor, (before.isoformat(), after.isoformat()))
 
+    def test_too_small_a_mail_size_is_said_without_a_traceback(self):
+        out = temp(self) / "w"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, printed = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
+                                         "--mail-size", "10", "--out", str(out))
+        self.assertEqual((code, printed), (2, ""))
+        self.assertRegex(err.getvalue(), r"^kbench generate: mail_size 10 is too small: .* \d+ messages\n$")
+        self.assertFalse(out.exists())
+
     def test_a_problem_found_by_verify_exits_1(self):
         out = temp(self) / "w"
         with mock.patch.object(world, "verify", return_value=["something is wrong."]), \
