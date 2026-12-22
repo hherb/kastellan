@@ -149,6 +149,14 @@ class ReportTest(unittest.TestCase):
             self.write_run(live_mode="beside-live", live_was_active=active)
             self.assertEqual(score.BESIDE_LIVE in score.markdown(score.report(self.dir)[0]), stated)
 
+    def test_a_development_seed_is_stated_in_both_reports(self):
+        for key, stated in ((WORLD, True), ("s900001-20261222-m50-g1", True), ("s4711-20261222-m50-g1", False),
+                            ("a world named otherwise", False)):
+            self.write_run(world_key=key)
+            made = score.report(self.dir)[0]
+            self.assertEqual(score.DEVELOPMENT_SEED in made["notices"], stated, key)
+            self.assertEqual(score.DEVELOPMENT_SEED in score.markdown(made), stated, key)
+
     def test_a_run_through_the_tap_says_so_in_both_reports(self):
         for tapped in (None, False, True):
             self.write_run(tap=tapped)

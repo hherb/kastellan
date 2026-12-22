@@ -8,9 +8,11 @@ from __future__ import annotations
 import hashlib
 import json
 import mailbox
+import re
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
+from typing import Optional
 
 from . import GENERATOR_VERSION, facts, mail, mbox
 from .families import Key, Question, Unsatisfiable, Value
@@ -31,9 +33,29 @@ def _box_file(box: str) -> str:
 _FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS)
 
 
+# The seeds no model may be scored on. The tests build the worlds of seeds below this number, and a
+# failing test prints their values into a log that anyone can read.
+_TEST_SEEDS_BELOW = 100
+# The committed pre-check requests (`fixtures/`) were recorded from this one's world.
+_RECORDED_SEED = 900001
+
+_KEY_NAME = re.compile(r"s(-?[0-9]+)-[0-9]{8}-m[0-9]+-g[0-9]+")
+
+
 def key_name(seed: int, anchor: date, mail_size: int) -> str:
     """The name of a world: what its bytes depend on."""
     return "s{}-{:%Y%m%d}-m{}-g{}".format(seed, anchor, mail_size, GENERATOR_VERSION)
+
+
+def seed_of(name: str) -> Optional[int]:
+    """The seed in a name that `key_name` gave; None for any other name."""
+    found = _KEY_NAME.fullmatch(name)
+    return int(found.group(1)) if found else None
+
+
+def is_development_seed(seed: int) -> bool:
+    """Whether values of this seed's world may be public, so that a score on it says nothing about a model."""
+    return seed < _TEST_SEEDS_BELOW or seed == _RECORDED_SEED
 
 
 def build(seed: int, anchor: date, mail_size: int) -> tuple:

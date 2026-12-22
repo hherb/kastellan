@@ -552,7 +552,7 @@ class RunTest(Case):
                    popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
         self.assertEqual(seen, [[], [], []])
         self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
-        self.assertEqual(len(score.report(self.dir)[0]["notices"]), 2)
+        self.assertEqual([n for n in score.report(self.dir)[0]["notices"] if "L1" in n], [])
 
     def test_a_clean_up_that_cannot_be_confirmed_is_noted_with_the_next_question(self):
         first, rest = self.fake_ask(insight="i"), self.fake_ask()

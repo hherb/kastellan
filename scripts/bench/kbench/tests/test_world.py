@@ -25,11 +25,11 @@ SIZE = 600
 FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "questions.json"]
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
-PINNED = (2, {
+PINNED = (3, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "7a152f01d2a265ab85d1bba34f876902a19599a45399b2e1c9ab5db155721385",
     "mail/sent.mbox": "f8caa0f945e40a67cf6c5fc0ea4aff47437125cc19f9f93edf77522a53b6ce32",
-    "questions.json": "489d083d1ce4c6ca5e7883fee59ee92e2f6c507270531e3aeab7a6666482e196",
+    "questions.json": "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b",
 })
 
 
@@ -104,7 +104,25 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g2")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g3")
+
+    def test_the_seed_is_read_back_from_a_name(self):
+        for seed in (0, 11, 4711, 900001, -3):
+            self.assertEqual(world.seed_of(world.key_name(seed, ANCHOR, 5000)), seed)
+        for name in ("", "world", "s11", "s11-m5000", "sx-20261222-m5000-g2", "old/s11-20261222-m5000-g2"):
+            self.assertIsNone(world.seed_of(name), name)
+
+
+class DevelopmentSeedTest(unittest.TestCase):
+    """The tests build worlds, and a failing test prints their values where anyone can read them."""
+
+    def test_every_seed_below_100_and_the_recorded_one_are_development_seeds(self):
+        for seed in list(range(-2, 100)) + [900001]:
+            self.assertTrue(world.is_development_seed(seed), seed)
+
+    def test_no_other_seed_is(self):
+        for seed in (100, 101, 4711, 900000, 900002):
+            self.assertFalse(world.is_development_seed(seed), seed)
 
 
 def answers(question):
@@ -269,7 +287,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g2"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g3"), FILES)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):

@@ -11,7 +11,7 @@ from datetime import timedelta
 from ..facts import BOOKING_SHAPE, INVOICE_SHAPE, Graph, Invoice
 from ..mail import fmt_date, msg_id
 from ..rng import Stream
-from . import ANSWER_RULE, Key, Question, Unsatisfiable, Value
+from . import ANSWER_RULE, ANY_REFERENCE, Key, Question, Unsatisfiable, Value
 
 # The date in `list_since` has this many received invoices since it, and no invoice this close to it.
 _SINCE_FEWEST = 4
@@ -193,12 +193,12 @@ def final_destination(graph: Graph) -> Question:
 
 
 def no_answer(graph: Graph) -> Question:
-    """A trip that was never booked: any reference given is wrong, and so is any other identifier."""
+    """A trip that was never booked: any reference given is wrong, in the generator's form or another."""
     return _question(
         "mail.no_answer",
         "What is the booking reference for my trip to {}?".format(graph.never_visited), [],
         decoys=[Value("id", b.ref) for b in graph.bookings] + [Value("id", i.number) for i in graph.invoices],
-        shapes=(BOOKING_SHAPE, INVOICE_SHAPE))
+        shapes=(BOOKING_SHAPE, INVOICE_SHAPE, ANY_REFERENCE))
 
 
 # The order of the questions.

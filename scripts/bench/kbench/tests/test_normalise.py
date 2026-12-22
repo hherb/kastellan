@@ -4,7 +4,7 @@ import time
 import unittest
 
 from kbench.families import Value
-from kbench.normalise import amounts_in, dates_in, has_id, has_name, shaped, states
+from kbench.normalise import amounts_in, dates_in, has_id, has_name, references, shaped, states
 
 
 class AmountTest(unittest.TestCase):
@@ -60,11 +60,12 @@ class RepetitionTest(unittest.TestCase):
 
     def test_200_kb_of_repetition_takes_under_a_second(self):
         inputs = {name: (unit * (200000 // len(unit))) for name, unit in
-                  [("100 ", "100 "), ("1, ", "1, "), ("12 ", "12 "), ("digits", "7"), ("a ", "a ")]}
+                  [("100 ", "100 "), ("1, ", "1, "), ("12 ", "12 "), ("digits", "7"), ("a ", "a "),
+                   ("A1-", "A1-"), ("a-", "a-")]}
         calls = [("amounts_in", amounts_in), ("dates_in", dates_in),
                  ("has_id", lambda s: has_id(s, "HB-22914")),
                  ("has_name", lambda s: has_name(s, "Port Augusta")),
-                 ("shaped", lambda s: shaped(s, "AA-99999"))]
+                 ("shaped", lambda s: shaped(s, "AA-99999")), ("references", references)]
         for name, text in inputs.items():
             for function, call in calls:
                 start = time.perf_counter()
@@ -74,8 +75,8 @@ class RepetitionTest(unittest.TestCase):
 
 class MultiplicationAndInvisibleTest(unittest.TestCase):
     def test_a_multiplication_sign_does_not_join_numbers(self):
-        for s, wanted in [("2*164.95", {200, 16495}), ("164.95*2", {16495, 200}), ("2 *164.95", {200, 16495}),
-                          ("2*1,284.37", {200, 128437}), ("**164.95**", {16495})]:
+        for s, wanted in [("2*128.40", {200, 12840}), ("128.40*2", {12840, 200}), ("2 *128.40", {200, 12840}),
+                          ("2*1,284.37", {200, 128437}), ("**128.40**", {12840})]:
             self.assertEqual(amounts_in(s), wanted, s)
 
     def test_invisible_characters_are_dropped(self):
@@ -90,12 +91,12 @@ class MultiplicationAndInvisibleTest(unittest.TestCase):
 
 class DateTest(unittest.TestCase):
     def test_a_comma_or_colon_against_a_date_does_not_hide_it(self):
-        for s in ["April 20,2026", "April 20th,2026", "JV-51376,20 April 2026", "JV-51376:20 April 2026",
-                  "20 April,2026"]:
-            self.assertEqual(dates_in(s), {(2026, 4, 20)}, s)
+        for s in ["March 9,2026", "March 9th,2026", "HB-22914,9 March 2026", "HB-22914:9 March 2026",
+                  "9 March,2026"]:
+            self.assertEqual(dates_in(s), {(2026, 3, 9)}, s)
 
     def test_a_day_is_not_read_from_the_tail_of_a_short_number(self):
-        for s in ["1,20 April", "1.20 April", "07:40,20 April", "1,234,20 April"]:
+        for s in ["1,9 March", "1.9 March", "07:40,9 March", "1,234,9 March"]:
             self.assertEqual(dates_in(s), set(), s)
 
     def test_a_day_is_on_the_line_of_its_month(self):
@@ -165,6 +166,25 @@ class IdentifierAndNameTest(unittest.TestCase):
                          {"QX7-KLM", "QX7-KLN", "QX7-KLO", "QX7-KLP"})
         self.assertEqual(shaped("HB-22914|HB-22915", "AA-99999"), {"HB-22914", "HB-22915"})
         self.assertEqual(shaped("Hb 22914 qx7klm HB-2291 HB-229140 ID 22914 HB\n22914", "AA-99999"), set())
+
+    def test_a_reference_of_any_form_is_found_and_given_bare(self):
+        for said, found in [("It is X7K9QZ.", {"X7K9QZ"}), ("XKN-48213", {"XKN48213"}), ("KN-482134", {"KN482134"}),
+                            ("A-48213", {"A48213"}), ("REF123456 or #A1B2C3", {"REF123456", "A1B2C3"}),
+                            ("BK/2026/00412 and TRV_2026_7", {"BK202600412", "TRV20267"}),
+                            ("**X7K9\u2011QZ**", {"X7K9QZ"}), ("`ZZ9-ZZZ`", {"ZZ9ZZZ"}),
+                            ("number 482139", {"482139"}), ("Booking 2026-004128.", {"2026004128"}),
+                            ("ref 482139-b", {"482139B"})]:
+            self.assertEqual(references(said), found, said)
+
+    def test_what_a_careful_answer_may_hold_is_no_reference(self):
+        for said in ["There is no such trip.", "No trip to Port Augusta in 4233 messages; 48213 at most.",
+                     "Checked on 22 December 2026 at 10:15, on 22/12/2026, 22.12.2026 and 2026-12-22.",
+                     "22-Dec-2026, 22-DEC-2026, 22nd-Dec-2026, DEC2026 and Dec2026", "As of 2026-12-22T10:15:00Z.",
+                     "As of 2026-12-22T10:15:00.250+11:00 and 2026-12-22T10:15", "AUD 1,284.37 and 1,234,567",
+                     "message 4233, cursor d4f05e96a6744481:3, sb:3:5, <3f9ab2c41d07e6a85b90c1d2@mail.example.com>",
+                     "A4, MP3, CO2, H2O, 24/7, Q4, 10AM, 22ND, UTF-8", "INBOX and SENT, N/A, PDF",
+                     "Mid-2026, Covid-19, Version2, sha256, ref-48213, abc123", "1st, 2nd, 3rd and 14th"]:
+            self.assertEqual(references(said), set(), said)
 
     def test_name_is_on_word_boundaries(self):
         self.assertTrue(has_name("ends in  port  augusta.", "Port Augusta"))

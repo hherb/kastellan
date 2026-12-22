@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from kbench import facts, mail
-from kbench.families import ANSWER_RULE, Unsatisfiable, Value
+from kbench.families import ANSWER_RULE, ANY_REFERENCE, Unsatisfiable, Value
 from kbench.families import mail as families
 
 ANCHOR = date(2026, 12, 22)
@@ -280,7 +280,7 @@ class KeyTest(unittest.TestCase):
 
     def test_the_keys_made_of_identifiers_name_their_shapes(self):
         shapes = {"mail.list_since": (facts.INVOICE_SHAPE,), "mail.newest_bookings": (facts.BOOKING_SHAPE,),
-                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE)}
+                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE, ANY_REFERENCE)}
         for q in QS.values():
             self.assertEqual(q.key.shapes, shapes.get(q.id, ()), q.id)
             if any(v.kind == "id" for v in q.key.required + q.key.items):

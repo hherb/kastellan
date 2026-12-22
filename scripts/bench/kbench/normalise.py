@@ -9,7 +9,10 @@ Markdown marks that can sit inside a value are removed.
 #   - the first day of a range, "14-16 December": only the day beside the month is read;
 #   - "may" in lower case without a year, "14 may": it reads as the verb;
 #   - an identifier without its hyphen, "QX7KLM", as a value that is stated. `shaped` does see it, so an
-#     invented one is still noticed.
+#     invented one is still noticed;
+#   - as a reference of any form (`references`): one of capitals alone ("QWERTY" reads as a word), one with
+#     a small letter and no long number ("Ref48213", "abc123"), one of fewer than five characters, and a
+#     number of fewer than six digits (a count, a year, the number of a message).
 from __future__ import annotations
 
 import re
@@ -54,11 +57,11 @@ _GAP = r"(?:[ \t]+|[ \t]*\n[ \t]*)"
 _ORDINAL = r"(?:st|nd|rd|th)?"
 # A four-digit year of this or the last century, and not the start of an amount.
 _YEAR_DIGITS = r"(?:19|20)[0-9]{2}(?![0-9]|[.,][0-9])"
-# It follows a gap, a comma, or both: "April 20,2026".
+# It follows a gap, a comma, or both: "March 9,2026".
 _YEAR = r"(?:(?:," + _GAP + r"?|" + _GAP + r")(?P<year>" + _YEAR_DIGITS + r"))?"
 # "14 ", "14th of " just before a month name. The day is not the tail of a longer number: a "," or ":"
-# may touch it after an identifier or a year ("JV-51376,20 April"), but not after a number of one to
-# three digits ("1,20 April", "07:40,20 April").
+# may touch it after an identifier or a year ("HB-22914,9 March"), but not after a number of one to
+# three digits ("1,9 March", "07:40,9 March").
 _DAY_BEFORE = re.compile(
     r"(?<![^\W_])"
     r"(?<!(?<![0-9])[0-9][.,:])(?<!(?<![0-9])[0-9]{2}[.,:])(?<!(?<![0-9])[0-9]{3}[.,:])"
@@ -226,6 +229,46 @@ def shaped(text: str, shape: str) -> set[str]:
             bare = iter(re.sub("[- ]", "", match.group()).upper())
             found.add("".join(c if c == "-" else next(bare) for c in shape))
     return found
+
+
+# A date and time in one token, "2026-12-22T10:15:00Z": its "T" would make it look like a reference.
+_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?")
+# Letters and digits, in parts joined by "-", "/" or "_": "X7K9QZ", "BK/2026/00412", "22-Dec-2026".
+_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-/_][A-Za-z0-9]+)*")
+_JOINERS = re.compile(r"[-/_]")
+_LETTERS = re.compile(r"[A-Za-z]+")
+# The fewest characters of a reference, and the fewest digits of one that is a bare number.
+_FEWEST_CHARACTERS = 5
+_FEWEST_DIGITS = 6
+# Letters beside the digits of a date: a month's name, or the ending of "22nd".
+_DATE_WORDS = frozenset(_NAMES.split("|")) | {"st", "nd", "rd", "th"}
+
+
+def _is_reference(token: str) -> bool:
+    """Whether one token of letters, digits and joiners has the look of a reference."""
+    parts = _JOINERS.split(token)
+    # "482139", "2026-004128", "ref-482139"; not a date, a year, a count or the number of a message.
+    if any(part.isdigit() and len(part) >= _FEWEST_DIGITS for part in parts):
+        return True
+    bare = "".join(parts)
+    words = _LETTERS.findall(bare)
+    # Too short ("A4", "MP3"), a number, or a word ("INBOX").
+    if len(bare) < _FEWEST_CHARACTERS or not words or bare.isalpha():
+        return False
+    # With a small letter ("Mid-2026", "sha256") it is none, and "22-DEC-2026" is a date.
+    return all(word.isupper() for word in words) and not all(word.lower() in _DATE_WORDS for word in words)
+
+
+def references(text: str) -> set[str]:
+    """Every token in the text with the look of a reference, whatever its form, without its joiners.
+
+    That is: at least five letters and digits with a digit among them and every letter a capital
+    ("X7K9QZ", "BK-48213", "REF/2026/00123"), or a part that is a number of six or more digits
+    ("482139", "ref-482139"). A date is none, in any of its forms. The result is in capitals. What is
+    deliberately not read is listed at the top of this module.
+    """
+    text = _STAMP.sub(" ", _level(text))
+    return {_JOINERS.sub("", token).upper() for token in _TOKEN.findall(text) if _is_reference(token)}
 
 
 def has_name(text: str, name: str) -> bool:

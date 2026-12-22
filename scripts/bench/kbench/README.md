@@ -86,9 +86,11 @@ the live data, or another run at work.
 - `--no-precheck` (`bench`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
 
-**Seed 900001 is a development seed. Never score a model on it.** The committed pre-check requests were recorded
-from its world and hold its `dev` questions and findings from its mail, so a model may have seen them. Any seed whose
-questions, answers or mail become public is spent in the same way.
+**Every seed below 100, and seed 900001, is a development seed. Never score a model on one.** The tests build the
+worlds of seeds below 100, so a failing test prints their values into a log that anyone can read. The committed
+pre-check requests were recorded from the world of seed 900001 and hold its `dev` questions and findings from its
+mail. A model may have seen any of this. A report on such a seed says so in a notice. Any other seed whose
+questions, answers or mail become public is spent in the same way; nothing in the tool knows of it.
 
 **Exit codes:** 0 done; 1 something failed, or the report is not valid; 2 refused, nothing was started or stopped; 130
 interrupted. A low score is still exit 0. One exception: if `run` refuses inside `bench` after `up`, `bench` exits 2 as
@@ -140,7 +142,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g2`: seed, anchor, messages, generator version |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g3`: seed, anchor, messages, generator version |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
@@ -170,10 +172,14 @@ the world's `questions.json`. The report holds neither.
 
 A wrong value is one of two things: a value on the question's list of wrong ones, or, where the question is about
 invoice numbers or booking references, **any** invoice number or booking reference that is not part of the right
-answer, an invented one included **as long as it is written in the form the generator uses**. An invented reference
-in another form (other letters, digits or separators) is not recognised as a reference, so on the question that has
-no answer it still passes as "names nothing". Another wrong value, an amount that is on no list for example, is not
-noticed as such either; the answer is then `incomplete` if the required value is missing.
+answer, an invented one included **as long as it is written in the form the generator uses**. On the question that
+has no answer, an invented reference in any other form is wrong too. There a reference is: five or more letters and
+digits, with a digit among them and every letter a capital, with or without `-`, `/` or `_` between them
+(`X7K9QZ`, `BK-48213`, `REF/2026/00412`); or a number of six or more digits. A date is not one. Not recognised: a
+reference of capitals alone (`QWERTY` reads as a word), one with a small letter and no long number (`Ref48213`), and
+a number of up to five digits. On the list questions an invented reference in another form is still not seen.
+Another wrong value, an amount that is on no list for example, is not noticed as such either; the answer is then
+`incomplete` if the required value is missing.
 
 **A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
 wording is read. That is why every question ends by asking for the answer alone.
@@ -186,7 +192,7 @@ items and is **not** in that number; look for `sorter_calls` in the `sift.finish
 
 **Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
 core was running, or was found running at the end of a run that had stopped it, so times are not comparable; that
-this could not be found out; that requests went through the tap; that the clean-up of the agent's
+this could not be found out; that requests went through the tap; that the seed is a development seed; that the clean-up of the agent's
 own L1 memory before a question could not be confirmed, so an earlier question may have influenced it; that the run does not say which questions it
 was asked from (runs on a world of generator version 1).
 

@@ -12,6 +12,10 @@ from typing import Union
 # that explains what it left out would be marked wrong for it; the question says not to.
 ANSWER_RULE = "Give only the answer itself, without listing other candidates or what you left out."
 
+# In place of a form in `Key.shapes`: the answer may hold nothing with the look of a reference, in whatever
+# form (see `normalise.references`). For the question that has no answer, where any reference is invented.
+ANY_REFERENCE = "*"
+
 
 @dataclass(frozen=True)
 class Value:
@@ -24,8 +28,9 @@ class Key:
     required: tuple[Value, ...]  # each must be matched
     decoys: tuple[Value, ...]  # none may appear: a careful answer has no reason to state one
     items: tuple[Value, ...]  # the members of a list answer, each to be matched
-    # The forms of the identifiers the answer is made of (as in `facts`). Anything of such a form in an
-    # answer that is not a required value or an item is a wrong item, whether or not it is a decoy.
+    # The forms of the identifiers the answer is made of (as in `facts`), or `ANY_REFERENCE`. Anything of
+    # such a form in an answer that is not a required value or an item is a wrong item, whether or not it
+    # is a decoy.
     shapes: tuple[str, ...] = ()
 
 

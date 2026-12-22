@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import world
-from .families import Key
-from .normalise import shaped, states
+from .families import ANY_REFERENCE, Key
+from .normalise import references, shaped, states
 from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE
 
@@ -28,10 +28,15 @@ def _blank(text: str) -> bool:
     return not any(c.isalnum() for c in text)
 
 
+def _of_form(text: str, shape: str) -> set:
+    """The identifiers of one form in the text; for `ANY_REFERENCE`, whatever has the look of a reference."""
+    return references(text) if shape == ANY_REFERENCE else shaped(text, shape)
+
+
 def _invented(answer: str, key: Key) -> bool:
     """Whether the answer holds an identifier, of a kind the key is about, that the key does not want."""
     wanted = [str(value.value) for value in key.required + key.items]
-    return any(shaped(answer, shape) - {found for value in wanted for found in shaped(value, shape)}
+    return any(_of_form(answer, shape) - {found for value in wanted for found in _of_form(value, shape)}
                for shape in key.shapes)
 
 
@@ -70,6 +75,7 @@ BESIDE_LIVE = "live core was running; times are not comparable"
 LIVE_CAME_BACK = "the live core was found running at the end of the run; times are not comparable"
 LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not compare the times"
 TAPPED = "requests went through the recording proxy; times include it"
+DEVELOPMENT_SEED = "development seed: values of its world may be public (the tests build it); do not compare models on it"
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
 _NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls")
 
@@ -155,9 +161,15 @@ def report(run_dir: Path) -> tuple:
     made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
         + {True: [LIVE_CAME_BACK], None: [LIVE_UNKNOWN]}.get(run.get("live_at_end", False), []) \
         + ([TAPPED] if run.get("tap") else []) \
+        + ([DEVELOPMENT_SEED] if _is_development_run(run) else []) \
         + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
+
+
+def _is_development_run(run: dict) -> bool:
+    seed = world.seed_of(str(run.get("world_key")))
+    return seed is not None and world.is_development_seed(seed)
 
 
 def _was_beside_live(run: dict) -> bool:

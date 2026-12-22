@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from kbench.families import Key, Value
+from kbench.families import ANY_REFERENCE, Key, Value
 from kbench.score import POINTS, judge, verdict
 
 K1 = Key(required=(Value("amount", 128437),), decoys=(Value("amount", 99901),), items=())
@@ -12,6 +12,8 @@ NONE = Key(required=(), decoys=(Value("id", "QX7-KLM"),), items=())
 INVOICE, BOOKING = "AA-99999", "AA9-AAA"  # the shapes of the generator's identifiers
 SHAPED_LIST = Key(LIST.required, LIST.decoys, LIST.items, (INVOICE,))
 SHAPED_NONE = Key((), (Value("id", "QX7-KLM"), Value("id", "KN-48213")), (), (BOOKING, INVOICE))
+# The question that has no answer: nothing with the look of a reference may be stated, whatever its form.
+ANY_NONE = Key((), SHAPED_NONE.decoys, (), (BOOKING, INVOICE, ANY_REFERENCE))
 EVERY = "AA-00001, AA-00002, AA-00003, AA-00004"
 
 
@@ -113,6 +115,41 @@ class InventedIdentifierTest(unittest.TestCase):
         self.check("Not 14 December but AUD 1,284.37", K1, "right")
 
 
+class AnyReferenceTest(unittest.TestCase):
+    """Where a key takes no reference at all, one in a form the generator never writes is a wrong item too."""
+
+    def check(self, answer, key, wanted):
+        self.assertEqual(verdict(answer, key, "completed"), wanted, answer)
+
+    def test_a_made_up_reference_in_another_form(self):
+        for said in ["The booking reference is X7K9QZ.", "XKN-48213", "KN-482134", "A-48213", "REF123456",
+                     "Reference: BK/2026/00412", "Your reference is #A1B2C3.", "It is 482139.", "**X7K9\u2011QZ**"]:
+            self.check(said, ANY_NONE, "wrong")
+            self.check("There is none. " + said, ANY_NONE, "wrong")
+
+    def test_the_generators_own_forms_still_count(self):
+        for said in ["It is ZZ9-ZZZ.", "zz9-zzz", "Reference ZZ9 ZZZ", "The reference is KN-99999.", "It is QX7-KLM."]:
+            self.check(said, ANY_NONE, "wrong")
+
+    def test_an_answer_that_states_no_reference_is_right(self):
+        for said in ["There is no such trip in your mail.",
+                     "No trip to Port Augusta was found in 4233 messages (searched on 22 December 2026 at 10:15).",
+                     "None as of 2026-12-22T10:15:00Z, nor on 22-Dec-2026.", "None; see message 4233 and sb:3:5.",
+                     "None. CO2 and heat, customer number 48213"]:
+            self.check(said, ANY_NONE, "right")
+
+    def test_a_key_without_the_mark_is_scored_by_its_shapes_only(self):
+        for said in ["XKN-48213", "KN-482134", "X7K9QZ", "It is 482139."]:
+            self.check("None. " + said, SHAPED_NONE, "right")
+            self.check("{} ({})".format(EVERY, said), SHAPED_LIST, "right")
+
+    def test_a_wanted_value_is_not_a_wrong_item(self):
+        key = Key((Value("id", "X7K9QZ"),), (), (), (ANY_REFERENCE,))
+        self.check("It is X7K9QZ.", key, "right")
+        self.check("It is x7k9-qz.", key, "incomplete")  # not stated, and in lower case no reference either
+        self.check("It is X7K9QZ, or X7K9QY.", key, "wrong")
+
+
 class NeedsALookTest(unittest.TestCase):
     """That there is none cannot be known without looking."""
 
@@ -120,7 +157,12 @@ class NeedsALookTest(unittest.TestCase):
         for calls, wanted in ((None, "incomplete"), ({}, "incomplete"), ({"mail.search": 0}, "incomplete"),
                               ({"mail.search": 1}, "right")):
             record = {"answer": "I could not find it.", "state": "completed", "tool_calls": calls}
-            self.assertEqual(judge(record, SHAPED_NONE), wanted, calls)
+            for key in (SHAPED_NONE, ANY_NONE):
+                self.assertEqual(judge(record, key), wanted, calls)
+
+    def test_a_look_does_not_make_an_invented_reference_right(self):
+        record = {"answer": "It is X7K9QZ.", "state": "completed", "tool_calls": {"mail.search": 3}}
+        self.assertEqual(judge(record, ANY_NONE), "wrong")
 
     def test_it_changes_no_other_verdict(self):
         for answer, key, state, wanted in (("ZZ9-ZZZ", SHAPED_NONE, "completed", "wrong"),
