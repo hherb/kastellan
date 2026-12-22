@@ -1,5 +1,7 @@
 """The benchmark's own Postgres cluster: starting, stopping, and a few statements.
 
+`kastellan-db-init` (`db/src/bin/kastellan-db-init.rs`) creates it.
+
 Every client call names the cluster's socket directory and inherits no `PG*` variable, so
 nothing here can end up on the live cluster. Dropping a database asks the server first
 which data directory it serves, and refuses if it is not the benchmark's.

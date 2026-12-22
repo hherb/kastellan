@@ -2,6 +2,11 @@
 
 The fixtures in `precheck/` are requests a daemon really sent, recorded by `tap`. They are sent
 to the model again, and the check is whether the daemon would accept the replies. The files are public.
+
+How a request is told not to think follows `config.rs` and `thinking.rs`, and what counts as an empty
+reply `messages.rs`, in `llm-router/src/`; the wrapper of the planner's prompt is from
+`core/src/prompt_assembly/assemble.rs`, and that the sorter never thinks from `router_sorter.rs` in
+`core/src/scheduler/notebook/sift/`. `tests/test_mirrors.py` pins them; `replies` and `turns` name their own.
 """
 from __future__ import annotations
 
@@ -30,8 +35,9 @@ _BASE = "<base>\n"  # the daemon's prompt assembly puts this before the planner'
 _ON_OFF = {"1": True, "0": False, "true": True, "false": False, "yes": True, "no": False, "on": True, "off": False}
 # The two ways to tell a model server not to think; only one is ever sent.
 _DIALECTS = {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"}
-# As `is_blank` in `llm-router/src/messages.rs`: white space, and characters of no width.
-_BLANK = string.whitespace + "\x85\xa0\u2028\u2029\u3000\u200b\u200c\u200d\u2060\ufeff"
+# As `is_blank` in `llm-router/src/messages.rs`: Unicode's white space, and characters of no width.
+_BLANK = string.whitespace + "\x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000" \
+    + "".join(map(chr, range(0x2000, 0x200b))) + "\u200b\u200c\u200d\u2060\ufeff"
 
 _FOREIGN_ADDRESS = "an e-mail address outside the example domains"
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@([\w-]+(?:\.[\w-]+)*)")

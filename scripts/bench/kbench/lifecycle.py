@@ -1,4 +1,9 @@
-"""Starting the benchmark instance, stopping it, and saying what runs."""
+"""Starting the benchmark instance, stopping it, and saying what runs.
+
+What tells that the daemon is ready follows `core/src/scheduler/audit.rs` (the row that lists its tools),
+`core/src/registry_build.rs` (the log line of a worker left out) and `core/src/workers/mail.rs` (the tool's
+name); the servers it needs are named by `llm-router/src/config.rs`. `tests/test_mirrors.py` pins them.
+"""
 from __future__ import annotations
 
 import http.client

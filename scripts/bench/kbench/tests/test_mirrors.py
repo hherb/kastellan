@@ -1,0 +1,263 @@
+"""What kbench copies from the daemon, the CLI and the router, pinned to their source.
+
+kbench reads what those programs write and predicts what they accept, so it holds copies of their
+words and rules. Each row names the module with the copy, the Rust file and the text that must be
+there. A row that fails says which copy to look at again; then change the row as well.
+"""
+from __future__ import annotations
+
+import importlib
+import re
+import string
+import unittest
+from pathlib import Path
+
+from kbench import audit, lifecycle, live, precheck, replies, turns
+
+CLI = "core/src/bin/kastellan-cli/"
+NOTEBOOK = "core/src/scheduler/notebook/"
+AUDIT = "core/src/scheduler/audit.rs"
+CONFIG = "llm-router/src/config.rs"
+
+
+def source(file: str) -> str:
+    return (lifecycle.REPO / file).read_text(encoding="utf-8")
+
+
+def squeezed(text: str) -> str:
+    """One space for any white space, and no comment lines, so that a new layout changes nothing."""
+    return " ".join(re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE).split())
+
+
+def rust(name: str, file: str) -> str:
+    """The text of a string constant in the daemon's source."""
+    text = re.search(r'const {}: &str =\s*"(.*?)";'.format(name), source(file), re.DOTALL).group(1)
+    return re.sub(r"\\\n\s*", "", text)
+
+
+# (module, Rust file, text). The texts are written out here and not taken from the modules, whose copies
+# are compared in the tests below where they have a name.
+MIRRORS = (
+    # What `ask` says, how it ends and what the other commands are called with.
+    ("runner", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
+    ("runner", CLI + "ask.rs", '"--classification-floor" =>'),
+    ("runner", CLI + "main.rs", '"ask" =>'),
+    ("runner", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
+    ("runner", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
+    ("runner", CLI + "tasks.rs", '"cancel"'),
+    ("runner", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
+    ("runner", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
+    ("runner", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
+    ("runner", CLI + "memory_l1.rs", '"--all" =>'),
+    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
+    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
+    # The audit mirror and the rows read from it.
+    ("audit", "core/src/audit_mirror.rs", '"audit-{:04}-{:02}-{:02}.jsonl"'),
+    ("audit", AUDIT, 'pub const ACTION_TASK_RUNNING: &str = "task.running";'),
+    ("audit", AUDIT, 'pub const ACTION_TASK_FINALIZE: &str = "task.finalize";'),
+    ("audit", AUDIT, 'json!({ "task_id": task_id, "lane": lane.as_sql(), "plan_count": plan_count, })'),
+    ("audit", AUDIT, '"task_id": task_id, "lane": lane.as_sql(), "state": state, "plan_count": stats.plan_count, '
+                     '"total_llm_calls": stats.total_llm_calls, "total_dispatch_calls": stats.total_dispatch_calls,'),
+    ("audit", "core/src/scheduler/audit/memory_rows.rs", 'ACTION_L1_PROMOTED: &str = "l1.promoted";'),
+    ("audit", "core/src/scheduler/audit/memory_rows.rs",
+     'ACTION_L1_INJECTION_BLOCKED: &str = "l1.injection_blocked";'),
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'insert(pool, "agent", "plan.formulate", payload)'),
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
+    ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
+    # A task cancelled before it was claimed gets its `task.finalize` row from the CLI.
+    ("audit", "core/src/cli_audit/task.rs", "audit::insert(pool, CLI_AUDIT_ACTOR, ACTION_TASK_FINALIZE, payload)"),
+    ("lifecycle", AUDIT, 'pub const ACTION_REGISTRY_LOADED: &str = "registry.loaded";'),
+    ("lifecycle", "core/src/registry_build.rs", '"worker misconfigured; skipping"'),
+    ("lifecycle", "core/src/workers/mail.rs", 'const TOOL_NAME: &str = "mail";'),
+    ("lifecycle", CONFIG, 'read_env("KASTELLAN_LLM_LOCAL_URL")'),
+    ("lifecycle", CONFIG, 'read_env("KASTELLAN_LLM_GUARD_URL")'),
+    # The live core.
+    ("live", "supervisor/src/specs.rs", 'pub const CORE_SERVICE_NAME: &str = "kastellan-core";'),
+    ("live", "core/src/install/plan.rs", 'bin_dir: home.join(".local/lib/kastellan")'),
+    # The programs and the environment of the instance.
+    ("instance", "core/src/workers/mail.rs", '"kastellan-worker-mail"'),
+    ("instance", "core/src/worker_lifecycle/force_route.rs", '"kastellan-worker-egress-proxy"'),
+    ("pg", "db/src/bin/kastellan-db-init.rs", '"--data-dir" =>'),
+    ("pg", "db/src/bin/kastellan-db-init.rs", '"--bin-dir" =>'),
+    ("pg", "db/src/bin/kastellan-db-init.rs", '"--username" =>'),
+    # How the model is told not to think.
+    ("precheck", CONFIG, '"1" | "true" | "yes" | "on" => true, "0" | "false" | "no" | "off" => false,'),
+    ("precheck", CONFIG, "disable_thinking: true,"),
+    ("precheck", CONFIG, "v.trim().to_ascii_lowercase()"),
+    ("precheck", "llm-router/src/thinking.rs", "#[default] ChatTemplateKwargs,"),
+    ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ChatTemplateKwargs => "chat_template_kwargs",'),
+    ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ReasoningEffort => "reasoning_effort",'),
+    ("precheck", "llm-router/src/thinking.rs", 'pub const REASONING_EFFORT_NONE: &str = "none";'),
+    ("precheck", "llm-router/src/messages.rs", "text.chars().all(|c| c.is_whitespace() || matches!(c, "
+                                               "'\\u{200B}'..='\\u{200D}' | '\\u{2060}' | '\\u{FEFF}'))"),
+    ("precheck", "core/src/prompt_assembly/assemble.rs", 'out.push_str("<base>\\n");'),
+    ("precheck", NOTEBOOK + "sift/router_sorter.rs", "thinking: ThinkingPolicy::Suppress,"),
+    # Which turns may think, and by what they are known.
+    ("turns", NOTEBOOK + "thinking.rs", "TurnKind::Plan | TurnKind::Replan | TurnKind::WriteAnswer => ThinkingPolicy::Allow, "
+                                        "TurnKind::Routine => ThinkingPolicy::RouterDefault, "
+                                        "TurnKind::ForcedAnswer => ThinkingPolicy::Suppress,"),
+    ("turns", NOTEBOOK + "thinking.rs", "if forced_answer { TurnKind::ForcedAnswer } else if write_answer { "
+                                        "TurnKind::WriteAnswer } else if no_steps_yet { TurnKind::Plan } else if "
+                                        "replan_due { TurnKind::Replan } else { TurnKind::Routine }"),
+    ("turns", NOTEBOOK + "render.rs", 'fields.push(("notebook",'),
+    ("turns", NOTEBOOK + "render.rs", 'vec![("steps", arr(steps))]'),
+    ("turns", NOTEBOOK + "render.rs", 'fields.push(("turn_budget",'),
+    ("turns", NOTEBOOK + "render.rs", 'fields.push(("last_failure",'),
+    ("turns", NOTEBOOK + "render.rs", 'fields.push(("blocks",'),
+    ("turns", NOTEBOOK + "render.rs", '&[("directive",'),
+    # How a reply is read.
+    ("replies", "core/src/scheduler/plan_parser.rs", "serde_json::from_str::<T>(raw)"),
+    ("replies", "core/src/scheduler/plan_parser.rs", "raw.find('{')"),
+    ("replies", "core/src/scheduler/plan_parser.rs", "from_str(&raw[start..]).into_iter::<T>()"),
+    ("replies", NOTEBOOK + "reply.rs", 'if top.contains_key("call") || !top.contains_key("tool") || '
+                                       '!top.contains_key("method") {'),
+    ("replies", NOTEBOOK + "reply.rs", "[reply.call.is_some(), reply.answer.is_some(), reply.infeasible.is_some()]"),
+    ("replies", NOTEBOOK + "reply.rs", "call.returns.trim_start().starts_with(super::sift::SIFT_READS_DECISION.trim_end())"),
+    ("replies", NOTEBOOK + "reply.rs", "!call.tool.is_empty() || !call.method.is_empty() || !call.parameters.is_null()"),
+    ("replies", NOTEBOOK + "reply.rs", "call.tool == super::sift::SIFT_TOOL && call.floor_request.is_some()"),
+    ("replies", NOTEBOOK + "sift/sorter.rs", "(Some(Value::Bool(false)), _) => SortReply::No, "
+                                             "(Some(Value::Bool(true)), Some(Value::Object(got))) =>"),
+    ("replies", NOTEBOOK + "sift/sorter.rs", "(Some(Value::Bool(true)), None | Some(Value::Null)) =>"),
+)
+
+# Where each variable the benchmark sets for the daemon or the CLI is read.
+ENV = {
+    "KASTELLAN_DATA_DIR": (CLI + "common.rs", "core/src/main/bootstrap.rs"),
+    "KASTELLAN_STATE_DIR": ("core/src/audit_mirror.rs",),
+    "KASTELLAN_ARTIFACTS_ROOT": ("core/src/workspace.rs",),
+    "KASTELLAN_WORKSPACE_ROOT": ("core/src/workspace.rs",),
+    "KASTELLAN_PROMPTS_DIR": ("core/src/main.rs",),
+    "KASTELLAN_L0_RULES_FILE": ("core/src/main.rs",),
+    "KASTELLAN_PLANNER_MODE": ("core/src/main.rs",),
+    "KASTELLAN_EGRESS_FORCE_ROUTING": ("core/src/worker_lifecycle/force_route.rs",),
+    "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA": ("core/src/worker_lifecycle/force_route.rs",),
+    "KASTELLAN_MAIL_ENDPOINT": ("core/src/workers/mail.rs",),
+    "KASTELLAN_MAIL_TOKEN_FILE": ("core/src/workers/mail.rs",),
+    "KASTELLAN_LLM_LOCAL_URL": (CONFIG,),
+    "KASTELLAN_LLM_LOCAL_MODEL": (CONFIG,),
+    "KASTELLAN_LLM_EMBEDDING_URL": (CONFIG,),
+    "KASTELLAN_LLM_GUARD_URL": (CONFIG,),
+    "KASTELLAN_LLM_DISABLE_THINKING": (CONFIG,),
+    "KASTELLAN_LLM_THINKING_SWITCH": ("llm-router/src/thinking.rs",),
+}
+
+# The daemon's types for a reply: each field's type, "?" before it if the field may be left out.
+STATE, TYPES = NOTEBOOK + "state.rs", "core/src/cassandra/types.rs"
+STRUCTS = {
+    (NOTEBOOK + "reply.rs", "NotebookReply"): {
+        "tick": "?Option<TickSpec>", "steps": "?Option<Vec<StepSpec>>", "call": "?Option<CallSpec>",
+        "answer": "?Option<AnswerSpec>", "infeasible": "?Option<InfeasibleSpec>"},
+    (NOTEBOOK + "reply.rs", "TickSpec"): {
+        "step": "u32", "note": "String", "findings": "?Vec<FindingSpec>", "summary": "String"},
+    (NOTEBOOK + "reply.rs", "CallSpec"): {
+        "step": "u32", "tool": "?String", "method": "?String", "parameters": "?serde_json::Value", "returns": "String",
+        "done_when": "String", "classification": "DataClass", "floor_request": "?Option<DataClass>",
+        "invoke_skill": "?Option<InvokeDirective>"},
+    (NOTEBOOK + "reply.rs", "AnswerSpec"): {
+        "body": "String", "data_ceiling": "?Option<DataClass>", "refused": "?Option<RefusedReason>",
+        "table": "?Option<TableSpec>", "l1_insight": "?Option<String>", "l3_skill": "?Option<L3SkillCandidate>",
+        "python_skill": "?Option<PythonSkillCandidate>"},
+    (NOTEBOOK + "reply.rs", "TableSpec"): {
+        "scrapbook": "Refs", "columns": "?Option<Vec<String>>", "order_by": "?Option<super::sift::table::OrderBy>",
+        "limit": "?Option<usize>"},
+    (NOTEBOOK + "reply.rs", "InfeasibleSpec"): {"reason": "String"},
+    (STATE, "StepSpec"): {"id": "u32", "purpose": "String", "tool": "String", "done_when": "String",
+                          "status": "?Option<serde_json::Value>", "note": "?Option<serde_json::Value>"},
+    (STATE, "FindingSpec"): {"text": "String", "source": "String", "step": "?Option<serde_json::Value>"},
+    (NOTEBOOK + "sift/table.rs", "OrderBy"): {"column": "String", "desc": "?bool"},
+    (TYPES, "InvokeDirective"): {"name": "String", "args": "?BTreeMap<String, String>", "params": "?serde_json::Value"},
+    (TYPES, "RefusedReason"): {"principle": "u8", "reason": "String"},
+}
+
+
+def fields_of(file: str, name: str) -> tuple:
+    """(the fields of a struct as in STRUCTS, whether it refuses a field it does not know)."""
+    head, body = re.search(r"((?:#\[[^\n]*\]\s*)*)pub(?:\(crate\))? struct {} \{{(.*?)\n\}}".format(name),
+                           source(file), re.DOTALL).groups()
+    found = {}
+    for attributes, field, kind in re.findall(r"((?:#\[[^\]]*\] )*)pub (\w+): (.*?),(?= #\[| pub |$)", squeezed(body)):
+        renamed = re.search(r'rename = "(\w+)"', attributes)
+        found[renamed.group(1) if renamed else field] = ("?" if "default" in attributes else "") + kind
+    return found, "deny_unknown_fields" in head
+
+
+class MirrorTest(unittest.TestCase):
+    def test_every_copied_text_is_still_in_its_source(self):
+        for module, file, text in MIRRORS:
+            with self.subTest(module=module, file=file, text=text):
+                self.assertTrue(text in squeezed(source(file)))
+
+    def test_every_module_with_a_copy_names_its_source_in_its_docstring(self):
+        rows = {(module, file) for module, file, _ in MIRRORS}
+        rows |= {("instance", file) for name, files in ENV.items() if "_LLM_" not in name for file in files}
+        for module, file in sorted(rows):
+            with self.subTest(module=module, file=file):
+                self.assertIn(file.rsplit("/", 1)[1], importlib.import_module("kbench." + module).__doc__)
+
+    def test_every_variable_is_read_where_the_table_says(self):
+        for name, files in ENV.items():
+            for file in files:
+                with self.subTest(name=name, file=file):
+                    self.assertIn('"{}"'.format(name), source(file))
+
+    def test_the_table_has_every_variable_kbench_knows(self):
+        used = set()
+        for path in Path(lifecycle.__file__).parent.glob("*.py"):
+            used.update(re.findall(r'"(KASTELLAN_[A-Z0-9_]+[A-Z0-9])"', path.read_text(encoding="utf-8")))
+        self.assertGreater(len(used), 10)
+        self.assertEqual(used - set(ENV), set())
+
+    def test_the_named_copies_are_the_same_as_the_sources(self):
+        self.assertEqual(live.UNIT, rust("CORE_SERVICE_NAME", "supervisor/src/specs.rs") + ".service")
+        self.assertEqual(live._PROGRAM, ".local/lib/kastellan/kastellan")
+        self.assertEqual(set(audit._INSIGHT_ENDINGS), {
+            rust(name, "core/src/scheduler/audit/memory_rows.rs")
+            for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})
+        self.assertEqual(replies._SIFT_TOOL, rust("SIFT_TOOL", NOTEBOOK + "sift/mod.rs"))
+        self.assertEqual(replies._SIFT_READS, rust("SIFT_READS_DECISION", NOTEBOOK + "sift/mod.rs").rstrip())
+        self.assertEqual(precheck._BASE, "<base>\n")
+        self.assertEqual(set(precheck._DIALECTS), {"chat_template_kwargs", "reasoning_effort"})
+        classes = re.search(r"pub enum DataClass \{(.*?)\}", source(TYPES), re.DOTALL).group(1)
+        self.assertEqual(replies._CLASSES, tuple(re.findall(r"\w+", classes)))
+        fields = re.search(r"const CALL_FIELDS: .*? = \[(.*?)\];", source(NOTEBOOK + "reply.rs"), re.DOTALL).group(1)
+        self.assertEqual(replies._CALL_KEYS, tuple(re.findall(r'"(\w+)"', fields)))
+
+    def test_each_directive_begins_as_the_turns_are_told_apart_by(self):
+        for name, file, kind in (("WRITE_ANSWER_DIRECTIVE", "thinking.rs", turns.WRITE_ANSWER),
+                                 ("ANSWER_DIRECTIVE", "run.rs", turns.FORCED_ANSWER)):
+            text = rust(name, NOTEBOOK + file)
+            self.assertEqual([found for head, found in turns._DIRECTIVES.items() if text.startswith(head)], [kind])
+
+    def test_what_counts_as_blank_is_what_rust_calls_white_space_and_the_five_without_width(self):
+        # The Unicode property White_Space, which `char::is_whitespace` is.
+        white = "\t\n\x0b\x0c\r \x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200b)))
+        self.assertEqual(set(precheck._BLANK), set(white) | set("\u200b\u200c\u200d\u2060\ufeff"))
+        self.assertLessEqual(set(string.whitespace), set(white))
+
+    def test_the_types_of_a_reply_have_the_fields_that_are_checked(self):
+        for (file, name), wanted in STRUCTS.items():
+            with self.subTest(name=name):
+                found, strict = fields_of(file, name)
+                self.assertEqual(found, wanted)
+                self.assertEqual(strict, name != "RefusedReason")
+
+    def test_the_daemon_ends_a_task_in_the_order_the_clean_up_relies_on(self):
+        """`task.finalize`, then what the insight became, then the task's directory; one task at a time."""
+        text = squeezed(source("core/src/scheduler/runner.rs"))
+        places = [text.index(part) for part in (
+            "ACTION_TASK_RUNNING, claimed.id, claimed.lane", "let Some(final_state) = result.outcome.final_state() else",
+            "write_finalize_row(pool, &claimed,", "write_l1_promoted_row(pool,",
+            "if let Some(dir) = task_out_dir { let _ = std::fs::remove_dir(&dir); }")]
+        self.assertEqual(places, sorted(places))
+
+    def test_ask_ends_with_0_when_its_task_waits_and_with_1_when_it_lost_it(self):
+        text = squeezed(source(CLI + "ask.rs"))
+        waits = text[text.index('Some("task.awaiting_operator") =>'):text.index('Some("task.finished") =>')]
+        self.assertEqual(re.findall(r"ExitCode::from\((\d+)\)", waits), ["0"])
+        lost = text[text.index("if failures > FOLLOW_RETRIES {"):]
+        self.assertEqual(re.search(r"ExitCode::from\((\d+)\)", lost).group(1), "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,13 @@
-"""Reading the daemon's audit mirror: one JSON object a line, one file per UTC day."""
+"""Reading the daemon's audit mirror: one JSON object a line, one file per UTC day.
+
+This follows Rust code (paths under `core/src/`; `tests/test_mirrors.py` pins the words):
+
+- `audit_mirror.rs`: the files' names;
+- `scheduler/audit.rs`, `scheduler/audit/memory_rows.rs`, `scheduler/inner_loop_audit.rs`: the actions and payloads;
+- `tool_host/post_process.rs`: the actor of a tool's row;
+- `scheduler/runner.rs`: the order in which a lane ends one task and begins the next;
+- `cli_audit/task.rs`: the rows of a task cancelled before it began.
+"""
 from __future__ import annotations
 
 import json

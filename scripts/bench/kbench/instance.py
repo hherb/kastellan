@@ -3,6 +3,11 @@
 The operator's live instance runs on the same machine, so what would mix the two is refused:
 a home or a results directory among the live ones, a setting that names another instance, a
 signal to a process this tool did not start. Starting and stopping are in `lifecycle`.
+
+The names of programs and variables are the daemon's (`tests/test_mirrors.py` pins them). Under `core/src/`:
+`workspace.rs`, `audit_mirror.rs`, `main.rs`, `main/bootstrap.rs`, `workers/mail.rs`,
+`worker_lifecycle/force_route.rs`, and `bin/kastellan-cli/common.rs` for the CLI. The live directories
+follow `workers/interpreter_deps/root.rs`.
 """
 from __future__ import annotations
 

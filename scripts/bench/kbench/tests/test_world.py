@@ -8,6 +8,8 @@ import io
 import json
 import mailbox
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -191,6 +193,18 @@ class GenerateTest(unittest.TestCase):
             (GENERATOR_VERSION, manifest["sha256"]), PINNED,
             "The generator writes other bytes than when this was pinned. If a version of it is in use, raise "
             "GENERATOR_VERSION in kbench/__init__.py; then pin the new version and digests here.")
+
+    def test_another_process_with_another_hash_seed_writes_the_same_bytes(self):
+        """Python orders a set of texts differently from one process to the next, unless PYTHONHASHSEED is set."""
+        script = ("import sys; from datetime import date; from pathlib import Path; from kbench import world; "
+                  "world.generate(11, date(2026, 12, 22), Path(sys.argv[1]), {})".format(SIZE))
+        for hash_seed in ("0", "7"):
+            out = temp(self) / "world"
+            subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=120,
+                           cwd=str(Path(world.__file__).resolve().parents[1]),
+                           env=dict(os.environ, PYTHONHASHSEED=hash_seed))
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["sha256"], PINNED[1], hash_seed)
 
     def test_verify_is_clean_and_catches_a_tampered_mbox(self):
         out, _ = made(self)

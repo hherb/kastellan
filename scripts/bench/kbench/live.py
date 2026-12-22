@@ -3,6 +3,8 @@
 `run` is `subprocess.run`-shaped; every command goes through it. The config directory is read by
 `stop`, when it does stop the core, and by `restore`, to compare: only to hash its files, and no
 content is kept or reported. Whether the core is active is asked without looking there.
+
+The unit's name is from `supervisor/src/specs.rs`, the daemon's place from `core/src/install/plan.rs`.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ _TIMEOUT_S = 20
 RECORD = "live.json"
 # A unit on its way up is one to stop and to bring back.
 _UP = ("active", "activating", "reloading")
-# Where `core/src/install/plan.rs` puts the daemon, relative to HOME.
+# The installed daemon, relative to HOME.
 _PROGRAM = ".local/lib/kastellan/kastellan"
 # A core that crashes at every start is active for a moment too: it is back once it is still the same
 # process after this many seconds.

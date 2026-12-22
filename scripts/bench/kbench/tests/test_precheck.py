@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import socket
 import tempfile
 import threading
@@ -19,6 +18,7 @@ from unittest import mock
 
 from kbench import __main__, instance, precheck, turns
 from kbench.precheck import check_reply, classify, to_fixture, unclean
+from kbench.tests.test_mirrors import NOTEBOOK, rust
 
 FIXTURES_EXPECTED = 6
 
@@ -59,13 +59,6 @@ def planner(user=turn()):
 
 
 EFFORT, KWARGS = {"reasoning_effort": "none"}, {"chat_template_kwargs": {"enable_thinking": False}}
-
-
-def rust(name, file):
-    """The text of a constant in the daemon's source."""
-    source = (precheck.PROMPTS.parent / "core" / "src" / "scheduler" / "notebook" / file).read_text(encoding="utf-8")
-    text = re.search(r'const {}: &str = "(.*?)";'.format(name), source, re.DOTALL).group(1)
-    return re.sub(r"\\\n\s*", "", text)
 
 
 def with_finish(reply, reason):
@@ -258,7 +251,7 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": off}, body), {}, captured)
 
     def test_the_turns_that_may_think_get_no_key(self):
-        write_answer = rust("WRITE_ANSWER_DIRECTIVE", "thinking.rs")
+        write_answer = rust("WRITE_ANSWER_DIRECTIVE", NOTEBOOK + "thinking.rs")
         for name, user in (
                 ("plan", turn()),
                 ("replan", turn("failed", "pending", last_failure={"step": 1, "result": {}})),
@@ -271,7 +264,7 @@ class RunTest(unittest.TestCase):
     def test_the_turns_that_never_think_get_the_key_also_with_suppression_off(self):
         asked_again = planner(ROUTINE)
         asked_again["messages"] += [{"role": "assistant", "content": "x"}, {"role": "user", "content": "again"}]
-        forced = planner(turn("pending", turn_budget={"directive": rust("ANSWER_DIRECTIVE", "run.rs")}))
+        forced = planner(turn("pending", turn_budget={"directive": rust("ANSWER_DIRECTIVE", NOTEBOOK + "run.rs")}))
         for name, body in (("re-ask", asked_again), ("forced answer", forced)):
             self.assertEqual(turns.kind_of(body), name)
             self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": "0"}, body), KWARGS)

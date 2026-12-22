@@ -46,6 +46,17 @@ class SyntaxTest(unittest.TestCase):
             if src.strip():
                 self.assertIn("from __future__ import annotations", src, path)
 
+    def test_the_walker_finds_every_banned_name(self):
+        bad = ["import " + name for name in sorted(BANNED_MODULES)] \
+            + ["from {} import x".format(name) for name in sorted(BANNED_MODULES)] \
+            + ["x.{}()".format(name) for name in sorted(BANNED_CALLS)] \
+            + ["{}(x)".format(name) for name in sorted(BANNED_CALLS | BANNED_BUILTINS)]
+        for line in bad + ["import os, random", "import time as t", "from random import choice",
+                           "a = [hash(b) for b in c]", "datetime.datetime.now().date()"]:
+            self.assertEqual(len(nondeterminism(ast.parse("def f():\n    " + line))), 1, line)
+        fine = "from .rng import Stream\nimport hashlib\nx.hash()\nrandom = now = 1\ns.choice(random)"
+        self.assertEqual(nondeterminism(ast.parse(fine)), [])
+
     def test_generator_modules_import_no_source_of_nondeterminism(self):
         checked = []
         for name in GENERATOR_MODULES:

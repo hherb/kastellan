@@ -2,6 +2,10 @@
 
 A run directory holds `run.json`, one record per question in `answers/` and the question's raw
 audit rows in `audit/`. It is all `score` needs: it can be scored after the instance is gone.
+
+The commands, what they print and their exit statuses are those of `main.rs`, `ask.rs`, `tasks.rs` and
+`memory_l1.rs` in `core/src/bin/kastellan-cli/`; what the daemon does at the end of a task is in
+`core/src/scheduler/runner.rs`. `tests/test_mirrors.py` pins them.
 """
 from __future__ import annotations
 
