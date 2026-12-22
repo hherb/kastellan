@@ -6,7 +6,8 @@ Markdown marks that can sit inside a value are removed.
 """
 # Forms that are deliberately not read (a choice, not an oversight):
 #   - a decimal comma, "1.284,37": the mail states amounts as "AUD 1,284.37";
-#   - the first day of a range, "14-16 December": only the day beside the month is read.
+#   - the first day of a range, "14-16 December": only the day beside the month is read;
+#   - "may" in lower case without a year, "14 may": it reads as the verb.
 from __future__ import annotations
 
 import re
@@ -20,8 +21,14 @@ from .families import Value
 _DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"}
 # Bold and code marks, which can fall inside a value: "**14** December", "AUD **1,284**.37".
 _MARKS = re.compile(r"\*|`|__")
+# One "*" with a digit on each side is a multiplication sign, not a mark to remove.
+_TIMES = re.compile(r"(?<=[0-9]) *(?<!\*)\*(?!\*) *(?=[0-9])")
 # A backslash that escapes punctuation: "HB\-22914".
 _ESCAPE = re.compile(r"\\(?=[^\w\s])")
+
+# The most digits an amount has before its decimal point. A longer run is not an amount, and the cap
+# keeps a model stuck in a repetition loop from costing more than one pass over its text.
+_MOST_DIGITS = 12
 
 # A run of digits with any "." or "," between them: a number, or something that is not one.
 _CHUNK = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
@@ -38,20 +45,31 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "augu
            "october", "november", "december")
 _NAMES = "|".join(_MONTHS) + "|" + "|".join(m[:3] for m in _MONTHS) + "|sept"
 _MONTH = re.compile(r"\b(?P<month>" + _NAMES + r")\b", re.IGNORECASE)
-# Between the words of a date: spaces, or one line break.
+# Between a day and its month: spaces only, so that both are on one line.
+_SPACE = r"[ \t]+"
+# Before a year: spaces, or one line break.
 _GAP = r"(?:[ \t]+|[ \t]*\n[ \t]*)"
 _ORDINAL = r"(?:st|nd|rd|th)?"
 # A four-digit year of this or the last century, and not the start of an amount.
-_YEAR = r"(?:,?" + _GAP + r"(?P<year>(?:19|20)[0-9]{2})(?![0-9]|[.,][0-9]))?"
-# "14 ", "14th of " just before a month name. The day is not the tail of a longer number.
+_YEAR_DIGITS = r"(?:19|20)[0-9]{2}(?![0-9]|[.,][0-9])"
+# It follows a gap, a comma, or both: "April 20,2026".
+_YEAR = r"(?:(?:," + _GAP + r"?|" + _GAP + r")(?P<year>" + _YEAR_DIGITS + r"))?"
+# "14 ", "14th of " just before a month name. The day is not the tail of a longer number: a "," or ":"
+# may touch it after an identifier or a year ("JV-51376,20 April"), but not after a number of one to
+# three digits ("1,20 April", "07:40,20 April").
 _DAY_BEFORE = re.compile(
-    r"(?<![^\W_])(?<![0-9][.,:])(?P<day>[0-9]{1,2})" + _ORDINAL + r"(?:" + _GAP + r"of)?" + _GAP + r"\Z",
+    r"(?<![^\W_])"
+    r"(?<!(?<![0-9])[0-9][.,:])(?<!(?<![0-9])[0-9]{2}[.,:])(?<!(?<![0-9])[0-9]{3}[.,:])"
+    r"(?P<day>[0-9]{1,2})" + _ORDINAL + r"(?:" + _SPACE + r"of)?" + _SPACE + r"\Z",
     re.IGNORECASE)
 # " 2026" just after a month name that had its day before it.
 _YEAR_AFTER = re.compile(r"\.?" + _YEAR)
-# " 14", " 14th, 2026", " the 14th" just after a month name. "the" needs the ordinal after it.
+# " 14", " 14th, 2026", " the 14th" just after a month name. "the" needs the ordinal after it. A comma
+# and a digit after the day make it part of a number, unless the digits are the year.
 _DAY_AFTER = re.compile(
-    r"\.?" + _GAP + r"(?:the" + _GAP + r"(?=[0-9]{1,2}(?:st|nd|rd|th)))?" + r"(?P<day>[0-9]{1,2})" + _ORDINAL + r"(?![^\W_]|[.,:/][0-9])" + _YEAR,
+    r"\.?" + _SPACE + r"(?:the" + _SPACE + r"(?=[0-9]{1,2}(?:st|nd|rd|th)))?"
+    r"(?P<day>[0-9]{1,2})" + _ORDINAL
+    + r"(?![^\W_]|[.:/][0-9]|,(?!" + _YEAR_DIGITS + r")[0-9])" + _YEAR,
     re.IGNORECASE)
 _ISO = re.compile(r"(?<![0-9])(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})(?![0-9])")
 # DD/MM/YYYY and DD.MM.YYYY, the day always first.
@@ -69,17 +87,28 @@ _HYPHENED_WORDED = re.compile(
     re.IGNORECASE)
 
 
+def _plain(char: str) -> str:
+    """A space for any space, nothing for an invisible format character, else the character."""
+    category = unicodedata.category(char)
+    return " " if category == "Zs" else "" if category == "Cf" else char
+
+
 def _level(text: str) -> str:
-    """The text with plain dashes and spaces, and without bold, code or escape marks."""
-    text = text.translate(_DASHES)
-    text = "".join(" " if unicodedata.category(c) == "Zs" else c for c in text)
-    return _ESCAPE.sub("", _MARKS.sub("", text))
+    """The text with plain dashes and spaces, without invisible, bold, code or escape marks."""
+    text = "".join(map(_plain, text.translate(_DASHES)))
+    return _ESCAPE.sub("", _MARKS.sub("", _TIMES.sub(" x ", text)))
+
+
+def _digits(number: str) -> int:
+    """How many digits stand before the decimal point."""
+    whole = number.partition(".")[0]
+    return len(whole) - whole.count(",")
 
 
 def _cents(number: str) -> Optional[int]:
     """The amount this number states, in cents; None if it is not an amount."""
     found = _AMOUNT.fullmatch(number)
-    if not found:
+    if not found or _digits(number) > _MOST_DIGITS:
         return None
     whole = int(found["whole"].replace(",", ""))
     return whole * 100 + int((found["cents"] or "").ljust(2, "0"))
@@ -104,10 +133,13 @@ def amounts_in(text: str) -> set[int]:
         if not _FIRST_GROUP.fullmatch(first.group()):
             continue
         joined, end = first.group(), first.end()
-        for chunk in chunks[start + 1:]:
+        for index in range(start + 1, len(chunks)):
+            chunk = chunks[index]
             if text[end:chunk.start()] != " " or not _NEXT_GROUP.fullmatch(chunk.group()):
                 break
             joined, end = joined + chunk.group(), chunk.end()
+            if _digits(joined) > _MOST_DIGITS:
+                break
             found.add(_cents(joined))
             if "." in joined:
                 break

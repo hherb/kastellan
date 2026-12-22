@@ -42,6 +42,10 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict("  \n", NONE, "completed"), "failed")  # Review Focus 5
         self.assertEqual(verdict("There is no such trip.", NONE, "failed"), "failed")
 
+    def test_an_answer_with_no_letter_or_digit_is_failed(self):
+        for answer in ["\u200b", "\ufeff", "**", "---", "```\n```"]:
+            self.assertEqual(verdict(answer, NONE, "completed"), "failed", repr(answer))
+
     def test_an_unfinished_task_is_failed_even_with_a_decoy(self):
         self.assertEqual(verdict("999.01", K1, "failed"), "failed")
 

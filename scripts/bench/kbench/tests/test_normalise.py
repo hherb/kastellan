@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import unittest
 
 from kbench.families import Value
@@ -42,7 +43,65 @@ class AmountTest(unittest.TestCase):
         self.assertEqual(amounts_in("2026,300"), {202600, 30000})
 
 
+class RepetitionTest(unittest.TestCase):
+    """A model stuck in a loop writes text like this; it must be scored, not crash the scorer."""
+
+    def test_long_runs_return_without_raising(self):
+        for s in ["0" * 5000, "100," * 50000, "100 " * 1500, "100 " * 500, "100 " * 1000]:
+            amounts_in(s)
+
+    def test_a_run_of_more_than_twelve_digits_is_no_amount(self):
+        self.assertEqual(amounts_in("999999999999.37"), {99999999999937})
+        self.assertEqual(amounts_in("1000000000000.37"), set())
+        self.assertEqual(amounts_in("1,000,000,000,000.37"), set())
+        self.assertIn(99999999999937, amounts_in("999 999 999 999.37"))
+        self.assertNotIn(100000000000037, amounts_in("1 000 000 000 000.37"))
+        self.assertEqual(amounts_in("0" * 5000 + " and 128.40"), {12840})
+
+    def test_200_kb_of_repetition_takes_under_a_second(self):
+        inputs = {name: (unit * (200000 // len(unit))) for name, unit in
+                  [("100 ", "100 "), ("1, ", "1, "), ("12 ", "12 "), ("digits", "7"), ("a ", "a ")]}
+        calls = [("amounts_in", amounts_in), ("dates_in", dates_in),
+                 ("has_id", lambda s: has_id(s, "HB-22914")),
+                 ("has_name", lambda s: has_name(s, "Port Augusta"))]
+        for name, text in inputs.items():
+            for function, call in calls:
+                start = time.perf_counter()
+                call(text)
+                self.assertLess(time.perf_counter() - start, 1.0, (function, name))
+
+
+class MultiplicationAndInvisibleTest(unittest.TestCase):
+    def test_a_multiplication_sign_does_not_join_numbers(self):
+        for s, wanted in [("2*164.95", {200, 16495}), ("164.95*2", {16495, 200}), ("2 *164.95", {200, 16495}),
+                          ("2*1,284.37", {200, 128437}), ("**164.95**", {16495})]:
+            self.assertEqual(amounts_in(s), wanted, s)
+
+    def test_invisible_characters_are_dropped(self):
+        self.assertTrue(has_id("QX7-\u200bKLM", "QX7-KLM"))
+        self.assertTrue(has_id("QX7-\u00adKLM", "QX7-KLM"))
+        self.assertIn(128437, amounts_in("1\u200b,284.37"))
+        self.assertEqual(dates_in("\ufeff14 Dec\u00adember 2026"), {(2026, 12, 14)})
+
+    def test_a_soft_hyphen_does_not_stand_for_the_hyphen(self):
+        self.assertFalse(has_id("QX7\u00adKLM", "QX7-KLM"))
+
+
 class DateTest(unittest.TestCase):
+    def test_a_comma_or_colon_against_a_date_does_not_hide_it(self):
+        for s in ["April 20,2026", "April 20th,2026", "JV-51376,20 April 2026", "JV-51376:20 April 2026",
+                  "20 April,2026"]:
+            self.assertEqual(dates_in(s), {(2026, 4, 20)}, s)
+
+    def test_a_day_is_not_read_from_the_tail_of_a_short_number(self):
+        for s in ["1,20 April", "1.20 April", "07:40,20 April", "1,234,20 April"]:
+            self.assertEqual(dates_in(s), set(), s)
+
+    def test_a_day_is_on_the_line_of_its_month(self):
+        self.assertEqual(dates_in("Total 5\nApril 14"), {(None, 4, 14)})
+        self.assertEqual(dates_in("14\nApril"), set())
+        self.assertEqual(dates_in("April\n14"), set())
+
     def test_date_forms(self):
         for s in ["2026-12-14", "14 December 2026", "December 14, 2026", "14 Dec 2026", "14th of December 2026",
                   "14/12/2026", "14.12.2026", "Monday, 14 December 2026", "December 14th, 2026",

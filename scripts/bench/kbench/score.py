@@ -13,7 +13,8 @@ def verdict(answer: str, key: Key, state: str) -> str:
     `state` is the task's final state. A key with neither required values nor items is the
     question that has no answer: stating no decoy is right.
     """
-    if state != "completed" or not answer.strip():
+    # Blank is no letter and no digit: spaces, invisible characters and bare marks say nothing.
+    if state != "completed" or not any(c.isalnum() for c in answer):
         return "failed"
     if any(states(answer, value) for value in key.decoys):
         return "wrong"
