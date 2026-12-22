@@ -276,7 +276,7 @@ pub fn check(venv_dir: &Path) -> Freshness {
 /// Every compared file under `root/<input>` for each input, keyed by its path
 /// relative to `root`. An input missing under `root` contributes nothing, so it
 /// shows up in [`differing`] as present on one side only.
-fn read_inputs(root: &Path, inputs: &[OsString]) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+pub fn read_inputs(root: &Path, inputs: &[OsString]) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut files = BTreeMap::new();
     for input in inputs {
         collect(root, Path::new(input), &mut files)?;

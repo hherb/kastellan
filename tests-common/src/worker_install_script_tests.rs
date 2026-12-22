@@ -20,6 +20,16 @@ const SCRIPTS: [&str; 2] = [
     "scripts/workers/browser-driver/install.sh",
 ];
 
+/// The script the gliner `install.sh` calls to build the daemon's venv. The
+/// e2e that boots the installed shape calls it too (issue 1088).
+const GLINER_BUILD: &str = "scripts/workers/gliner-relex/build-daemon-venv.sh";
+
+/// A script's source, read from the workspace.
+fn read_script(script: &str) -> String {
+    let path = workspace_root().join(script);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
 /// What is wrong with a script's root, or `None`. Pure, so the control below
 /// can feed it a planted violation. Comments are stripped first: both scripts
 /// name the variable in one to say why they do not read it.
@@ -50,12 +60,14 @@ fn install_scripts_take_their_root_from_home_not_the_cluster_variable() {
 fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
     use kastellan_core::workers::gliner_relex::resolve_env;
 
-    let path = workspace_root().join(SCRIPTS[0]);
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     // Continuation lines joined, so a command reads as one line whatever its
     // indentation.
-    let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
+    let joined = |script: &str| -> String {
+        code_body(&read_script(script)).split("\\\n").map(str::trim_start).collect()
+    };
+    // `install.sh` picks the paths; the build script it calls makes the venv
+    // there. Read apart, so neither can satisfy the other's pins.
+    let (install, build) = (joined(SCRIPTS[0]), joined(GLINER_BUILD));
     let share = assets_dir_for(Path::new("$HOME"));
     // A default path, spelled the way the script spells it.
     let spelled =
@@ -83,16 +95,24 @@ fn the_gliner_script_writes_the_paths_the_daemon_defaults_to() {
         let venv_default = venv_default.trim_matches('"');
         for want in [
             format!("VENV_DIR=\"${{KASTELLAN_GLINER_RELEX_VENV_DIR:-{venv_default}}}\""),
-            "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"".to_string(),
-            // Without these the jail cannot import the worker, or a re-run
-            // keeps the old copy of its code.
-            "--no-editable --reinstall-package kastellan-worker-gliner-relex".to_string(),
+            // The build script gets that path.
+            "build-daemon-venv.sh\" \"$VENV_DIR\"".to_string(),
             format!("WEIGHTS_DIR={}", spelled(env.weights_dir.parent().unwrap())),
             // One string, so swapping two models' targets fails too.
             format!("download {model} --local-dir \"$WEIGHTS_DIR/{snapshot}\""),
         ] {
-            assert!(code.contains(&want), "install.sh has no `{want}`");
+            assert!(install.contains(&want), "{} has no `{want}`", SCRIPTS[0]);
         }
+    }
+    for want in [
+        // It builds at the path it is given and nowhere else.
+        "VENV_DIR=\"$1\"",
+        "UV_PROJECT_ENVIRONMENT=\"$VENV_DIR\"",
+        // Without these the jail cannot import the worker, or a re-run keeps
+        // the old copy of its code.
+        "--no-editable --reinstall-package kastellan-worker-gliner-relex",
+    ] {
+        assert!(build.contains(want), "{GLINER_BUILD} has no `{want}`");
     }
 }
 
@@ -191,17 +211,15 @@ fn a_venv_stamped_by_the_script_reads_fresh_until_its_checkout_changes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Each `install.sh` snapshots the inputs listed here before building the
-/// daemon's venv from them, and commits the stamp after the build (issue 1087).
+/// Each script that builds a daemon venv snapshots the inputs listed here
+/// before the build, and commits the stamp after it (issue 1087).
 #[test]
 fn each_install_script_snapshots_before_building_and_stamps_after() {
     for (script, inputs, built_by) in [
-        (SCRIPTS[0], "src pyproject.toml uv.lock", "--no-editable"),
+        (GLINER_BUILD, "src pyproject.toml uv.lock", "--no-editable"),
         (SCRIPTS[1], "src pyproject.toml requirements.lock", "--require-hashes"),
     ] {
-        let path = workspace_root().join(script);
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let source = read_script(script);
         let code: String = code_body(&source).split("\\\n").map(str::trim_start).collect();
         let find = |needle: &str| {
             code.find(needle).unwrap_or_else(|| panic!("{script} has no `{needle}`"))
@@ -216,11 +234,17 @@ fn each_install_script_snapshots_before_building_and_stamps_after() {
     }
 }
 
-/// Run the real gliner `install.sh` in a fake checkout at `repo`, with stub
-/// `uv`/`hf` on `PATH` and `KASTELLAN_GLINER_RELEX_VENV_DIR=override_dir`; its
-/// exit code and stderr. The stub `uv sync` without `UV_PROJECT_ENVIRONMENT`
-/// writes the checkout's venv as uv does, editable (PEP 610); with it, nothing.
-fn run_gliner_install(repo: &Path, override_dir: &str) -> (Option<i32>, String) {
+/// Run `script` (the real gliner `install.sh`, or the build script it calls)
+/// in a fake checkout at `repo`, with stub `uv`/`hf` on `PATH`, `args`, and
+/// `KASTELLAN_GLINER_RELEX_VENV_DIR=override_dir`; its exit code and stderr.
+/// The stub `uv sync` without `UV_PROJECT_ENVIRONMENT` writes the checkout's
+/// venv as uv does, editable (PEP 610); with it, nothing.
+fn run_gliner_script(
+    script: &Path,
+    args: &[&str],
+    repo: &Path,
+    override_dir: &str,
+) -> (Option<i32>, String) {
     let bin = repo.join("stub-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let uv = r#"#!/bin/sh
@@ -235,7 +259,8 @@ mkdir -p "$d" && printf '%s' '{"url":"file:///co","dir_info":{"editable":true}}'
     }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let out = std::process::Command::new("bash")
-        .arg(workspace_root().join(SCRIPTS[0]))
+        .arg(script)
+        .args(args)
         .current_dir(repo)
         .env("PATH", path)
         .env("HOME", repo.join("home"))
@@ -258,12 +283,13 @@ fn the_gliner_script_refuses_an_editable_or_relative_override() {
     for input in ["src/w.py", "pyproject.toml", "uv.lock"] {
         std::fs::write(worker.join(input), "x\n").unwrap();
     }
-    std::fs::create_dir_all(repo.join("scripts/workers")).unwrap();
-    std::fs::copy(
-        workspace_root().join("scripts/workers/stamp-venv-source.sh"),
-        repo.join("scripts/workers/stamp-venv-source.sh"),
-    )
-    .unwrap();
+    // The build script `install.sh` calls and the stamp script that one calls,
+    // at the paths they are called by. The build script takes its checkout from
+    // where it sits: this fake one.
+    std::fs::create_dir_all(repo.join("scripts/workers/gliner-relex")).unwrap();
+    for script in ["scripts/workers/stamp-venv-source.sh", GLINER_BUILD] {
+        std::fs::copy(workspace_root().join(script), repo.join(script)).unwrap();
+    }
     assert!(std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(&repo)
@@ -277,20 +303,31 @@ fn the_gliner_script_refuses_an_editable_or_relative_override() {
     std::fs::write(info.join("direct_url.json"), r#"{"dir_info": {"editable": true}, "url": "x"}"#)
         .unwrap();
     std::os::unix::fs::symlink(&other, tmp.join("link")).unwrap();
+    // A venv whose flag cannot be read (a dir in the file's place, which fails
+    // for root too) does not say it is safe to rebuild.
+    let unreadable = tmp.join("unreadable-venv");
+    let dist = "lib/python3.11/site-packages/kastellan_worker_gliner_relex-0.0.1.dist-info";
+    std::fs::create_dir_all(unreadable.join(dist).join("direct_url.json")).unwrap();
 
     let own = worker.join(".venv");
     for (override_dir, code, says) in [
         (own.display().to_string(), 1, "holds an editable install"),
         (tmp.join("link").display().to_string(), 1, "holds an editable install"),
+        (unreadable.display().to_string(), 1, "cannot tell whether"),
         ("rel/.venv".to_string(), 1, "must be an absolute path"),
         (" ".to_string(), 1, "must be an absolute path"),
         // Control: a fresh dir passes both checks and reaches the build, which
         // the stub leaves without a shim.
         (tmp.join("daemon-venv").display().to_string(), 2, "console-script shim not found"),
     ] {
-        let (got, stderr) = run_gliner_install(&repo, &override_dir);
+        let install = workspace_root().join(SCRIPTS[0]);
+        let (got, stderr) = run_gliner_script(&install, &[], &repo, &override_dir);
         assert_eq!(got, Some(code), "override {override_dir:?}: {stderr}");
         assert!(stderr.contains(says), "override {override_dir:?}: {stderr}");
     }
+    // The build script's own check, for a caller other than `install.sh`.
+    let (got, stderr) = run_gliner_script(&repo.join(GLINER_BUILD), &["rel/.venv"], &repo, "");
+    assert_eq!(got, Some(1), "{stderr}");
+    assert!(stderr.contains("<venv_dir> must be an absolute path"), "{stderr}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
