@@ -53,7 +53,7 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 | --- | --- |
 | `generate --seed N` | Writes the world: two mbox files, the facts, the questions with their keys, a manifest. Under a second. |
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
-| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox. About seven minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
+| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
 | `run --size quick` | Asks the questions, one at a time. `quick` is three mail questions, `all` is every question of the split. |
 | `score [RUN_DIR]` | Writes `report.md` and `report.json` into the run directory (default: the newest run) and prints the report. Needs no running instance. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
@@ -85,6 +85,10 @@ the live data, or another run at work.
   skipped.
 - `--no-precheck` (`bench`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
+
+**Seed 900001 is a development seed. Never score a model on it.** The committed pre-check requests were recorded
+from its world and hold its `dev` questions and findings from its mail, so a model may have seen them. Any seed whose
+questions, answers or mail become public is spent in the same way.
 
 **Exit codes:** 0 done; 1 something failed, or the report is not valid; 2 refused, nothing was started or stopped; 130
 interrupted. A low score is still exit 0. One exception: if `run` refuses inside `bench` after `up`, `bench` exits 2 as
@@ -136,7 +140,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g1`: seed, anchor, messages, generator version |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g2`: seed, anchor, messages, generator version |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
@@ -162,11 +166,18 @@ the world's `questions.json`. The report holds neither.
 | partial | 0.5 | a list with at least half of its items and no wrong one |
 | incomplete | 0 | nothing wrong is stated, but something required is missing |
 | failed | 0 | the task did not complete, or the answer is empty |
-| wrong | −0.5 | a value from the question's list of wrong ones is stated, whatever else is there |
+| wrong | −0.5 | a wrong value is stated, whatever else is there |
 
-A wrong value counts even if the answer names it only to reject it, because no wording is read. That is why every
-question ends by asking for the answer alone. A wrong value that is not on the question's list is not noticed as such;
-the answer is then `incomplete`, since the required value is missing.
+A wrong value is one of two things: a value on the question's list of wrong ones, or, where the question is about
+invoice numbers or booking references, **any** invoice number or booking reference that is not part of the right
+answer, invented ones included. Another wrong value, an amount that is on no list for example, is not noticed as such;
+the answer is then `incomplete` if the required value is missing.
+
+**A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
+wording is read. That is why every question ends by asking for the answer alone.
+
+One question family has no answer in the mailbox. An answer that names nothing is `right` there only if the task made
+at least one tool call; without one it is `incomplete`, because nobody can know that without a look.
 
 **Planner calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
 items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
@@ -174,14 +185,17 @@ items and is **not** in that number; look for `sorter_calls` in the `sift.finish
 **Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
 core was running, or was found running at the end of a run that had stopped it, so times are not comparable; that
 this could not be found out; that requests went through the tap; that the clean-up of the agent's
-own L1 memory before a question could not be confirmed, so an earlier question may have influenced it.
+own L1 memory before a question could not be confirmed, so an earlier question may have influenced it; that the run does not say which questions it
+was asked from (runs on a world of generator version 1).
 
 **A failure of the instance is not a verdict.** If the daemon or Postgres goes away while a question is asked, or `ask`
 loses track of its task, the run stops (exit 1) and the question gets no record. `--resume` asks it again.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
-question, no task completed, the instance held another world, or the world's questions cannot be read. Do not quote
-its numbers.
+question, no task completed, the instance held another world, or the world's questions cannot be read or are not the
+ones the run was asked from. Do not quote its numbers.
+
+**Compare only runs of the same generator version** (the `g` in the world's name). Another version is another mailbox.
 
 Three questions tell you whether something is broken. They do not rank two models.
 
@@ -196,7 +210,9 @@ scripts/bench/kbench/kbench status
 says `PROBLEM`. Afterwards `status` should show `not running` four times, `world: none` and `live core: active`.
 
 - Ctrl-C, SIGTERM and a closed terminal are handled: `bench` stops the instance by itself, and interrupts wait while
-  it does. Only SIGKILL or a power cut leaves things running. Never use `kill -9` on it.
+  it does. Only SIGKILL or a power cut leaves things running. Never use `kill -9` on it. This has been tested with
+  fakes only, never by interrupting a real run (see the
+  [note](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md)).
 - **"the live core was stopped by kbench and is not back yet …"** as the last line of any `up`, `down`, `bench` or
   `status` means just that. After a successful `up --stop-live` it is expected. Otherwise run `kbench down`. The timer
   starts the live core after ten hours in any case, but it does not stop the benchmark. `status` names the timer
@@ -224,7 +240,7 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
   reply of the wrong shape is asked for once more. It cannot check what depends on the task (whether a named step
   exists), and it says nothing about whether an answer is right. Its requests were recorded on one host; the model
   name and the thinking switch are replaced by this host's, any other host-specific field would not be.
-- **`--resume`** refuses if the model, live mode, tap, settings, binaries or prompts changed. It cannot notice a
+- **`--resume`** refuses if the questions, model, live mode, tap, settings, binaries or prompts changed. It cannot notice a
   changed credential, because credentials are masked on both sides.
 - **Not everything here has been run for real.** As of 2026-12-22, `--stop-live` is among the things that have not; the
   [note](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md) has the list.

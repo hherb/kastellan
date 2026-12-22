@@ -299,7 +299,7 @@ def setup(p, world_dir: Path, run, env: Mapping[str, str], cluster=None, say=pri
                         "--kind", "mbox")
             say("{}: {}".format(box, counts.strip()))
         lm("extract-backfill", "--no-progress")
-        say("embedding; about six minutes for 5000 messages")
+        say("embedding; about nine minutes for 5000 messages")
         lm("embed-backfill", "--no-progress")
 
     status = parse_status(lm("search-status"))

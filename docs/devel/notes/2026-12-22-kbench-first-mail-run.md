@@ -11,6 +11,11 @@ an isolated Kastellan with a generated mailbox, asked three questions, scored th
 is valid, each verdict holds up when read by eye, and the live agent was not touched. The model got one of three.
 In a run of the same three questions two hours earlier it got two, so a single quick run cannot rank models.
 
+**What follows up to "Not proven" describes that first run, on a world of generator version 1.** The generator and the
+scoring were changed the same day; see
+["After the whole-branch review"](#after-the-whole-branch-review-generator-version-2) for what and why, and for the run
+with version 2. The two do not compare.
+
 Keys and answers for this seed are left out on purpose: this note is public and seed 11 will be scored again.
 
 ## What was run
@@ -123,8 +128,9 @@ They differ from the plan's text or add to it. The operator may overrule each.
   nothing clears.
 - **A run can be scored after `down`**: the runner records which world the instance held before each question.
 - **An instance failure is never the model's.** If the daemon or Postgres is not sound after a question that did not
-  complete, no record is written and the run stops. `--resume` asks that question again.
-- **`--resume` refuses** if the model, binaries, prompts, live mode, tap or settings changed. It cannot notice a
+  complete, or `ask` ended with an error while its task has no recorded end, no record is written and the run stops.
+  `--resume` asks that question again. (The second case was added after the review; before, it scored `failed`.)
+- **`--resume` refuses** if the questions, model, binaries, prompts, live mode, tap or settings changed. It cannot notice a
   changed credential, as credentials are masked.
 - **L1 is emptied before each question, after the previous task has really ended.** The daemon stores an insight
   after `task.finalize`. If the end cannot be confirmed within 120 s, the record and the report say so. By a reading
@@ -140,25 +146,84 @@ They differ from the plan's text or add to it. The operator may overrule each.
 
 ## Not proven, or not explained
 
-- **`--stop-live` has never run for real.** Stopping and restoring the live core, the safety-net timer, signals and
-  every time-out are tested with fakes only.
+- **`--stop-live` has never run for real.** Stopping and restoring the live core, the safety-net timer, the checks made
+  before and after it, signals and every time-out are tested with fakes only.
 - **`--resume`, the runner's 20-minute limit, an interrupted run, `tasks cancel` and the removal of an L1 row** have
   been met only with fakes. `bench` as one command has now run once for real.
 - **The order of an L1 insight and its clean-up** has not been seen for real, since no task stored one.
 - **The `Broken pipe` rows** (above).
-- **Python 3.9:** there is none on this host. The tests ran under 3.12 and 3.13, and one checks the 3.9 grammar.
+- **Python 3.9:** the unit tests passed once under a 3.9.25 fetched for that purpose; every real run used 3.12.
 - **macOS:** nothing was run there. `--stop-live` refuses; the tap and the `ps` path are untested.
 - **The tap in front of an `https` model server** is untested.
 - **The fixtures are requests as this host's settings shaped them.** Only the model name and the thinking switch are
   replaced; a server that refuses some other field would fail the pre-check for a reason that is not the model's.
-- **The CI job `kbench-unit`** has not run on GitHub.
+- **The CI job `kbench-unit`**, since the review with one leg for the runner's Python and one for 3.9, has not run on
+  GitHub.
 - **One unplanned call to the live CLI** was made during development, `kastellan-cli tasks --help`. It answered
   "unknown subcommand" and read nothing.
 
-Smaller points that were put off are listed in `.superpowers/sdd/2026-12-22-kbench-plan-2-mail-world/progress.md`. That
-is an uncommitted file in the DGX checkout, and it is deleted once the review of the whole branch is clean. The review
-had not been done when this note was written; which points it settled and which remain will be in the
-[handover](../handovers/HANDOVER.md).
+Smaller points that were put off are listed, by file, in the [handover](../handovers/HANDOVER.md).
+
+## After the whole-branch review: generator version 2
+
+Later on 2026-12-22 the whole branch was reviewed. The verdict was "ready to merge with fixes". Two of the findings
+concerned what a result means, so the mailbox and the scoring changed and `GENERATOR_VERSION` became 2.
+
+**Results of version 1 and version 2 are not comparable.** The mail is different and the rules are stricter. Everything
+above this section was measured with version 1. A world's name ends in its version (`-g2`).
+
+| What changed | Why |
+| --- | --- |
+| An invoice number or booking reference that is not part of the right answer makes it `wrong`, also an invented one | Only values on a question's list were wrong. An invented reference scored `right` on the question that has no answer, and a list with invented items beside the right ones scored `right` too |
+| "There is none" is `right` only if the task made a tool call, otherwise `incomplete` | Nobody can know it without a look; giving up at once earned full marks |
+| Where a trip has two legs, the first leg's destination is a listed wrong value | It is the mistake the question is built to provoke |
+| Every mail that carries a fact has a companion without one: same sender, same weeks, a similar attachment, the same words. Filler threads and notices carry attachments too | One filter was enough to separate the facts from the filler: only mails with facts had attachments, 103 in 5 000. Now 1 145 have one |
+| The bytes of a small world are pinned by a test, and made again in other processes | A changed generator could have written another world under the same name |
+| `run.json` keeps the digest of the questions asked; if they changed since, the report is not valid | Nothing showed it before |
+
+After the change the answers of 20 worlds were derived again from the mail files alone, without the generator's facts,
+and all 160 agreed with the keys.
+
+### The run with version 2
+
+The same command as above, at commit `d272527e` with a clean tree and the same model and settings, again **beside the
+live daemon**, so its times are not comparable either. Run directory `20261222T100208-quick-s11`, exit 0, report valid,
+21 minutes in all. The live core had the same process id, `NRestarts=0` and `active` before and after.
+
+| Question | Version 1: verdict | Seconds | Planner calls | Version 2: verdict | Seconds | Planner calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mail.one_fact` | right | 26 | 3 | right | 38 | 3 |
+| `mail.newest_of_kind` | incomplete | 276 | 4 | right | 36 | 4 |
+| `mail.currently_due` | incomplete | 965 | 7 | incomplete | 570 | 14 |
+| **Mean points** | 0.333 | | | 0.667 | | |
+
+The two columns stand side by side to show that both worlds work, **not** to compare them.
+
+Each version 2 verdict was read against its key and the fact graph, and all three hold:
+
+- **`one_fact`: right.** The answer is the invoice's due date and nothing else.
+- **`newest_of_kind`: right.** The difference is correct, and so are the two amounts it gives for it.
+- **`currently_due`: incomplete.** It states a total of two unpaid invoices. Both are really unpaid, but there are more.
+  The total is false. It is not one of the likely wrong totals on the question's list, so the verdict is `incomplete`
+  and not `wrong`. One sift over 50 mails kept one; the sorter was called 50 times. The task ended by itself, before the
+  daemon's 15-minute limit.
+
+| Phase, new world of 5 000 messages | Time |
+| --- | --- |
+| Pre-check, six requests, all passed on the first ask | 100 s |
+| Generate | under 1 s |
+| `up` | 8 min 58 s: import 12 s, text extraction 3 s, embedding 519 s; localmail left nothing pending |
+| Three questions | 10 min 44 s |
+| `down` and `score` | under 1 s |
+
+Embedding took 519 s against 366 s with version 1. There are eleven times as many attachments to embed; what else was
+running on the machine was not measured.
+
+**Two audit rows are missing from the daemon's mirror file of this run** (ids 7 and 32 of 165: by their neighbours, one
+task's `task.running` and another's `task.submitted`). None was missing in the nine earlier mirrors. The mirror reads
+"every id above the last one seen", so a row that commits after a row with a higher id would be skipped; that is a
+reading of `core/src/audit_mirror.rs`, not a proof. It did no harm here. If a `task.finalize` row were lost that way,
+kbench would record a finished task as `parked`, which scores `failed`.
 
 ## What plan 3 must know
 
@@ -191,7 +256,7 @@ had not been done when this note was written; which points it settled and which 
   longer questions.
 - One question of this kind takes three quarters of a quick run. A quick size of twelve questions fits in an hour
   only if at most one or two are like it. Long documents (30 to 80 pages) will be.
-- **The report's "model calls" leaves out the sorter's.** It showed 7 for `currently_due` where the model was called
+- **The report's "planner calls" leaves out the sorter's.** It showed 7 for `currently_due` where the model was called
   157 times. The sorter's number is in the `sift.finished` rows. Plan 5 should give it a column of its own.
 
 **Questions and scoring**
@@ -200,5 +265,14 @@ had not been done when this note was written; which points it settled and which 
   runs or many questions, never over one quick run.
 - A decoy must be a value a careful answer has no reason to state, and the question must ask for the answer alone.
   "Two sources disagree" needs a derived value, as the spec says.
-- An answer that states a false value which is not on the decoy list is only `incomplete`. Whoever writes a family
-  has to list the likely wrong values.
+- **Identifiers need no list of wrong values.** A key names the shape of the identifiers it asks for (an invoice number, a
+  booking reference), and any other identifier of that shape makes the answer `wrong`. For amounts, dates and names it
+  is as before: a false value that is not on the decoy list is only `incomplete`, so whoever writes a family has to list
+  the likely wrong ones. A new kind of identifier needs a shape in `facts.py`.
+- **"There is none" needs a tool call to be `right`.** A family of plan 3 without an answer gets the same rule for free.
+- **Filler must not be told from the facts by one filter.** Whatever marks a fact's page (its source, a word, an
+  attachment) must also be on pages without facts; `tests/test_filler.py` does this for mail and is the pattern.
+- **A change of the generator's output needs a new `GENERATOR_VERSION`.** A test pins the bytes and says so.
+- **The answer-rule sentence is a fingerprint.** It stands word for word at the end of every mail question
+  (`ANSWER_RULE` in `scripts/bench/kbench/families/__init__.py`). Plan 5's leak check must look for it, as whoever has it
+  in a log or a training text has the questions too.
