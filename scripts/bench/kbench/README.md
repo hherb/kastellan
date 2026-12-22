@@ -1,0 +1,209 @@
+# kbench
+
+kbench measures how well a language model works as Kastellan's planner. It builds a mailbox of invented mail from a
+seed, starts a second, separate Kastellan that can read only that mailbox, asks it questions whose answers the
+generator knows, and scores the answers by the values in them (amounts, dates, identifiers, names). No person and no
+model judges an answer.
+
+It is a development tool: Python standard library only (3.9 syntax), run from the repository. Today it covers one
+skill, **mail**, with eight question families, of which the quick size asks three. Web, knowledge and multi-step
+questions, confidence intervals and the overnight size are planned
+([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First run and what is still
+unproven: [note of 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md).
+
+## Before the first run
+
+- Release binaries, built with `bash scripts/build-release.sh`. No other build command: see `CLAUDE.md`.
+- The Postgres server programs, with pgvector. Found through `pg_config`; `KBENCH_PG_BIN` names another directory.
+- A localmail checkout with its virtual environment at `~/src/localmail`, or `KBENCH_LOCALMAIL_BIN` set to the
+  `localmail` program itself (not a wrapper). Its embedding model must be in `~/.cache/fastembed`; the first `up`
+  copies it (about 1.2 GB).
+- A model server that speaks the OpenAI chat API, and the guard's server if the settings name one. kbench starts
+  neither.
+- On Ubuntu 24.04 and later, the bubblewrap AppArmor profile (`CLAUDE.md`, "Linux host setup").
+- The settings file.
+
+### The settings file
+
+`~/.local/share/kastellan-bench/settings.env` holds `KEY=value` lines. You write it by hand; keep it readable by you
+only (`chmod 600`). Allowed keys are `KASTELLAN_LLM_*` and `KASTELLAN_PLANNER_MODE`; any other key is refused.
+
+```
+KASTELLAN_LLM_LOCAL_URL=http://127.0.0.1:11434/v1
+KASTELLAN_LLM_LOCAL_MODEL=<model tag>
+KASTELLAN_LLM_EMBEDDING_URL=http://127.0.0.1:11434/v1
+KASTELLAN_LLM_EMBEDDING_MODEL=embeddinggemma
+KASTELLAN_LLM_TIMEOUT_MS=600000
+KASTELLAN_PLANNER_MODE=notebook
+```
+
+For results that say something about the live agent, give the same `KASTELLAN_LLM_*` values it runs with, the guard
+and thinking keys included. kbench does not read the live settings.
+
+Values are read verbatim: no quotes are removed, nothing is expanded. In everything kbench prints or records, a value
+is replaced by `[hidden]` if its key looks like a credential (it contains KEY, TOKEN, SECRET, PASS, AUTH or
+CREDENTIAL) or if it is a URL with an `@`, a query or a fragment. Other values, model names and plain addresses among
+them, are shown and are kept in `run.json`.
+
+## Commands
+
+Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator uses them:
+
+| Command | What it does |
+| --- | --- |
+| `generate --seed N` | Writes the world: two mbox files, the facts, the questions with their keys, a manifest. Under a second. |
+| `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
+| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox. About seven minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
+| `run --size quick` | Asks the questions, one at a time. `quick` is three mail questions, `all` is every question of the split. |
+| `score [RUN_DIR]` | Writes `report.md` and `report.json` into the run directory (default: the newest run) and prints the report. Needs no running instance. |
+| `down` | Stops the instance, and restores the live core if kbench stopped it. |
+| `status` | Says what runs. Changes nothing. |
+
+All of it in one command:
+
+```sh
+scripts/bench/kbench/kbench bench --seed 11 --size quick --beside-live
+```
+
+`bench` runs the pre-check, makes the world if there is none, then `up`, `run`, `down` and `score`. Once `up` has begun,
+`down` runs whatever happens, except after a SIGKILL. If the pre-check fails, nothing is started.
+
+**Options**
+
+- `--seed N`, `--anchor YYYY-MM-DD`, `--mail-size N` (`generate`, `up`, `bench`) name the world. The anchor is the day
+  all dates in the world are counted from. It defaults to **today in UTC**, so the same seed on another day is another
+  world with another import. Give `--anchor` to use an older one; its mail is then older relative to the clock the
+  agent sees.
+- `--beside-live` or `--stop-live` (`up`, `bench`). `bench` always needs one; `up` needs one unless it is certain that
+  the live core is not running. See the next section.
+- `--model M` (`precheck`, `up`, `bench`) replaces `KASTELLAN_LLM_LOCAL_MODEL`. `precheck` also takes `--url`.
+- `--bin-src DIR` (`up`, `bench`): where the built programs are. Default: `target/release`.
+- `--split dev|test|both` (`run`). Default `dev`. Keep `test` for confirming a change that was tuned on `dev`.
+- `--resume` (`run`): go on with the newest run of the same world, size and split. Questions with a record are
+  skipped.
+- `--no-precheck` (`bench`).
+- `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
+
+**Exit codes:** 0 done; 1 something failed, or the report is not valid; 2 refused, nothing was changed; 130 interrupted.
+A low score is still exit 0.
+
+**For maintainers.** `up --tap` puts a recording proxy on loopback between the daemon and the model server. It keeps
+request and reply bodies in `<benchmark home>/tap`, never a header. `fixtures --from <tap directory> --out <directory>`
+picks the pre-check's requests from such a recording. The six in use are in `precheck/` and are public: record them
+only from a generated world, and read them before committing. `fixtures` writes nothing if it finds a home directory, this
+user's or this host's name or an IP address other than loopback, and leaves out requests with an e-mail address
+outside the example domains. It does not look for anything else, a time zone for example. Record them again when `prompts/agent_notebook.md` or `prompts/sift_sorter.md` changes;
+until then `precheck` prints a `[WARN]` and still runs.
+
+The unit tests, from `scripts/bench`: `python3 -m unittest discover -s kbench/tests -t .` (CI job `kbench-unit`).
+
+## What it will never touch
+
+- The live data: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`, and `~/.local/state/kastellan`
+  except its `bench/` directory. A benchmark home inside or around one of these is refused. The files in
+  `~/.config/kastellan` are read in one case only, by `--stop-live`, to hash them and check afterwards that they did
+  not change.
+- The live Postgres and the live localmail. The instance has its own of both; its Postgres is reached over a socket in
+  the benchmark home, and is stopped only after it has proved to serve that directory.
+- Any process it did not start. A process is signalled only if its recorded pid, program and start time all match.
+
+The benchmark daemon itself opens the live `kastellan.env.local` at boot, to compare it with its own environment, and
+logs a warning that the overlay is not applied. Nothing is applied from it.
+
+What the two do share is the machine: the GPU, the model server and, if the settings name it, the live guard. A guard
+that is too busy to answer in time lets text through unscreened, for the live agent too.
+
+**`--stop-live` stops the live agent for the whole run, so it needs the operator's decision each time.** It stops
+`kastellan-core.service` and nothing else, after arming a systemd timer (`kbench-restore-live`) that starts it again
+after ten hours in case kbench is killed. `down` starts it, waits for it, removes the timer and compares the config
+files. It is Linux-only. **It has not yet been run for real; it is tested with fakes only.**
+
+## Where things are
+
+The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
+
+| Path | Content |
+| --- | --- |
+| `settings.env` | the settings, written by you |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g1`: seed, anchor, messages, generator version |
+| `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
+| `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
+| `state/`, `artifacts/` | the running daemon's own files |
+| `logs/` | `daemon.log`, `localmail.log`, `postgres.log`, `tap.log` |
+| `run/` | pidfiles, locks, `instance.json`, and `live.json` while the live core is stopped |
+| `old/<UTC time>/` | `state`, `artifacts` and `tap` of earlier instances |
+
+Every `up` starts the daemon with an empty database and moves the last daemon's `state` and `artifacts` to `old/`.
+**Nothing ever clears `old/`, or removes a world and its mail database; they grow until you delete them.**
+
+Runs are in `~/.local/state/kastellan/bench/<UTC time>-<size>-s<seed>/` (or under `KBENCH_RUNS`): `run.json` (what was
+run, with the digests of the binaries and prompts), `answers/<question>.json`, `audit/<question>.jsonl` (the daemon's
+raw audit rows), `report.md` and `report.json`. The answers and rows are what the model wrote and read; the keys are in
+the world's `questions.json`. The report holds neither.
+
+`KBENCH_MAIL_PORT` changes the benchmark mail server's port (18743).
+
+## Reading a report
+
+| Verdict | Points | Meaning |
+| --- | --- | --- |
+| right | 1 | every required value is there, and no wrong one |
+| partial | 0.5 | a list with at least half of its items and no wrong one |
+| incomplete | 0 | nothing wrong is stated, but something required is missing |
+| failed | 0 | the task did not complete, or the answer is empty |
+| wrong | −0.5 | a value from the question's list of wrong ones is stated, whatever else is there |
+
+A wrong value counts even if the answer names it only to reject it, because no wording is read. That is why every
+question ends by asking for the answer alone. A wrong value that is not on the question's list is not noticed as such;
+the answer is then `incomplete`, since the required value is missing.
+
+**Model calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
+items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
+
+**Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
+core was running, so times are not comparable; that requests went through the tap; that the clean-up of the agent's
+own L1 memory before a question could not be confirmed, so an earlier question may have influenced it.
+
+**A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
+question, no task completed, the instance held another world, or the world's questions cannot be read. Do not quote
+its numbers.
+
+Three questions tell you whether something is broken. They do not rank two models.
+
+## When a run was killed
+
+```sh
+scripts/bench/kbench/kbench down
+scripts/bench/kbench/kbench status
+```
+
+`down` can be run at any time and more than once. It names every part and what became of it; exit 1 means a line
+says `PROBLEM`. Afterwards `status` should show `not running` four times, `world: none` and `live core: active`.
+
+- Ctrl-C, SIGTERM and a closed terminal are handled: `bench` stops the instance by itself, and interrupts wait while
+  it does. Only SIGKILL or a power cut leaves things running. Never use `kill -9` on it.
+- **"the live core was stopped by kbench and is not back yet …"** as the last line of any `up`, `down`, `bench` or
+  `status` means just that. After a successful `up --stop-live` it is expected. Otherwise run `kbench down`. The timer
+  starts the live core after ten hours in any case, but it does not stop the benchmark.
+- After a crash or a reboot, `down` can wait about 40 seconds and then report that a Postgres server may still be
+  running, because its pid file is left. The next `up` normally clears it.
+- `kbench up` followed by `kbench run --size quick --resume` asks only the questions that have no record. Give `up` the
+  same `--seed` and `--anchor`.
+
+## Known limits
+
+- **The pre-check** looks only at the form of a reply: did it end by itself, and would the daemon accept its shape. A
+  reply of the wrong shape is asked for once more. It cannot check what depends on the task (whether a named step
+  exists), and it says nothing about whether an answer is right. Its requests were recorded on one host; the model
+  name and the thinking switch are replaced by this host's, any other host-specific field would not be.
+- **`--resume`** refuses if the model, live mode, tap, settings, binaries or prompts changed. It cannot notice a
+  changed credential, because credentials are masked on both sides. It has been tested with fakes only.
+- **macOS** is untested. `--stop-live` refuses there.
+- The tap in front of an `https` model server is untested.
+- A word that occurs only inside a PDF is not found by keyword in localmail
+  ([hherb/localmail#475](https://github.com/hherb/localmail/issues/475)); the questions are built so that none depends
+  on it.
+- **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
+  skills stay unlisted while untrusted; an approved or pinned one would carry over from one question to the next.
+- Never run `kastellan-cli install`, `uninstall` or `matrix` for this instance: they act on the live one. For any
+  other `kastellan-cli` call, set `KASTELLAN_DATA_DIR` to `<benchmark home>/pg/data`, or it reaches the live agent.
