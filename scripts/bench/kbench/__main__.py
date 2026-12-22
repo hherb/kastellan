@@ -7,7 +7,7 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, world
+from kbench import GENERATOR_VERSION, instance, world
 
 COMMANDS = ("generate", "precheck", "up", "run", "score", "down", "status", "bench")
 
@@ -17,16 +17,10 @@ def _not_built(args: argparse.Namespace) -> int:
     return 2
 
 
-def _home() -> Path:
-    """The benchmark home: the only place the tool writes unless told otherwise."""
-    home = os.environ.get("KBENCH_HOME")
-    return Path(home) if home else Path(os.environ["HOME"]) / ".local" / "share" / "kastellan-bench"
-
-
 def _generate(args: argparse.Namespace) -> int:
     # The one place the clock is read for a world: the rest of the generator is given the date.
     anchor = args.anchor or datetime.now(timezone.utc).date()
-    out = args.out or _home() / "worlds" / world.key_name(args.seed, anchor, args.mail_size)
+    out = args.out or instance.paths(os.environ).worlds / world.key_name(args.seed, anchor, args.mail_size)
     try:
         manifest = world.generate(args.seed, anchor, out, args.mail_size)
     except ValueError as refused:  # a mail size the facts do not fit in

@@ -1,0 +1,235 @@
+"""The live core's stop and restore. `run` is a recorder and `which` a fake: no command is executed."""
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+
+from kbench import instance, live
+
+UNIT = "kastellan-core.service"
+STOP = ["systemctl", "--user", "stop", UNIT]
+START = ["systemctl", "--user", "start", UNIT]
+TIMER_STOP = ["systemctl", "--user", "stop", "kbench-restore-live.timer"]
+
+
+def which(name):
+    return "/fake/" + name
+
+
+class Recorder:
+    """A tiny fake of the user manager, `subprocess.run`-shaped."""
+
+    def __init__(self, word="active", starts=True, fail=(), on_call=None):
+        self.word, self.starts, self.fail, self.on_call = word, starts, fail, on_call
+        self.calls = []
+
+    def __call__(self, argv, capture_output=False, text=False):
+        assert capture_output and text
+        self.calls.append(list(argv))
+        if self.on_call:
+            self.on_call(argv)
+        verb = "arm" if argv[0] == "systemd-run" else argv[2]
+        if verb == "is-active":
+            return CompletedProcess(argv, 0 if self.word == "active" else 3,
+                                    self.word + "\n" if self.word else "", "")
+        if verb == "show":
+            return CompletedProcess(argv, 0, "4321\n" if self.word == "active" else "0\n", "")
+        if verb in self.fail:
+            return CompletedProcess(argv, 1, "", "boom")
+        if argv == STOP:
+            self.word = "inactive"
+        if argv == START and self.starts:
+            self.word = "active"
+        return CompletedProcess(argv, 0, "", "")
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.p = instance.paths({"KBENCH_HOME": str(root / "bench")})
+        self.cfg = root / "config"
+        self.cfg.mkdir()
+        (self.cfg / "env").write_text("CONTENT-ONE")
+        (self.cfg / "sub").mkdir()
+        (self.cfg / "sub" / "deep").write_text("x")
+        self.saved = self.p.run / "live.json"
+        self.clock = Clock()
+
+    def stop(self, rec, **kwargs):
+        live.stop(self.p, rec, self.cfg, which=which, **kwargs)
+
+    def restore(self, rec):
+        return live.restore(self.p, rec, self.cfg, sleep=self.clock.sleep, now=self.clock.now)
+
+
+class StateTest(Case):
+    def test_reports_the_unit_and_hashes_the_top_files(self):
+        rec = Recorder()
+        self.assertEqual(live.state(rec, self.cfg), {
+            "active": True, "main_pid": 4321,
+            "config_sha256": {"env": hashlib.sha256(b"CONTENT-ONE").hexdigest()}})
+        self.assertEqual(rec.calls, [
+            ["systemctl", "--user", "is-active", UNIT],
+            ["systemctl", "--user", "show", UNIT, "-p", "MainPID", "--value"]])
+
+    def test_a_unit_on_its_way_up_counts_as_active(self):
+        for word in ("activating", "reloading"):
+            self.assertTrue(live.state(Recorder(word), self.cfg)["active"])
+        for word in ("inactive", "failed", "deactivating"):
+            self.assertFalse(live.state(Recorder(word), self.cfg)["active"])
+
+    def test_no_answer_is_not_read_as_inactive(self):
+        rec = Recorder("")
+        with self.assertRaises(live.LiveError):
+            self.stop(rec)
+        self.assertFalse(self.saved.exists())
+        self.assertNotIn(STOP, rec.calls)
+
+
+class StopTest(Case):
+    def test_saves_state_before_stopping_and_arms_the_safety_net(self):
+        order = []
+        rec = Recorder(on_call=lambda argv: order.append((argv[0], argv[2], self.saved.exists())))
+        self.stop(rec)
+        self.assertEqual([c for c in rec.calls if c[0] == "systemd-run"], [
+            ["systemd-run", "--user", "--unit", "kbench-restore-live", "--on-active=10h"] + START])
+        self.assertEqual(rec.calls[-1], STOP)
+        self.assertEqual(rec.calls[-2][0], "systemd-run")
+        self.assertEqual([saved for name, verb, saved in order if name == "systemd-run" or verb == "stop"],
+                         [True, True])
+        self.assertTrue(json.loads(self.saved.read_text())["active"])
+        self.assertNotIn("CONTENT-ONE", self.saved.read_text())
+
+    def test_the_ceiling_is_passed_on(self):
+        rec = Recorder()
+        self.stop(rec, ceiling_hours=3)
+        self.assertIn("--on-active=3h", rec.calls[-2])
+
+    def test_on_an_inactive_unit_stops_nothing(self):
+        rec = Recorder("inactive")
+        self.stop(rec)
+        self.assertEqual([c[2] for c in rec.calls], ["is-active", "show"])
+        self.assertFalse(json.loads(self.saved.read_text())["active"])
+
+    def test_without_systemctl_raises(self):
+        rec = Recorder()
+        with self.assertRaisesRegex(NotImplementedError, "--stop-live is Linux-only for now"):
+            live.stop(self.p, rec, self.cfg, which=lambda name: None)
+        self.assertEqual(rec.calls, [])
+        self.assertFalse(self.saved.exists())
+
+    def test_an_earlier_record_is_not_overwritten(self):
+        self.p.run.mkdir(parents=True)
+        self.saved.write_text("earlier")
+        rec = Recorder()
+        with self.assertRaisesRegex(live.LiveError, "kbench down"):
+            self.stop(rec)
+        self.assertEqual(self.saved.read_text(), "earlier")
+        self.assertEqual(rec.calls, [])
+
+    def test_a_safety_net_that_cannot_be_armed_leaves_things_as_found(self):
+        rec = Recorder(fail=("arm",))
+        with self.assertRaisesRegex(live.LiveError, "safety net"):
+            self.stop(rec)
+        self.assertNotIn(STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_a_missing_systemd_run_leaves_things_as_found(self):
+        def missing(argv):
+            if argv[0] == "systemd-run":
+                raise FileNotFoundError("systemd-run")
+
+        rec = Recorder(on_call=missing)
+        with self.assertRaises(FileNotFoundError):
+            self.stop(rec)
+        self.assertNotIn(STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_a_failed_stop_raises_and_keeps_the_record(self):
+        rec = Recorder(fail=("stop",))
+        with self.assertRaises(live.LiveError):
+            self.stop(rec)
+        self.assertTrue(self.saved.exists())
+
+
+class RestoreTest(Case):
+    def stopped(self, word="active"):
+        rec = Recorder(word)
+        self.stop(rec)
+        rec.calls.clear()
+        return rec
+
+    def test_starts_the_unit_then_disarms(self):
+        rec = self.stopped()
+        self.assertEqual(self.restore(rec), [])
+        self.assertIn(START, rec.calls)
+        self.assertGreater(rec.calls.index(TIMER_STOP), rec.calls.index(START))
+        self.assertFalse(self.saved.exists())
+
+    def test_starts_the_unit_only_if_it_was_active(self):
+        rec = self.stopped("inactive")
+        self.assertEqual(self.restore(rec), [])
+        self.assertNotIn(START, rec.calls)
+        self.assertIn(TIMER_STOP, rec.calls)
+        self.assertFalse(self.saved.exists())
+
+    def test_reports_a_changed_config_file(self):
+        rec = self.stopped()
+        (self.cfg / "env").write_text("CONTENT-TWO")
+        problems = self.restore(rec)
+        self.assertEqual(problems, ["The config file env changed."])
+        self.assertFalse(self.saved.exists())
+
+    def test_reports_files_that_appeared_or_disappeared(self):
+        rec = self.stopped()
+        (self.cfg / "env").unlink()
+        (self.cfg / "new").write_text("y")
+        self.assertEqual(self.restore(rec), [
+            "The config file env disappeared.", "The config file new appeared."])
+
+    def test_a_unit_that_does_not_come_back_keeps_the_safety_net_and_the_record(self):
+        rec = self.stopped()
+        rec.starts = False
+        problems = self.restore(rec)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("did not become active within 60 seconds", problems[0])
+        self.assertGreaterEqual(self.clock.t, 60)
+        self.assertNotIn(TIMER_STOP, rec.calls)
+        self.assertTrue(self.saved.exists())
+
+    def test_an_unreadable_record_is_reported_and_nothing_is_disarmed(self):
+        self.p.run.mkdir(parents=True)
+        for text in ("{", "[]", '{"active": "yes", "config_sha256": {}}', '{"active": true}'):
+            self.saved.write_text(text)
+            rec = Recorder("inactive")
+            problems = self.restore(rec)
+            self.assertEqual(len(problems), 1, text)
+            self.assertIn("live.json", problems[0])
+            self.assertEqual(rec.calls, [])
+            self.assertTrue(self.saved.exists())
+
+    def test_without_live_json_does_nothing(self):
+        rec = Recorder()
+        self.assertEqual(self.restore(rec), [])
+        self.assertEqual(rec.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,147 @@
+"""Stopping the operator's live core for a measured run, and putting it back as it was.
+
+`run` is `subprocess.run`-shaped; every command goes through it. The config directory is
+only read, to hash its files: no content is kept or reported.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+UNIT = "kastellan-core.service"
+_TIMER = "kbench-restore-live"
+_RECORD = "live.json"
+# A unit on its way up is one to stop and to bring back.
+_UP = ("active", "activating", "reloading")
+
+
+class LiveError(Exception):
+    """The live core could not be handled safely."""
+
+
+def _call(run, argv: list):
+    return run(argv, capture_output=True, text=True)
+
+
+def _systemctl(run, *args: str):
+    return _call(run, ["systemctl", "--user"] + list(args))
+
+
+def _word(run) -> str:
+    word = _systemctl(run, "is-active", UNIT).stdout.strip()
+    if not word:
+        # No user bus, say. Reading that as "inactive" would leave the live core running.
+        raise LiveError("could not tell whether {} is active".format(UNIT))
+    return word
+
+
+def _hashes(config_dir: Path) -> dict:
+    """name -> sha256 of every regular file directly inside `config_dir`."""
+    if not config_dir.is_dir():
+        return {}
+    return {entry.name: hashlib.sha256(entry.read_bytes()).hexdigest()
+            for entry in sorted(config_dir.iterdir()) if entry.is_file()}
+
+
+def state(run, config_dir: Path) -> dict:
+    """How the live core and its config files are now."""
+    active = _word(run) in _UP
+    pid = _systemctl(run, "show", UNIT, "-p", "MainPID", "--value").stdout.strip()
+    return {"active": active, "main_pid": int(pid) if pid.isdigit() else 0,
+            "config_sha256": _hashes(config_dir)}
+
+
+def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) -> None:
+    """Record how things are, arm a timer that restarts the core, then stop it."""
+    if which("systemctl") is None:
+        raise NotImplementedError("--stop-live is Linux-only for now")
+    record = p.run / _RECORD
+    if record.exists():
+        raise LiveError("{} is left from an earlier run and says how things were found; "
+                        "run `kbench down` first".format(record))
+    found = state(run, config_dir)
+    p.run.mkdir(parents=True, exist_ok=True)
+    temporary = record.with_name(_RECORD + ".new")
+    temporary.write_text(json.dumps(found, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    os.replace(str(temporary), str(record))
+    if not found["active"]:
+        return
+    armed = False
+    try:
+        armed = _call(run, ["systemd-run", "--user", "--unit", _TIMER,
+                            "--on-active={}h".format(ceiling_hours),
+                            "systemctl", "--user", "start", UNIT]).returncode == 0
+    finally:
+        # Nothing has been stopped yet, so there is nothing to remember.
+        if not armed:
+            record.unlink()
+    if not armed:
+        raise LiveError("could not arm the safety net {}; {} was left running".format(_TIMER, UNIT))
+    if _systemctl(run, "stop", UNIT).returncode != 0:
+        raise LiveError("could not stop {}; run `kbench down` to restore it".format(UNIT))
+
+
+def _read_record(record: Path):
+    """The saved state, or None if the file does not hold one."""
+    try:
+        found = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(found, dict) and isinstance(found.get("active"), bool)
+            and isinstance(found.get("config_sha256"), dict)):
+        return found
+    return None
+
+
+def _config_problems(before: dict, config_dir: Path) -> list:
+    try:
+        after = _hashes(config_dir)
+    except OSError as error:
+        return ["The config files could not be checked ({}).".format(type(error).__name__)]
+    problems = []
+    for name in sorted(set(before) | set(after)):
+        if name not in after:
+            problems.append("The config file {} disappeared.".format(name))
+        elif name not in before:
+            problems.append("The config file {} appeared.".format(name))
+        elif before[name] != after[name]:
+            problems.append("The config file {} changed.".format(name))
+    return problems
+
+
+def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
+            now=time.monotonic) -> list:
+    """Put the live core back as `stop` found it. Returns what differs; empty means nothing.
+
+    The record and the safety-net timer are removed only once the core is as found, so a
+    restore that fails or is interrupted can be run again and the timer still fires.
+    """
+    record = p.run / _RECORD
+    if not record.exists():
+        return []
+    found = _read_record(record)
+    if found is None:
+        return ["{} cannot be read, so how {} was found is unknown; check it by hand, then remove "
+                "the file.".format(record, UNIT)]
+    problems = []
+    up = True
+    if found["active"]:
+        _systemctl(run, "start", UNIT)
+        deadline = now() + wait_s
+        while _systemctl(run, "is-active", UNIT).stdout.strip() != "active":
+            if now() >= deadline:
+                up = False
+                problems.append("{} did not become active within {:g} seconds; run `kbench down` "
+                                "again, or start it by hand.".format(UNIT, wait_s))
+                break
+            sleep(1)
+    problems += _config_problems(found["config_sha256"], config_dir)
+    if up:
+        # Fails harmlessly when no timer was armed.
+        _systemctl(run, "stop", _TIMER + ".timer")
+        record.unlink()
+    return problems
