@@ -4,13 +4,16 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
-from kbench.pg import Cluster, PgError
+from kbench.pg import Cluster, PgError, missing_programs
 
 
 class Runner:
-    """Answers by the program's name; `data` is what the server says its data directory is."""
+    """Answers by the program's name; `data` is what the server says its data directory is.
+
+    `pg_ctl status` always says yes, as it does when a stale pid belongs to some other process.
+    """
 
     def __init__(self, data, running=True, out=""):
         self.data, self.up, self.out, self.calls = str(data), running, out, []
@@ -19,10 +22,11 @@ class Runner:
         self.calls.append((argv, kwargs))
         name = Path(argv[0]).name
         if name == "pg_ctl":
-            if argv[-1] == "status":
-                return CompletedProcess(argv, 0 if self.up else 3, "", "")
-            self.up = argv[-1] == "start"
+            if argv[-1] != "status":
+                self.up = argv[-1] == "start"
         out = ""
+        if name == "psql" and not self.up:
+            return CompletedProcess(argv, 2, "", "connection to server on socket failed")
         if name == "psql":
             out = self.data + "\n" if "data_directory" in kwargs["input"] else self.out
         return CompletedProcess(argv, 0, out, "")
@@ -82,8 +86,8 @@ class ClusterTest(unittest.TestCase):
     def test_start_and_stop_only_when_needed(self):
         run = Runner(self.data, running=True)
         self.assertFalse(self.cluster(run).start(self.data / "log"))
-        self.assertTrue(self.cluster(run).stop())
-        self.assertFalse(self.cluster(run).stop())
+        self.assertEqual(self.cluster(run).stop(), "stopped")
+        self.assertEqual(self.cluster(run).stop(), "not running")
         self.assertTrue(self.cluster(run).start(self.data / "log"))
 
     def test_start_refuses_when_another_server_answers_on_the_socket(self):
@@ -95,6 +99,51 @@ class ClusterTest(unittest.TestCase):
         self.data.rmdir()
         self.assertFalse(self.cluster(run).running())
         self.assertEqual(run.calls, [])
+
+    def test_a_pid_file_without_our_server_signals_nothing(self):
+        (self.data / "postmaster.pid").write_text("4242\n")
+        # Nobody answers; another server answers; psql hangs.
+        for run in (Runner(self.data, running=False), Runner("/other"), None):
+            calls = []
+
+            def hang(argv, **kwargs):
+                calls.append(argv)
+                raise TimeoutExpired(argv, kwargs["timeout"])
+
+            c = self.cluster(run or hang)
+            self.assertFalse(c.running())
+            self.assertEqual(c.stop(), "postmaster.pid is present but no benchmark server answers; "
+                                       "nothing was signalled")
+            names = run.names() if run else [Path(argv[0]).name for argv in calls]
+            self.assertEqual(set(names), {"psql"})
+
+    def test_our_server_is_asked_who_it_is_right_before_it_is_stopped(self):
+        run = Runner(self.data)
+        self.cluster(run).stop()
+        self.assertEqual(run.names(), ["psql", "pg_ctl"])
+        self.assertEqual(run.calls[1][0][-1], "stop")
+
+    def test_every_call_has_a_timeout_and_one_that_passes_it_is_named(self):
+        run = Runner(self.data, out="x")
+        c = self.cluster(run)
+        c.init(Path("/b/kastellan-db-init"))
+        c.stop()
+        c.start(self.data / "log")
+        c.drop("x")
+        for argv, kwargs in run.calls:
+            self.assertEqual(kwargs["timeout"], 120 if Path(argv[0]).name == "pg_ctl" else 60)
+
+        def hang(argv, **kwargs):
+            raise TimeoutExpired(argv, kwargs["timeout"])
+
+        with self.assertRaisesRegex(PgError, "^psql: no end within 60 seconds$"):
+            self.cluster(hang).sql("postgres", "SELECT 'hunter2';", key="hunter3")
+
+    def test_missing_programs(self):
+        self.assertIn("pg_ctl", missing_programs(self.data))
+        for name in missing_programs(self.data):
+            (self.data / name).write_text("")
+        self.assertEqual(missing_programs(self.data), [])
 
     def test_marker_is_none_without_a_server_or_a_row(self):
         self.assertIsNone(self.cluster(Runner(self.data, running=False)).marker())

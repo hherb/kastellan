@@ -9,7 +9,7 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, instance, lifecycle, world
+from kbench import GENERATOR_VERSION, guard, instance, lifecycle, world
 
 COMMANDS = ("generate", "precheck", "up", "run", "score", "down", "status", "bench")
 
@@ -46,6 +46,10 @@ def _say(line: str) -> None:
     print(line, flush=True)
 
 
+def _complain(line: str) -> None:
+    guard.quiet(lambda text: print(text, file=sys.stderr, flush=True))(line)
+
+
 def _up(args: argparse.Namespace) -> int:
     p = instance.paths(os.environ)
     anchor = args.anchor or datetime.now(timezone.utc).date()
@@ -56,14 +60,16 @@ def _up(args: argparse.Namespace) -> int:
                                "{}".format(world_dir, ", ".join(have) or "none"))
     found = lifecycle.up(p, world_dir, p.home / "settings.env", args.model, args.bin_src, args.live_mode,
                         subprocess.run, say=_say)
-    print(json.dumps({k: v for k, v in found.items() if k != "binaries_sha256"}, indent=1))
+    # What instance.json holds, with one thing shortened: the binaries' digests to their number.
+    shown = dict(found, binaries_sha256="{} files".format(len(found["binaries_sha256"])))
+    guard.quiet(_say)(json.dumps(shown, indent=1))
     return 0
 
 
 def _down(args: argparse.Namespace) -> int:
     problems = lifecycle.down(instance.paths(os.environ), subprocess.run, say=_say)
-    for problem in problems:
-        print("kbench down: " + problem, file=sys.stderr)
+    if problems:
+        _complain("kbench down: {} problem(s), named above".format(len(problems)))
     return 1 if problems else 0
 
 
@@ -117,14 +123,19 @@ def main(argv=None) -> int:
     try:
         return args.handler(args)
     except (instance.IsolationError, lifecycle.Refused, instance.SettingsError) as refused:
-        print("kbench {}: {}".format(args.command, refused), file=sys.stderr)
+        _complain("kbench {}: {}".format(args.command, refused))
         return 2
     except lifecycle.UpError as failed:
-        print("kbench up: failed at {}".format(failed), file=sys.stderr)
+        _complain("kbench up: failed at {}".format(failed))
         return 1
     except KeyboardInterrupt:
-        print("kbench {}: interrupted".format(args.command), file=sys.stderr)
+        _complain("kbench {}: interrupted".format(args.command))
         return 130
+    finally:
+        if args.command in ("up", "down"):
+            left = lifecycle.leftover(instance.paths(os.environ))
+            if left:
+                _complain(left)
 
 
 if __name__ == "__main__":

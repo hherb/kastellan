@@ -109,6 +109,16 @@ def assert_isolated(p: Paths, env: Mapping[str, str]) -> None:
                     "set KBENCH_HOME to a directory of its own".format(field.name, path, live))
 
 
+def assert_not_source(p: Paths, repo: Path) -> None:
+    """Refuse a home whose prompts or seeds are the repository's: `up` replaces both directories."""
+    for source in (repo / "prompts", repo / "seeds"):
+        for path in (p.prompts, p.seeds):
+            here, there = _parts(path), _parts(source)
+            if _inside(here, there) or _inside(there, here):
+                raise IsolationError("{} overlaps the source directory {}; set KBENCH_HOME to a directory "
+                                     "of its own".format(path, source))
+
+
 def runs_dir(env: Mapping[str, str]) -> Path:
     """Where run results go: KBENCH_RUNS, else the bench directory in the live state directory."""
     user = _user_home(env)
@@ -214,8 +224,10 @@ def pg_bin_dir(env: Mapping[str, str], run=subprocess.run, patterns=_PG_DIRS) ->
     return max(dirs, key=lambda d: [int(n) for n in re.findall(r"\d+", d.parent.name)])
 
 
-def copy_binaries(src: Path, dst: Path) -> dict:
-    """Copy the built programs into `dst`; returns file name -> sha256 of what was written."""
+def built_binaries(src: Path) -> dict:
+    """File name -> path of the programs in a build directory; FileNotFoundError if one is lacking."""
+    if not src.is_dir():
+        raise FileNotFoundError("{} does not exist; run `bash scripts/build-release.sh`".format(src))
     found = {entry.name: entry for entry in src.iterdir()
              if entry.name.startswith("kastellan") and "." not in entry.name
              and entry.is_file() and entry.stat().st_mode & 0o111}
@@ -223,6 +235,12 @@ def copy_binaries(src: Path, dst: Path) -> dict:
     if missing:
         raise FileNotFoundError("{} lacks {}; build with scripts/build-release.sh".format(
             src, ", ".join(missing)))
+    return found
+
+
+def copy_binaries(src: Path, dst: Path) -> dict:
+    """Copy the built programs into `dst`; returns file name -> sha256 of what was written."""
+    found = built_binaries(src)
     dst.mkdir(parents=True, exist_ok=True)
     dst.chmod(0o755)
     digests = {}

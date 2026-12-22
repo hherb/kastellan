@@ -6,11 +6,12 @@ import os
 import re
 import shutil
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional
 
-from . import instance, live, localmail, pg, world
-from .procs import StopError, launch, replace_file, running, stop_pid
+from . import guard, instance, live, localmail, pg, world
+from .procs import launch, replace_file, running, stop_pid
 
 REPO = Path(__file__).resolve().parents[3]
 INSTANCE_FILE = "instance.json"
@@ -18,6 +19,7 @@ INSTANCE_FILE = "instance.json"
 _PROCESSES = ("daemon", "serve")
 _SECRET_KEY = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL")
 _DAEMON_WAIT_S = 60
+_LOCK = "kbench.lock"
 
 
 class Refused(Exception):
@@ -106,10 +108,24 @@ def _start_daemon(p: instance.Paths, env: dict, say) -> int:
     return child.pid
 
 
+@contextmanager
+def _alone(p: instance.Paths):
+    """Hold the lock that keeps two `up` or `down` from working on one home at once."""
+    try:
+        handle = guard.take_lock(p.run / _LOCK)
+    except BlockingIOError:
+        raise Refused("another kbench up or down is running") from None
+    try:
+        yield
+    finally:
+        os.close(handle)
+
+
 def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: Path, live_mode: Optional[str],
               run, env: Mapping[str, str]) -> tuple:
     """Everything `up` can refuse before it changes anything: (settings, whether live is active)."""
-    instance.assert_isolated(p, env)
+    if (p.run / live.RECORD).exists():
+        raise Refused("the live core was stopped by an earlier `up`; run `kbench down` first")
     for name in _PROCESSES:
         pid = running(p, name)
         if pid is not None:
@@ -121,11 +137,18 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
     problems = world.verify(world_dir)
     if problems:
         raise Refused("the world {} is not sound: {}".format(world_dir, " ".join(problems)))
-    if not bin_src.is_dir():
-        raise Refused("{} does not exist; run `bash scripts/build-release.sh`".format(bin_src))
     if not localmail.program(env).is_file():
         raise Refused("{} does not exist; set KBENCH_LOCALMAIL_BIN".format(localmail.program(env)))
-    localmail.port(env)
+    try:
+        instance.built_binaries(bin_src)
+        pg_bin = instance.pg_bin_dir(env, run=run)
+        localmail.fastembed_source(p, env)
+        localmail.wait_port_free(localmail.port(env))
+    except (OSError, localmail.MailError) as error:
+        raise Refused(str(error)) from None
+    lacking = pg.missing_programs(pg_bin)
+    if lacking:
+        raise Refused("{} lacks {}; set KBENCH_PG_BIN".format(pg_bin, ", ".join(lacking)))
     active = _live_active(run, env)
     if active is not False and live_mode is None:
         raise Refused("the live core {}; choose --stop-live or --beside-live".format(
@@ -139,7 +162,16 @@ def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[
 
     `live_mode` is "stop-live", "beside-live" or None.
     """
-    settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env)
+    instance.assert_isolated(p, env)
+    instance.assert_not_source(p, REPO)
+    with guard.interrupts(), _alone(p):
+        settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env)
+        return _bring_up(p, world_dir, settings, model, bin_src, live_mode, active, run, env, say)
+
+
+def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optional[str], bin_src: Path,
+              live_mode: Optional[str], active: Optional[bool], run, env: Mapping[str, str], say) -> dict:
+    """The steps that change something. If one fails, or is interrupted, all is undone."""
     step = "the live core"
 
     def begin(name: str) -> None:
@@ -192,39 +224,92 @@ def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[
         return found
     except BaseException as error:
         # An interrupt too: nothing may be left running that the operator was not told of.
-        say("failed at: {}; stopping what was started".format(step))
-        problems = down(p, run, env=env, say=say)
+        problems = _undo(p, step, run, env, guard.quiet(say))
         if not isinstance(error, Exception):
             raise
         raise UpError("\n".join(["{}: {}".format(step, error)] + problems)) from error
 
 
+def _undo(p: instance.Paths, step: str, run, env: Mapping[str, str], say) -> list:
+    def attempt() -> list:
+        with guard.held():
+            say("failed at: {}; stopping what was started".format(step))
+            return _stop_all(p, run, env, say)
+
+    try:
+        return attempt()
+    except KeyboardInterrupt:
+        # It came in the moment before signals were held off, and none can follow it.
+        return attempt()
+
+
 def down(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ, say=print) -> list:
-    """Stop whatever of the instance runs and put the live core back; returns the problems."""
+    """Stop whatever of the instance runs and put the live core back; returns the problems.
+
+    Signals are ignored until it has finished: cut short, it would leave the live core stopped.
+    """
     instance.assert_isolated(p, env)
+    with guard.held(), _alone(p):
+        return _stop_all(p, run, env, guard.quiet(say))
+
+
+def _stop_all(p: instance.Paths, run, env: Mapping[str, str], say) -> list:
+    """`down` without the lock. `say` must not raise."""
     problems = []
 
     def attempt(name: str, action) -> None:
-        # Each is tried whatever became of the others.
+        # Each is tried whatever became of the others, and each gets its line.
         try:
             say("{}: {}".format(name, action()))
-        except (OSError, StopError, pg.PgError, live.LiveError) as error:
-            problems.append("{}: {}".format(name, error))
+        except BaseException as error:
+            problem = str(error) or type(error).__name__
+            problems.append("{}: {}".format(name, problem))
+            say("{}: PROBLEM: {}".format(name, problem))
+
+    def stop(name: str) -> str:
+        pid = running(p, name)
+        if pid is not None:
+            say("{}: stopping pid {}, which can take 25 seconds; interrupts wait".format(name, pid))
+        return stop_pid(p, name)
+
+    def stop_postgres() -> str:
+        server = instance.cluster(p, run, env)
+        if server.running():
+            say("Postgres: stopping, which can take 2 minutes; interrupts wait")
+        return server.stop()
 
     def restore() -> str:
         if not (p.run / live.RECORD).exists():
             return "was not stopped by kbench; left alone"
+        say("live core: starting it again, which can take a minute; interrupts wait")
         found = live.restore(p, run, instance.live_config_dir(env))
-        problems.extend("live core: " + problem for problem in found)
+        for problem in found:
+            problems.append("live core: " + problem)
+            say("live core: PROBLEM: " + problem)
         return "not restored cleanly" if found else "restored"
 
-    for name in _PROCESSES:
-        attempt(name, lambda name=name: stop_pid(p, name))
-    attempt("Postgres", lambda: "stopped" if instance.cluster(p, run, env).stop() else "not running")
-    attempt("live core", restore)
-    if running(p, "daemon") is None and (p.run / INSTANCE_FILE).exists():
-        (p.run / INSTANCE_FILE).unlink()
+    def forget() -> None:
+        if running(p, "daemon") is None and (p.run / INSTANCE_FILE).exists():
+            (p.run / INSTANCE_FILE).unlink()
+
+    try:
+        for name in _PROCESSES:
+            attempt(name, lambda name=name: stop(name))
+        attempt("Postgres", stop_postgres)
+    finally:
+        attempt("live core", restore)
+    try:
+        forget()
+    except OSError as error:
+        problems.append("{}: {}".format(INSTANCE_FILE, error))
     return problems
+
+
+def leftover(p: instance.Paths) -> Optional[str]:
+    """A last line for the operator while the live core is stopped on kbench's account."""
+    if not (p.run / live.RECORD).exists():
+        return None
+    return "the live core was stopped by kbench and is not back yet; `kbench down` restores it"
 
 
 def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> list:
@@ -239,6 +324,6 @@ def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> li
     lines.append("world: {}".format(server.marker() or "none"))
     active = _live_active(run, env)
     lines.append("live core: {}".format({True: "active", False: "not active", None: "cannot tell"}[active]))
-    if (p.run / live.RECORD).exists():
-        lines.append("live core: stopped by kbench; `kbench down` restores it")
+    if leftover(p):
+        lines.append(leftover(p))
     return lines

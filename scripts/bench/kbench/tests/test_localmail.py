@@ -6,7 +6,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from types import SimpleNamespace
 from unittest import mock
 
@@ -117,6 +117,16 @@ class CommandTest(Case):
         self.assertNotIn("hunter2", str(caught.exception))
         self.assertNotIn("tok-en", str(caught.exception))
 
+    def test_every_call_has_a_timeout_and_one_that_passes_it_is_named(self):
+        def run(argv, **kwargs):
+            raise TimeoutExpired(argv, kwargs["timeout"])
+
+        for name, seconds in (("search-status", 120), ("add-api-user", 120), ("import", 3600),
+                              ("extract-backfill", 3600), ("embed-backfill", 3600)):
+            with self.assertRaisesRegex(MailError, "^localmail {}: no end within {} seconds$".format(
+                    name, seconds)):
+                localmail.call(self.p, self.dir / "config.toml", {"HOME": "/h"}, run, name, stdin="hunter2")
+
     def test_port(self):
         self.assertEqual(localmail.port({}), 18743)
         self.assertEqual(localmail.port({"KBENCH_MAIL_PORT": "20000"}), 20000)
@@ -157,6 +167,60 @@ class FastembedTest(Case):
         count = len(said)
         localmail.ensure_fastembed(self.p, env, said.append)
         self.assertEqual(len(said), count)
+
+
+class Child:
+    def __init__(self):
+        self.pid, self.returncode, self.done = 4242, None, []
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.done.append("terminate")
+
+    def kill(self):
+        self.done.append("kill")
+
+    def wait(self, timeout=None):
+        self.done.append("wait")
+
+
+class ServeTest(Case):
+    """Everything around the started server is a fake: no process, no port."""
+
+    def serve(self, running, answer=lambda *a, **k: SimpleNamespace(close=lambda: None)):
+        ca = self.dir / "tls" / "cert.pem"
+        ca.parent.mkdir(parents=True)
+        ca.write_text("")
+        child = Child()
+        with mock.patch.object(localmail, "wait_port_free"), \
+                mock.patch.object(localmail.procs, "launch", lambda *a: child), \
+                mock.patch.object(localmail.procs, "running", lambda p, name: running), \
+                mock.patch.object(localmail, "_opener", lambda ca: SimpleNamespace(open=answer)):
+            try:
+                localmail._serve(self.p, self.dir / "config.toml", {"HOME": "/h"}, ca)
+            except BaseException as error:
+                return child, error
+        return child, None
+
+    def test_a_server_that_answers_as_the_recorded_process_is_left_running(self):
+        child, error = self.serve(running=4242)
+        self.assertEqual((child.done, error), ([], None))
+
+    def test_a_server_that_is_no_longer_the_recorded_process_is_stopped(self):
+        child, error = self.serve(running=None)
+        self.assertIsInstance(error, MailError)
+        self.assertRegex(str(error), "4242.*not the process that was recorded")
+        self.assertEqual(child.done, ["terminate", "wait"])
+
+    def test_an_interrupt_while_waiting_stops_it_too(self):
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        child, error = self.serve(running=4242, answer=interrupt)
+        self.assertIsInstance(error, KeyboardInterrupt)
+        self.assertEqual(child.done, ["terminate", "wait"])
 
 
 class RebuildTest(Case):

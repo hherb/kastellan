@@ -12,11 +12,12 @@ import secrets
 import shutil
 import socket
 import ssl
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Optional
 from urllib.parse import quote
 
 from . import instance, pg, procs
@@ -32,7 +33,11 @@ _WORLD_KEY = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # What `search-status` must show at zero before the mailbox answers as it always will.
 _DRAINED = ("chunks_pending", "blobs_pending", "failed_embeddings", "failed_extractions")
 _SERVE_WAIT_S = 60
-_PORT_WAIT_S = 15
+_PORT_WAIT_S = 5
+_TIMEOUT_S = 120
+# These work through the whole mailbox.
+_LONG_TIMEOUT_S = 3600
+_LONG = ("import", "extract-backfill", "embed-backfill")
 
 
 class MailError(Exception):
@@ -127,7 +132,11 @@ def _reason(text: str) -> str:
 def call(p, config: Path, env: Mapping[str, str], run, *args: str, stdin: str = "") -> str:
     """Run one localmail command to its end; its standard output."""
     argv, clean = command(p, config, env, list(args))
-    done = run(argv, input=stdin, capture_output=True, text=True, env=clean)
+    timeout = _LONG_TIMEOUT_S if args[0] in _LONG else _TIMEOUT_S
+    try:
+        done = run(argv, input=stdin, capture_output=True, text=True, env=clean, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise MailError("localmail {}: no end within {} seconds".format(args[0], timeout)) from None
     if done.returncode != 0:
         # Not the standard output: for one command that is a key.
         raise MailError("localmail {}: {}".format(args[0], _reason(done.stderr)))
@@ -147,14 +156,22 @@ def mark_finished(directory: Path, manifest: dict) -> None:
     procs.replace_file(directory / _FINISHED, json.dumps(manifest["sha256"]).encode("utf-8"), 0o644)
 
 
-def ensure_fastembed(p, env: Mapping[str, str], say) -> None:
-    """The embedding model, copied into the home once."""
+def fastembed_source(p, env: Mapping[str, str]) -> Optional[Path]:
+    """Where to copy the embedding model from; None if the home has it already."""
     if p.fastembed.is_dir():
-        return
+        return None
     sources = [p.home / "localmail" / "fastembed", Path(env["HOME"]) / ".cache" / "fastembed"]
     source = next((s for s in sources if s.is_dir()), None)
     if source is None:
         raise MailError("no embedding model: neither {} nor {} exists".format(*sources))
+    return source
+
+
+def ensure_fastembed(p, env: Mapping[str, str], say) -> None:
+    """The embedding model, copied into the home once."""
+    source = fastembed_source(p, env)
+    if source is None:
+        return
     say("copying the embedding model (about 1.2 GB) from {}".format(source))
     partial = p.fastembed.with_name(p.fastembed.name + ".partial")
     if partial.exists():
@@ -164,7 +181,8 @@ def ensure_fastembed(p, env: Mapping[str, str], say) -> None:
     os.replace(str(partial), str(p.fastembed))
 
 
-def _wait_port_free(number: int) -> None:
+def wait_port_free(number: int) -> None:
+    """MailError if something still listens on the port after a short wait."""
     # `down` returns a moment before the kernel frees the port.
     deadline = time.monotonic() + _PORT_WAIT_S
     while True:
@@ -186,18 +204,30 @@ def _opener(ca: Path):
 def _serve(p, config: Path, env: Mapping[str, str], ca: Path) -> None:
     """Start the server and wait until it answers. It makes its own certificate when it has none."""
     number, log = port(env), p.logs / "localmail.log"
-    _wait_port_free(number)
+    wait_port_free(number)
     argv, clean = command(p, config, env, [
         "serve", "--bind", _HOST, "--port", str(number), "--tls-cert", str(ca),
         "--tls-key", str(ca.with_name("key.pem"))])
     child = procs.launch(p, "serve", argv, clean, log)
+    try:
+        _wait_answer(child, "https://{}:{}/v1/version".format(_HOST, number), ca, log)
+        # A wrapper that ran some other program since would never be stopped by `down`.
+        if procs.running(p, "serve") is None:
+            raise MailError("localmail serve (pid {}) is not the process that was recorded; "
+                            "KBENCH_LOCALMAIL_BIN must be the program itself".format(child.pid))
+    except BaseException:
+        procs.end(child)
+        raise
+
+
+def _wait_answer(child, url: str, ca: Path, log: Path) -> None:
     deadline = time.monotonic() + _SERVE_WAIT_S
     while time.monotonic() < deadline:
         if child.poll() is not None:
             raise MailError("localmail serve ended with status {}; see {}".format(child.returncode, log))
         try:
             if ca.is_file():
-                _opener(ca).open("https://{}:{}/v1/version".format(_HOST, number), timeout=5).close()
+                _opener(ca).open(url, timeout=5).close()
                 return
         except urllib.error.HTTPError as answer:
             raise MailError("localmail serve answered {} to /v1/version".format(answer.code))

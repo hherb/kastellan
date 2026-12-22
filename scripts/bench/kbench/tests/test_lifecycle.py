@@ -1,17 +1,22 @@
 """`up`, `down` and `status` with every program faked. Nothing here starts or signals a process."""
 from __future__ import annotations
 
+import functools
+import io
 import json
 import os
+import signal
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest import mock
 
-from kbench import lifecycle
+from kbench import __main__, guard, lifecycle, live
 from kbench.instance import IsolationError, paths
 from kbench.lifecycle import registry_tools, rotate_state, shown_settings
+from kbench.pg import PROGRAMS
 from kbench.procs import StopError
 
 
@@ -77,43 +82,82 @@ class ShownSettingsTest(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(got))
 
 
-class UpDownTest(Case):
-    """The order of refusals, and what a failure leaves. Every program is a fake."""
+class Outside(Case):
+    """An `up` that passes every check, with every program, signal and port faked."""
 
     def setUp(self):
         super().setUp()
-        self.env["USER"] = "u"
-        self.env["KBENCH_LOCALMAIL_BIN"] = str(self.tmp / "localmail")
-        self.env["KBENCH_PG_BIN"] = "/pg/bin"
+        pg_bin = self.tmp / "pgbin"
+        pg_bin.mkdir()
+        for name in PROGRAMS:
+            (pg_bin / name).write_text("")
+        self.env.update({"USER": "u", "KBENCH_LOCALMAIL_BIN": str(self.tmp / "localmail"),
+                         "KBENCH_PG_BIN": str(pg_bin)})
         (self.tmp / "localmail").write_text("")
+        (self.h / ".cache" / "fastembed").mkdir(parents=True)
         self.settings = self.tmp / "settings.env"
         self.settings.write_text("KASTELLAN_LLM_LOCAL_MODEL=m\n")
         self.src = self.tmp / "release"
         self.src.mkdir()
-        self.calls, self.active, self.said = [], "active", []
-        verify = mock.patch.object(lifecycle.world, "verify", lambda world_dir: self.unsound)
-        verify.start()
-        self.addCleanup(verify.stop)
-        self.unsound = []
+        for name in ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
+                     "kastellan-worker-egress-proxy"):
+            (self.src / name).write_text(name)
+            (self.src / name).chmod(0o700)
+        self.calls, self.active, self.said, self.unsound = [], "active", [], []
+        self.handlers = {}
+        self.patch(lifecycle.world, "verify", lambda world_dir: self.unsound)
+        self.patch(lifecycle.localmail, "wait_port_free", lambda number: None)
+        self.patch(live, "stop", functools.partial(live.stop, which=lambda name: "/bin/" + name))
+        self.patch(signal, "signal", self.set_handler)
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def set_handler(self, number, handler):
+        before = self.handlers.get(number, signal.SIG_DFL)
+        self.handlers[number] = handler
+        return before
+
+    def tearDown(self):
+        # Whatever happened, the caller's handlers are back.
+        self.assertEqual(set(self.handlers.values()) - {signal.SIG_DFL}, set())
 
     def run_fake(self, argv, **kwargs):
         self.calls.append(argv)
-        return CompletedProcess(argv, 0, self.active + "\n" if "is-active" in argv else "", "")
+        if argv[0] == "systemctl":
+            if argv[2:] == ["stop", live.UNIT]:
+                self.active = "inactive"
+            if argv[2:] == ["start", live.UNIT]:
+                self.active = "active"
+            if "is-active" in argv:
+                timer = argv[3] != live.UNIT
+                return CompletedProcess(argv, 0, "inactive\n" if timer else self.active + "\n", "")
+        return CompletedProcess(argv, 2 if Path(argv[0]).name == "psql" else 0, "", "")
 
-    def up(self, mode):
+    def up(self, mode, say=None):
         return lifecycle.up(self.p, self.p.worlds / "s1", self.settings, None, self.src, mode,
-                           self.run_fake, env=self.env, say=self.said.append)
+                            self.run_fake, env=self.env, say=say or self.said.append)
 
+    def down(self, say=None):
+        return lifecycle.down(self.p, self.run_fake, env=self.env, say=say or self.said.append)
+
+    def record(self):
+        return self.p.run / live.RECORD
+
+
+class RefusalTest(Outside):
     def refused(self, pattern, mode="beside-live"):
         with self.assertRaisesRegex(lifecycle.Refused, pattern):
             self.up(mode)
         self.assertEqual(self.said, [])
-        self.assertFalse(self.p.home.exists())
+        self.assertEqual([f.name for f in self.p.home.rglob("*") if f.is_file()], ["kbench.lock"])
         # Asked about the live unit at most; nothing was changed.
         for argv in self.calls:
             self.assertIn(argv[2], ("is-active", "show"))
 
-    def test_an_active_or_unknown_live_core_needs_a_choice(self):
+    def test_an_active_or_unknown_live_core_needs_a_choice_and_is_not_touched(self):
         for self.active in ("active", ""):
             self.refused("--beside-live", mode=None)
 
@@ -121,45 +165,260 @@ class UpDownTest(Case):
         self.settings.unlink()
         self.refused("KASTELLAN_PLANNER_MODE")
 
-    def test_an_unsound_world_and_missing_programs_are_refused(self):
+    def test_an_unsound_world_is_refused(self):
         self.unsound = ["questions.json is missing."]
         self.refused("questions.json is missing")
-        self.unsound = []
-        self.src.rmdir()
+
+    def test_what_can_be_foreseen_is_refused_before_the_live_core_is_stopped(self):
+        def busy(number):
+            raise lifecycle.localmail.MailError("port in use")
+
+        (self.src / "kastellan-cli").rename(self.src / "x")
+        self.refused("lacks kastellan-cli", "stop-live")
+        (self.src / "x").rename(self.src / "kastellan-cli")
+
+        psql = Path(self.env["KBENCH_PG_BIN"]) / "psql"
+        psql.unlink()
+        self.refused("lacks psql", "stop-live")
+        psql.write_text("")
+
+        for self.env["KBENCH_MAIL_PORT"] in ("x", "80"):
+            self.refused("KBENCH_MAIL_PORT", "stop-live")
+        del self.env["KBENCH_MAIL_PORT"]
+
+        (self.h / ".cache" / "fastembed").rmdir()
+        self.refused("no embedding model", "stop-live")
+        (self.h / ".cache" / "fastembed").mkdir()
+
+        with mock.patch.object(lifecycle.localmail, "wait_port_free", busy):
+            self.refused("port in use", "stop-live")
+
+        (self.tmp / "localmail").unlink()
+        self.refused("KBENCH_LOCALMAIL_BIN", "stop-live")
+
+    def test_no_build_directory_names_the_script(self):
+        self.src = self.tmp / "none"
         self.refused("build-release.sh")
 
     def test_an_instance_that_runs_is_left_running(self):
         with mock.patch.object(lifecycle, "running", lambda p, name: 77):
             self.refused("pid 77")
 
-    def test_a_failure_names_its_step_and_runs_down(self):
-        with self.assertRaisesRegex(lifecycle.UpError, "binaries.*lacks kastellan"):
-            self.up("beside-live")
-        self.assertIn("daemon: not running", self.said)
-        self.assertIn("live core: was not stopped by kbench; left alone", self.said)
-        self.assertNotIn("stop", [word for argv in self.calls for word in argv])
+    def test_a_live_core_still_stopped_from_before_is_put_back_first(self):
+        self.record().parent.mkdir(parents=True)
+        self.record().write_text("{}")
+        with self.assertRaisesRegex(lifecycle.Refused, "kbench down"):
+            self.up("stop-live")
+        self.assertEqual(self.said, [])
+        self.assertTrue(self.record().exists())
 
-    def test_down_with_nothing_there_reports_each_part_and_no_problem(self):
-        self.assertEqual(lifecycle.down(self.p, self.run_fake, env=self.env, say=self.said.append), [])
-        self.assertEqual(self.said, [
-            "daemon: not running", "serve: not running", "Postgres: not running",
-            "live core: was not stopped by kbench; left alone"])
-        self.assertEqual(self.calls, [])
+    def test_a_second_up_or_down_is_refused_at_once(self):
+        held = guard.take_lock(self.p.run / "kbench.lock")
+        try:
+            self.refused("another kbench up or down is running", "stop-live")
+            with self.assertRaisesRegex(lifecycle.Refused, "another kbench"):
+                self.down()
+        finally:
+            os.close(held)
 
-    def test_down_goes_on_after_a_process_that_will_not_stop(self):
-        def stop(p, name):
-            raise StopError(name + " is still running")
-
-        with mock.patch.object(lifecycle, "stop_pid", stop):
-            problems = lifecycle.down(self.p, self.run_fake, env=self.env, say=self.said.append)
-        self.assertEqual(problems, ["daemon: daemon is still running", "serve: serve is still running"])
-        self.assertIn("Postgres: not running", self.said)
+    def test_a_home_whose_prompts_are_the_repositorys_own_is_refused(self):
+        repo = self.tmp / "repo"
+        (repo / "prompts" / "inner").mkdir(parents=True)
+        (self.tmp / "links").mkdir()
+        (self.tmp / "links" / "seeds").symlink_to(repo / "seeds")
+        self.patch(lifecycle, "REPO", repo)
+        for home in (repo, repo / "prompts", self.tmp / "links"):
+            self.p = paths({"KBENCH_HOME": str(home)})
+            with self.assertRaisesRegex(IsolationError, "source"):
+                self.up("beside-live")
+        self.assertTrue((repo / "prompts" / "inner").is_dir())
+        self.assertFalse((repo / "run").exists())
 
     def test_a_bad_home_is_refused_by_down_and_status(self):
         env = dict(self.env, KBENCH_HOME=str(self.h / ".config" / "kastellan"))
         for act in (lifecycle.down, lifecycle.status):
             with self.assertRaises(IsolationError):
                 act(paths(env), self.run_fake, env=env)
+
+
+class FailureTest(Outside):
+    """After `live.stop`, whatever goes wrong, the live core comes back."""
+
+    def fail_with(self, error):
+        def step(src, dst):
+            self.assertEqual(self.active, "inactive")
+            self.assertTrue(self.record().exists())
+            raise error
+
+        self.patch(lifecycle.instance, "copy_binaries", step)
+
+    def assert_restored(self):
+        self.assertEqual(self.active, "active")
+        self.assertFalse(self.record().exists())
+        self.assertIsNone(lifecycle.leftover(self.p))
+
+    def assert_each_part_was_named(self):
+        for name in ("daemon", "serve", "Postgres", "live core"):
+            self.assertTrue([line for line in self.said if line.startswith(name + ": ")], name)
+
+    def test_a_step_that_fails(self):
+        self.fail_with(OSError("disk full"))
+        with self.assertRaisesRegex(lifecycle.UpError, "binaries.*disk full"):
+            self.up("stop-live")
+        self.assert_restored()
+        self.assert_each_part_was_named()
+
+    def test_an_interrupt(self):
+        self.fail_with(KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            self.up("stop-live")
+        self.assert_restored()
+        self.assert_each_part_was_named()
+
+    def test_a_closed_pipe(self):
+        def say(line):
+            if self.active == "inactive":
+                raise BrokenPipeError
+
+        with self.assertRaises(lifecycle.UpError):
+            self.up("stop-live", say=say)
+        self.assert_restored()
+
+    def test_an_interrupt_with_a_closed_pipe(self):
+        self.fail_with(KeyboardInterrupt())
+        lines = []
+
+        def say(line):
+            lines.append(line)
+            if len(lines) > 2:  # the two steps begun; `tee` is gone after that
+                raise BrokenPipeError
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.up("stop-live", say=say)
+        self.assert_restored()
+
+    def test_a_second_interrupt_while_stopping(self):
+        self.fail_with(KeyboardInterrupt())
+
+        def stop(p, name):
+            # Really it could not come: signals are held off by now.
+            self.assertEqual({self.handlers[s] for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)},
+                             {signal.SIG_IGN})
+            raise KeyboardInterrupt
+
+        self.patch(lifecycle, "stop_pid", stop)
+        with self.assertRaises(KeyboardInterrupt):
+            self.up("stop-live")
+        self.assert_restored()
+        self.assert_each_part_was_named()
+
+    def test_an_interrupt_in_the_moment_before_signals_are_held(self):
+        self.fail_with(OSError("disk full"))
+        real, tries = guard.held, []
+
+        def held():
+            tries.append(1)
+            if len(tries) == 1:
+                raise KeyboardInterrupt
+            return real()
+
+        self.patch(guard, "held", held)
+        with self.assertRaises(lifecycle.UpError):
+            self.up("stop-live")
+        self.assert_restored()
+
+    def test_processes_that_will_not_stop_are_reported_after_an_interrupt(self):
+        self.fail_with(KeyboardInterrupt())
+
+        def stop(p, name):
+            raise StopError(name + " is still running")
+
+        self.patch(lifecycle, "stop_pid", stop)
+        with self.assertRaises(KeyboardInterrupt):
+            self.up("stop-live")
+        for name in ("daemon", "serve"):
+            self.assertIn("{0}: PROBLEM: {0} is still running".format(name), self.said)
+        self.assert_restored()
+
+    def test_beside_live_never_touches_it(self):
+        self.patch(lifecycle.instance, "copy_binaries", mock.Mock(side_effect=OSError("disk full")))
+        with self.assertRaises(lifecycle.UpError):
+            self.up("beside-live")
+        self.assertIn("live core: was not stopped by kbench; left alone", self.said)
+        for argv in self.calls:
+            if argv[0] == "systemctl":
+                self.assertIn(argv[2], ("is-active", "show"))
+        self.assertNotIn("systemd-run", [argv[0] for argv in self.calls])
+
+
+class DownTest(Outside):
+    def test_with_nothing_there_each_part_is_named_and_there_is_no_problem(self):
+        self.assertEqual(self.down(), [])
+        self.assertEqual(self.said, [
+            "daemon: not running", "serve: not running", "Postgres: not running",
+            "live core: was not stopped by kbench; left alone"])
+        self.assertEqual(self.calls, [])
+
+    def test_puts_back_a_live_core_that_was_stopped(self):
+        live.stop(self.p, self.run_fake, self.h / ".config" / "kastellan")
+        self.assertEqual(self.active, "inactive")
+        self.assertIn("kbench down", lifecycle.leftover(self.p))
+        self.assertEqual(self.down(), [])
+        self.assertEqual(self.active, "active")
+        self.assertIsNone(lifecycle.leftover(self.p))
+        self.assertEqual(self.said[-1], "live core: restored")
+
+    def test_holds_signals_off_while_it_works(self):
+        seen = []
+        self.patch(lifecycle, "stop_pid", lambda p, name: seen.append(set(self.handlers.values())))
+        self.down()
+        self.assertEqual(seen, [{signal.SIG_IGN}] * 2)
+
+    def test_says_what_it_waits_for(self):
+        self.patch(lifecycle, "running", lambda p, name: 77)
+        self.patch(lifecycle, "stop_pid", lambda p, name: "stopped")
+        self.down()
+        self.assertRegex(self.said[0], "^daemon: stopping pid 77, which can take 25 seconds")
+        self.assertEqual(self.said[1], "daemon: stopped")
+
+    def test_goes_on_after_a_process_that_will_not_stop_and_an_unreadable_one(self):
+        def stop(p, name):
+            raise {"daemon": StopError("still running"), "serve": KeyboardInterrupt()}[name]
+
+        self.patch(lifecycle, "stop_pid", stop)
+        live.stop(self.p, self.run_fake, self.h / ".config" / "kastellan")
+        problems = self.down()
+        self.assertEqual(problems, ["daemon: still running", "serve: KeyboardInterrupt"])
+        self.assertIn("Postgres: not running", self.said)
+        self.assertEqual(self.active, "active")
+
+
+class CommandLineTest(Case):
+    """The exit status and the last line, for each way a command can end."""
+
+    def main(self, outcome):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.h), "KBENCH_HOME": str(self.p.home)}), \
+                mock.patch.object(lifecycle, "down", mock.Mock(side_effect=outcome)), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = __main__.main(["down"])
+        return code, err.getvalue().splitlines()
+
+    def test_each_ending(self):
+        for outcome, code, line in (([[]], 0, None), ([["x: y"]], 1, "1 problem"),
+                                    (lifecycle.Refused("busy"), 2, "kbench down: busy"),
+                                    (KeyboardInterrupt(), 130, "kbench down: interrupted")):
+            got, said = self.main(outcome)
+            self.assertEqual(got, code)
+            self.assertEqual(len(said), 1 if line else 0)
+            if line:
+                self.assertIn(line, said[0])
+
+    def test_a_live_core_still_stopped_is_the_last_line(self):
+        self.p.run.mkdir(parents=True)
+        (self.p.run / live.RECORD).write_text("{}")
+        for outcome in ([[]], [["x: y"]], KeyboardInterrupt()):
+            self.assertIn("`kbench down` restores it", self.main(outcome)[1][-1])
 
 
 if __name__ == "__main__":

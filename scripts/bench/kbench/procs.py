@@ -152,6 +152,16 @@ def launch(p, name: str, argv: list, env: dict, log: Path) -> subprocess.Popen:
     return child
 
 
+def end(child, wait_s: float = 10) -> None:
+    """Stop a child of this process, by its own handle rather than by the pidfile."""
+    child.terminate()
+    try:
+        child.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
 def _gone_within(is_ours, seconds: float, sleep) -> bool:
     """Poll until `is_ours` no longer answers True; False if it still does after `seconds`."""
     waited = 0.0

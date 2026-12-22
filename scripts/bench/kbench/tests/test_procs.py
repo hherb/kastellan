@@ -7,10 +7,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
+from types import SimpleNamespace
 
 from kbench.instance import paths
-from kbench.procs import StopError, proc_exe, proc_start, running, stop_pid, write_pid
+from kbench.procs import StopError, end, proc_exe, proc_start, running, stop_pid, write_pid
 
 EXE = "/bench/bin/kastellan"
 TOKEN = "boot:100"
@@ -79,6 +80,20 @@ class ProcExeTest(unittest.TestCase):
     def test_smoke_on_this_process(self):
         self.assertEqual(proc_exe(os.getpid()), os.path.realpath(sys.executable))
         self.assertRegex(proc_start(os.getpid()), r"^[0-9a-f-]{36}:[0-9]+$")
+
+
+class EndTest(unittest.TestCase):
+    def test_kills_a_child_that_ignores_the_first_request(self):
+        done = []
+
+        def wait(timeout=None):
+            done.append("wait")
+            if "kill" not in done:
+                raise TimeoutExpired("x", timeout)
+
+        end(SimpleNamespace(terminate=lambda: done.append("terminate"), kill=lambda: done.append("kill"),
+                            wait=wait))
+        self.assertEqual(done, ["terminate", "wait", "kill", "wait"])
 
 
 class Fake:
