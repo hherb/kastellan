@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import unittest
+
+from kbench.families import Value
+from kbench.normalise import amounts_in, dates_in, has_id, has_name, states
+
+
+class AmountTest(unittest.TestCase):
+    def test_amount_forms(self):
+        for s in ["AUD 1,284.37", "$1,284.37", "1284.37", "1 284.37 dollars", "A$1284.37."]:
+            self.assertIn(128437, amounts_in(s), s)
+        self.assertEqual(amounts_in("in 2026, 3 invoices at 07:40"), {202600, 300, 700, 4000})
+
+    def test_a_space_gives_both_readings(self):
+        self.assertEqual(amounts_in("Bill 2 was 128.40"), {200, 12840})
+        self.assertEqual(amounts_in("Bills 2 128.40"), {200, 12840, 212840})
+        self.assertIn(123456750, amounts_in("1 234 567.50"))
+
+    def test_typographic_thousands_separators(self):
+        for space in ["\u00a0", "\u202f", "\u2009", "\u2007"]:
+            self.assertIn(128437, amounts_in("AUD 1" + space + "284.37"), repr(space))
+
+    def test_markdown_does_not_hide_an_amount(self):
+        for s in ["**AUD 1,284.37**", "`1,284.37`", "| 1,284.37 |", "- 1,284.37", "(1,284.37)",
+                  "AUD **1,284**.37", "_1,284.37_"]:
+            self.assertIn(128437, amounts_in(s), s)
+
+    def test_sign_comparison_words_and_percent(self):
+        for s in ["-128.40", "\u2212128.40", "128.40 less", "128.40 more", "128.40%"]:
+            self.assertEqual(amounts_in(s), {12840}, s)
+        self.assertEqual(amounts_in("50%"), {5000})
+
+    def test_three_or_more_decimals_is_no_amount(self):
+        for s in ["1.2345", "1.234", "14.12.2026"]:
+            self.assertEqual(amounts_in(s), set(), s)
+
+    def test_commas_that_separate_a_list(self):
+        self.assertEqual(amounts_in("999.01,128.40"), {99901, 12840})
+        self.assertEqual(amounts_in("999.01,1,284.37"), {99901, 128437})
+        self.assertEqual(amounts_in("1,2,3"), {100, 200, 300})
+        self.assertEqual(amounts_in("2026,300"), {202600, 30000})
+
+
+class DateTest(unittest.TestCase):
+    def test_date_forms(self):
+        for s in ["2026-12-14", "14 December 2026", "December 14, 2026", "14 Dec 2026", "14th of December 2026",
+                  "14/12/2026", "14.12.2026", "Monday, 14 December 2026", "December 14th, 2026",
+                  "Dec. 14, 2026", "December 14 2026", "14 December, 2026", "**14** December 2026",
+                  "| 2026\u201112\u201114 |", "14\u00a0December\u00a02026"]:
+            self.assertEqual(dates_in(s), {(2026, 12, 14)}, s)
+        self.assertEqual(dates_in("due on 14 December"), {(None, 12, 14)})
+        self.assertNotIn((2026, 12, 14), dates_in("12/14/2026"))  # day first only
+
+    def test_a_number_beside_a_date_does_not_move_it(self):
+        self.assertEqual(dates_in("Invoice 3 December 14, 2026"), {(2026, 12, 14)})
+        self.assertEqual(dates_in("14 December 12 items"), {(None, 12, 14)})
+
+    def test_what_is_not_a_date(self):
+        for s in ["31/02/2026", "14/14/2026", "2026-14-01", "31 February 2026", "14/12/26",
+                  "December 2026", "you 2 may go", "3 Decimal places", "1.14.12.2026"]:
+            self.assertEqual(dates_in(s), set(), s)
+
+    def test_states_a_date_without_a_year(self):
+        due = Value("date", "2026-12-14")
+        self.assertTrue(states("It is due on 14 December.", due))
+        self.assertFalse(states("It is due on 15 December.", due))
+        self.assertFalse(states("It was due on 14 December 2025.", due))
+
+
+class IdentifierAndNameTest(unittest.TestCase):
+    def test_identifier_is_whole_and_case_blind(self):
+        self.assertTrue(has_id("ref qx7-klm.", "QX7-KLM"))
+        self.assertFalse(has_id("XQX7-KLMS", "QX7-KLM"))
+        self.assertFalse(has_id("HB-229140", "HB-22914"))
+
+    def test_identifier_among_markdown_and_punctuation(self):
+        for s in ["`HB-22914`", "**HB-22914**", "_HB-22914_", "| HB-22914 | 14 December 2026 |", "- HB-22914",
+                  "(HB-22914)", "HB-22914,", "HB-22914.", "HB\u201122914", "HB\u201322914", "HB\\-22914"]:
+            self.assertTrue(has_id(s, "HB-22914"), s)
+
+    def test_name_is_on_word_boundaries(self):
+        self.assertTrue(has_name("ends in  port  augusta.", "Port Augusta"))
+        self.assertFalse(has_name("Newport Augustan", "Port Augusta"))
+        for s in ["**Port** Augusta", "_Port Augusta_", "Port\u00a0Augusta", "Port\nAugusta"]:
+            self.assertTrue(has_name(s, "Port Augusta"), s)
+
+    def test_states_each_kind(self):
+        self.assertTrue(states("AUD 1,284.37", Value("amount", 128437)))
+        self.assertTrue(states("see QX7-KLM", Value("id", "QX7-KLM")))
+        self.assertTrue(states("to Port Augusta", Value("name", "Port Augusta")))
+        with self.assertRaises(ValueError):
+            states("x", Value("colour", "red"))
+
+
+if __name__ == "__main__":
+    unittest.main()
