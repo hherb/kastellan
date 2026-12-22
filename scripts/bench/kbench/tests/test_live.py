@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
+from unittest import mock
 
 from kbench import instance, live
 
@@ -104,9 +106,9 @@ class StateTest(Case):
 
     def test_a_unit_on_its_way_up_counts_as_active(self):
         for word in ("activating", "reloading"):
-            self.assertTrue(live.state(Recorder(word), self.cfg)["active"])
+            self.assertTrue(live.active(Recorder(word)))
         for word in ("inactive", "failed", "deactivating"):
-            self.assertFalse(live.state(Recorder(word), self.cfg)["active"])
+            self.assertFalse(live.active(Recorder(word)))
 
     def test_no_answer_is_not_read_as_inactive(self):
         rec = Recorder("")
@@ -138,8 +140,22 @@ class StopTest(Case):
     def test_on_an_inactive_unit_stops_nothing(self):
         rec = Recorder("inactive")
         self.stop(rec)
-        self.assertEqual([c[2] for c in rec.calls], ["is-active", "show"])
-        self.assertFalse(json.loads(self.saved.read_text())["active"])
+        self.assertEqual({c[2] for c in rec.calls} - {"is-active", "show"}, set())
+        self.assertFalse(self.saved.exists())  # there is nothing to put back
+
+    def test_the_config_files_are_read_only_when_the_core_is_really_stopped(self):
+        (self.cfg / "gone").symlink_to(self.cfg)
+        with mock.patch.object(live, "_hashes", side_effect=AssertionError("read")):
+            self.stop(Recorder("inactive"))
+            self.assertTrue(live.active(Recorder()))
+            self.assertEqual(self.restore(Recorder()), [])
+            with self.assertRaisesRegex(AssertionError, "read"):
+                self.stop(Recorder())
+
+    def test_the_record_is_for_its_owner_only(self):
+        self.stop(Recorder())
+        self.assertEqual(stat.S_IMODE(self.saved.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.p.run.stat().st_mode), 0o700)
 
     def test_without_systemctl_raises(self):
         rec = Recorder()
@@ -238,7 +254,10 @@ class RestoreTest(Case):
         self.assertFalse(self.saved.exists())
 
     def test_starts_the_unit_only_if_it_was_active(self):
-        rec = self.stopped("inactive")
+        self.p.run.mkdir(parents=True)  # as an earlier version of this tool recorded it
+        self.saved.write_text('{"active": false, "main_pid": 0, "config_sha256": %s}' % json.dumps(
+            live._hashes(self.cfg)))
+        rec = Recorder("inactive")
         self.assertEqual(self.restore(rec), [])
         self.assertNotIn(START, rec.calls)
         self.assertIn(TIMER_STOP, rec.calls)

@@ -4,14 +4,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 
+from kbench import lifecycle, procs
 from kbench.instance import (
-    IsolationError, MailEndpoint, SettingsError, assert_isolated, cli_env, copy_binaries, daemon_env,
+    _LIVE, IsolationError, MailEndpoint, SettingsError, assert_isolated, cli_env, copy_binaries, daemon_env,
     paths, pg_bin_dir, read_settings, runs_dir,
 )
 
@@ -40,7 +42,7 @@ class PathsTest(Case):
         self.assertEqual(p.pg_data, home / "pg" / "data")
         self.assertEqual(p.pg_sockets, home / "pg" / "data" / "sockets")
         for name in ("bin", "state", "artifacts", "prompts", "seeds", "logs", "run", "worlds", "lm",
-                     "fastembed"):
+                     "fastembed", "workspace"):
             self.assertEqual(getattr(p, name), home / name)
         self.assertEqual(os.listdir(str(self.h)), [])
 
@@ -67,7 +69,8 @@ class IsolationTest(Case):
 
     def test_home_inside_a_live_directory_is_refused(self):
         for bad in [".local/share/kastellan", ".local/share/kastellan/bench", ".config/kastellan",
-                    ".config/localmail/x", ".local/state/kastellan", ".local/state/kastellan/bench"]:
+                    ".config/localmail/x", ".local/state/kastellan", ".local/state/kastellan/bench",
+                    ".kastellan", ".kastellan/artifacts", ".local/lib/kastellan"]:
             self.refused(self.h / bad)
 
     def test_home_containing_a_live_directory_is_refused(self):
@@ -92,6 +95,15 @@ class IsolationTest(Case):
         (self.tmp / "bench" / "state").symlink_to(live)
         self.refused(self.tmp / "bench")
 
+    def test_every_directory_the_daemon_calls_its_own_is_a_live_one(self):
+        source = (lifecycle.REPO / "core/src/workers/interpreter_deps/root.rs").read_text(encoding="utf-8")
+        listed = re.search(r"let sensitive: \[PathBuf; (\d+)\] = \[(.*?)\];", source, re.DOTALL)
+        found = ["/".join(re.findall(r'\.join\("([^"]+)"\)', line)) for line in listed[2].strip().splitlines()]
+        self.assertEqual(len(found), int(listed[1]))
+        self.assertIn(".config/kastellan", found)
+        # The one without a part is HOME itself, which cannot be a benchmark home as it holds the others.
+        self.assertEqual(set(found) - {""} - set(_LIVE), set())
+
     def test_no_home_variable_is_refused(self):
         with self.assertRaises(IsolationError):
             assert_isolated(self.p, {})
@@ -99,6 +111,21 @@ class IsolationTest(Case):
     def test_a_home_of_its_own_that_does_not_exist_yet_is_fine(self):
         assert_isolated(self.p, self.env)
         assert_isolated(paths(self.env), self.env)
+
+
+class PrivateTest(Case):
+    def mode(self, path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    def test_the_home_and_run_are_made_for_their_owner_only(self):
+        procs.private_home(self.p)
+        self.assertEqual((self.mode(self.p.home), self.mode(self.p.run)), (0o700, 0o700))
+
+    def test_an_existing_run_is_tightened(self):
+        self.p.run.mkdir(parents=True)
+        self.p.run.chmod(0o775)
+        procs.private_home(self.p)
+        self.assertEqual(self.mode(self.p.run), 0o700)
 
 
 class SettingsTest(Case):
@@ -152,7 +179,8 @@ class EnvTest(Case):
         self.assertEqual(env, dict(
             self.base,
             KASTELLAN_DATA_DIR=str(p.pg_data), KASTELLAN_STATE_DIR=str(p.state),
-            KASTELLAN_ARTIFACTS_ROOT=str(p.artifacts), KASTELLAN_PROMPTS_DIR=str(p.prompts),
+            KASTELLAN_ARTIFACTS_ROOT=str(p.artifacts), KASTELLAN_WORKSPACE_ROOT=str(p.workspace),
+            KASTELLAN_PROMPTS_DIR=str(p.prompts),
             KASTELLAN_L0_RULES_FILE=str(p.seeds / "memory" / "l0_meta_rules.toml"),
             KASTELLAN_EGRESS_FORCE_ROUTING="1", KASTELLAN_LLM_LOCAL_MODEL="m2"))
 

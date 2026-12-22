@@ -18,11 +18,13 @@ from typing import Mapping, Optional
 
 from . import pg
 from .procs import (  # noqa: F401 - part of this module's interface
-    StopError, proc_exe, proc_start, replace_file, stop_pid, write_pid,
+    StopError, private_home, proc_exe, proc_start, replace_file, stop_pid, write_pid,
 )
 
-# The live instance's directories, relative to HOME.
-_LIVE = (".local/share/kastellan", ".config/kastellan", ".config/localmail", ".local/state/kastellan")
+# The live instance's directories, relative to HOME: those the daemon calls sensitive in
+# `core/src/workers/interpreter_deps/root.rs` (`guard_interpreter_root`), and the live localmail's.
+_LIVE = (".local/share/kastellan", ".config/kastellan", ".config/localmail", ".local/state/kastellan",
+         ".local/lib/kastellan", ".kastellan")
 # The one place under a live directory that may be written: the benchmark's results.
 _RUNS = ".local/state/kastellan/bench"
 
@@ -49,6 +51,7 @@ class Paths:
     pg_sockets: Path
     state: Path
     artifacts: Path
+    workspace: Path
     prompts: Path
     seeds: Path
     logs: Path
@@ -75,7 +78,8 @@ def paths(env: Mapping[str, str]) -> Paths:
     """The layout under KBENCH_HOME, else under $HOME. Creates nothing."""
     given = env.get("KBENCH_HOME")
     home = _absolute(Path(given) if given else Path(env["HOME"]) / ".local" / "share" / "kastellan-bench")
-    plain = ("bin", "state", "artifacts", "prompts", "seeds", "logs", "run", "worlds", "lm", "fastembed", "tap")
+    plain = ("bin", "state", "artifacts", "workspace", "prompts", "seeds", "logs", "run", "worlds", "lm",
+             "fastembed", "tap")
     return Paths(home=home, pg_data=home / "pg" / "data", pg_sockets=home / "pg" / "data" / "sockets",
                  **{name: home / name for name in plain})
 
@@ -187,6 +191,8 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
     env.update({
         "KASTELLAN_STATE_DIR": str(p.state),
         "KASTELLAN_ARTIFACTS_ROOT": str(p.artifacts),
+        # Where `core/src/workspace.rs` makes a task's scratch directories; by default in ~/.kastellan.
+        "KASTELLAN_WORKSPACE_ROOT": str(p.workspace),
         "KASTELLAN_PROMPTS_DIR": str(p.prompts),
         "KASTELLAN_L0_RULES_FILE": str(p.seeds / "memory" / "l0_meta_rules.toml"),
         "KASTELLAN_EGRESS_FORCE_ROUTING": "1",

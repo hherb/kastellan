@@ -24,6 +24,7 @@ def _generate(args: argparse.Namespace) -> int:
     if out is None:
         p = instance.paths(os.environ)
         instance.assert_isolated(p, os.environ)
+        instance.private_home(p)
         out = p.worlds / world.key_name(args.seed, anchor, args.mail_size)
     try:
         manifest = world.generate(args.seed, anchor, out, args.mail_size)

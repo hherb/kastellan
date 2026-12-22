@@ -1,17 +1,19 @@
 """Stopping the operator's live core for a measured run, and putting it back as it was.
 
-`run` is `subprocess.run`-shaped; every command goes through it. The config directory is
-only read, to hash its files: no content is kept or reported.
+`run` is `subprocess.run`-shaped; every command goes through it. The config directory is read by
+`stop`, when it does stop the core, and by `restore`, to compare: only to hash its files, and no
+content is kept or reported. Whether the core is active is asked without looking there.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import time
 from pathlib import Path
+
+from .procs import private_home, replace_file
 
 UNIT = "kastellan-core.service"
 _NET = "kbench-restore-live"
@@ -57,29 +59,34 @@ def _hashes(config_dir: Path) -> dict:
             for entry in sorted(config_dir.iterdir()) if entry.is_file()}
 
 
+def active(run) -> bool:
+    """Whether the live core runs, or is on its way up. LiveError if that cannot be told."""
+    return _word(run) in _UP
+
+
 def state(run, config_dir: Path) -> dict:
-    """How the live core and its config files are now."""
-    active = _word(run) in _UP
+    """How the live core and its config files are now. The one look into the config directory before a stop."""
+    up = active(run)
     pid = _systemctl(run, "show", UNIT, "-p", "MainPID", "--value").stdout.strip()
-    return {"active": active, "main_pid": int(pid) if pid.isdigit() else 0,
+    return {"active": up, "main_pid": int(pid) if pid.isdigit() else 0,
             "config_sha256": _hashes(config_dir)}
 
 
 def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) -> None:
-    """Record how things are, arm a timer that restarts the core, then stop it."""
+    """Record how things are, arm a timer that restarts the core, then stop it. A core that does not run is left so."""
     if which("systemctl") is None:
         raise NotImplementedError("--stop-live is Linux-only for now")
     record = p.run / RECORD
     if record.exists():
         raise LiveError("{} is left from an earlier run and says how things were found; "
                         "run `kbench down` first".format(record))
-    found = state(run, config_dir)
-    p.run.mkdir(parents=True, exist_ok=True)
-    temporary = record.with_name(RECORD + ".new")
-    temporary.write_text(json.dumps(found, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    os.replace(str(temporary), str(record))
-    if not found["active"]:
+    if not active(run):
         return
+    found = state(run, config_dir)
+    if not found["active"]:  # it ended just now, and not by our hand
+        return
+    private_home(p)
+    replace_file(record, (json.dumps(found, sort_keys=True, indent=1) + "\n").encode("utf-8"), 0o600)
     armed = False
     try:
         # What an earlier net left behind would keep the name taken. With nothing there both fail.

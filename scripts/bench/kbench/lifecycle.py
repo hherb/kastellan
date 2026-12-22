@@ -76,10 +76,10 @@ def registry_tools(state: Path) -> Optional[list]:
     return found
 
 
-def _live_active(run, env: Mapping[str, str]) -> Optional[bool]:
+def _live_active(run) -> Optional[bool]:
     """Whether the operator's live core runs; None where that cannot be told."""
     try:
-        return live.state(run, instance.live_config_dir(env))["active"]
+        return live.active(run)
     except (OSError, live.LiveError):
         return None
 
@@ -118,6 +118,7 @@ def _start_daemon(p: instance.Paths, env: dict, say) -> int:
 def _alone(p: instance.Paths):
     """Hold the lock that keeps two `up` or `down` from working on one home at once."""
     try:
+        instance.private_home(p)
         handle = guard.take_lock(p.run / _LOCK)
     except BlockingIOError:
         raise Refused("another kbench up or down is running") from None
@@ -155,7 +156,7 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
     lacking = pg.missing_programs(pg_bin)
     if lacking:
         raise Refused("{} lacks {}; set KBENCH_PG_BIN".format(pg_bin, ", ".join(lacking)))
-    active = _live_active(run, env)
+    active = _live_active(run)
     if active is not False and live_mode is None:
         raise Refused("the live core {}; choose --stop-live or --beside-live".format(
             "is running" if active else "may be running"))
@@ -204,7 +205,7 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
             if target.exists():
                 shutil.rmtree(str(target))
             shutil.copytree(str(source), str(target))
-        for made in (p.logs, p.run, p.lm):
+        for made in (p.logs, p.lm):
             made.mkdir(parents=True, exist_ok=True)
 
         begin("Postgres")
@@ -350,7 +351,7 @@ def status(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ) -> li
     server = instance.cluster(p, run, env)
     lines.append("Postgres: " + server.state())
     lines.append("world: {}".format(server.marker() or "none"))
-    active = _live_active(run, env)
+    active = _live_active(run)
     lines.append("live core: {}".format({True: "active", False: "not active", None: "cannot tell"}[active]))
     if leftover(p):
         lines.append(leftover(p))

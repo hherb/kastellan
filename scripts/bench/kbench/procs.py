@@ -1,7 +1,7 @@
 """Processes this tool started: naming them so that no other is ever signalled.
 
 A pidfile holds the pid, the executable and a start token. Where a function takes `p`, it is
-an `instance.Paths`; only its `run` directory is used.
+an `instance.Paths`; only its home and `run` directory are used.
 """
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ _POLL_S = 0.1
 
 class StopError(Exception):
     """A process of ours that would not die."""
+
+
+def private_home(p) -> None:
+    """Make `p.home` and its `run`, which says how the live core was found, for their owner only.
+
+    An existing home keeps its mode, `run` does not.
+    """
+    p.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    p.run.mkdir(exist_ok=True, mode=0o700)
+    p.run.chmod(0o700)
 
 
 def replace_file(target: Path, data: bytes, mode: int) -> None:
@@ -94,7 +104,7 @@ def write_pid(p, name: str, pid: int, exe: str, proc_start=proc_start) -> None:
     started = proc_start(pid)
     if started is None:
         raise ProcessLookupError("{} (pid {}) is already gone".format(name, pid))
-    p.run.mkdir(parents=True, exist_ok=True)
+    private_home(p)
     # Resolved, because that is the form `proc_exe` reports.
     text = "{}\n{}\n{}\n".format(pid, os.path.realpath(exe), started)
     replace_file(p.run / (name + ".pid"), text.encode("utf-8"), 0o644)

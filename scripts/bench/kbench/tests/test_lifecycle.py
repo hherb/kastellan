@@ -1,6 +1,7 @@
 """`up`, `down` and `status` with every program faked. Nothing here starts or signals a process."""
 from __future__ import annotations
 
+import builtins
 import functools
 import io
 import json
@@ -430,6 +431,26 @@ class TapTest(Outside):
         found = self.up(use_tap=False)
         self.assertEqual(self.daemon_env["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")
         self.assertEqual((found["tap"], self.order), (False, ["start daemon"]))
+
+    def test_beside_live_and_status_never_open_the_live_configuration(self):
+        config = self.h / ".config" / "kastellan"
+        config.mkdir(parents=True)
+        (config / "kastellan.env").write_text("x")
+
+        def watched(real):
+            def call(path, *args, **kwargs):
+                if str(config) in str(path):
+                    raise AssertionError("read " + str(path))
+                return real(path, *args, **kwargs)
+            return call
+
+        for target, name in ((builtins, "open"), (io, "open"), (os, "open"), (os, "listdir"), (os, "scandir")):
+            self.patch(target, name, watched(getattr(target, name)))
+        with self.assertRaises(AssertionError):
+            live._hashes(config)
+        self.up()
+        self.assertIn("live core: active", lifecycle.status(self.p, self.run_fake, env=self.env))
+        self.assertEqual(self.down(), [])
 
     def test_down_stops_it_after_the_daemon(self):
         self.up()

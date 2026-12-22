@@ -256,6 +256,7 @@ class CommandTest(unittest.TestCase):
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
             self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g2"), FILES)
+            self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):
         out = temp(self) / "w"

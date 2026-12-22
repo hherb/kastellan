@@ -99,13 +99,14 @@ The unit tests, from `scripts/bench`: `python3 -m unittest discover -s kbench/te
 
 ## What it will never touch
 
-- The live data is never written: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`, and `~/.local/state/kastellan`
-  except its `bench/` directory. A benchmark home inside or around one of these is refused.
-- **The files directly in `~/.config/kastellan` are read, though, by `status`, `up` and `bench`, in either live mode.**
-  The check whether the live core runs also takes a sha256 of each of them, credentials files included. The content
-  is only hashed in memory; it is never printed, kept or sent anywhere. Without `--stop-live` the hashes are thrown
-  away too. With it they are kept in `<benchmark home>/run/live.json`; `down` hashes the files again, reports any
-  that changed, and removes `live.json` once the live core is back.
+- The live data is never written: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`,
+  `~/.local/lib/kastellan`, `~/.kastellan`, and `~/.local/state/kastellan` except its `bench/` directory. A benchmark
+  home inside or around one of these is refused.
+- **The files directly in `~/.config/kastellan` are read only when kbench really stops the live core, and again when
+  `down` restores it.** It then takes a sha256 of each, credentials files included, keeps the hashes in
+  `<benchmark home>/run/live.json` (readable by you only), and reports any file that changed in between. The content
+  is only hashed in memory; it is never printed, kept or sent anywhere. `status`, and `up` and `bench` with
+  `--beside-live`, open no file there.
 - The live Postgres and the live localmail. The instance has its own of both; its Postgres is reached over a socket in
   the benchmark home, and is stopped only after it has proved to serve that directory.
 - Any process it did not start. A process is signalled only if its recorded pid, program and start time all match.
@@ -131,7 +132,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g1`: seed, anchor, messages, generator version |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
-| `state/`, `artifacts/` | the running daemon's own files |
+| `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
 | `logs/` | `daemon.log`, `localmail.log`, `postgres.log`, `tap.log` |
 | `run/` | pidfiles, locks, `instance.json`, and `live.json` while the live core is stopped |
 | `old/<UTC time>/` | `state`, `artifacts` and `tap` of earlier instances |
