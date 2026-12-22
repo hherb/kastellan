@@ -16,7 +16,7 @@ use serde_json::json;
 #[cfg(test)]
 use url::Url;
 
-use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
+use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 use kastellan_worker_web_common::fetch::FetchPolicy;
 use kastellan_worker_web_common::http::{make_get, HttpGet};
@@ -111,10 +111,10 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     pub fn from_env() -> anyhow::Result<Self> {
         let allow_raw =
             std::env::var("KASTELLAN_WEB_RESEARCH_ALLOWLIST").unwrap_or_else(|_| "[]".into());
-        let allowlist = HostAllowlist::from_env_json(&allow_raw)?;
-        // Content pages only: the search and embed endpoints keep their own rule.
-        let local =
-            LocalEndpoints::parse(std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
+        // The local endpoints are for content pages only: the search and embed
+        // endpoints keep their own rule and use just the allowlist.
+        let policy =
+            FetchPolicy::from_raw(&allow_raw, std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
 
         // Search source: broker UDS wins; a direct endpoint is validated against
         // the operator allowlist and fails closed (#428) if off-allowlist.
@@ -126,7 +126,7 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                     Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds)))
                 }
                 SearchProviderChoice::Endpoint { endpoint } => {
-                    let url = validate_endpoint(endpoint, &allowlist)
+                    let url = validate_endpoint(endpoint, &policy.allowlist)
                         .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
                     // HostAllowlist is not Clone: parse the JSON a second time for
                     // the provider's own copy (startup-only cost).
@@ -157,14 +157,13 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                 EmbedderChoice::Endpoint { endpoint } => {
                     // The embed endpoint host must be on the same allowlist (fail
                     // closed if the operator forgot to allow it).
-                    let embed_endpoint = validate_endpoint(endpoint, &allowlist)
+                    let embed_endpoint = validate_endpoint(endpoint, &policy.allowlist)
                         .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
                     let embed_transport = make_get("kastellan-web-research/0")?;
                     Some(Box::new(HttpEmbedder::new(embed_transport, embed_endpoint, model)))
                 }
                 EmbedderChoice::None => None,
             };
-        let policy = FetchPolicy { allowlist, local };
         Ok(Self { search, policy, transport, embedder })
     }
 }

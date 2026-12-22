@@ -60,6 +60,19 @@ pub struct FetchPolicy {
     pub local: LocalEndpoints,
 }
 
+impl FetchPolicy {
+    /// Build the policy from a web worker's raw environment values: its host
+    /// allowlist JSON and the `KASTELLAN_WEB_LOCAL_ENDPOINTS` value (`None` when
+    /// unset). A malformed value of either is an error, so the worker refuses to
+    /// start.
+    pub fn from_raw(allowlist: &str, local: Option<&str>) -> anyhow::Result<Self> {
+        Ok(Self {
+            allowlist: HostAllowlist::from_env_json(allowlist)?,
+            local: LocalEndpoints::parse(local)?,
+        })
+    }
+}
+
 /// Which rule accepted a hop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HopKind {
@@ -71,6 +84,7 @@ pub enum HopKind {
 
 /// Why one URL is refused. [`check_hop`] is the single rule; [`drive`] applies it
 /// to every hop.
+#[derive(Debug)]
 pub enum HopDenied {
     NonHttps(String),
     HostMissing,
@@ -359,9 +373,42 @@ mod tests {
         let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:5432/")]);
         assert!(matches!(drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()), Err(FetchError::NonHttps(_))));
         assert_eq!(t.calls(), 1);
-        // local -> public http: refused
+        // local -> public http: refused, unsent
         let t = FakeGet::new(vec![redirect_to("http://example.com/")]);
         assert!(matches!(drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()), Err(FetchError::NonHttps(_))));
+        assert_eq!(t.calls(), 1);
+    }
+
+    #[test]
+    fn a_public_page_cannot_redirect_to_an_undeclared_local_port_when_another_is_declared() {
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:5432/"), ok_resp("loc")]);
+        let res = drive(&t, &p, Url::parse("https://example.org/a").unwrap());
+        // A scheme refusal: the address is not declared, so it is no local hop.
+        assert!(matches!(res, Err(FetchError::NonHttps(s)) if s == "http"));
+        assert_eq!(t.calls(), 1, "the undeclared port is never requested");
+    }
+
+    #[test]
+    fn a_policy_from_raw_values_fails_on_a_bad_local_endpoint_and_names_the_key() {
+        let e = FetchPolicy::from_raw(r#"["example.com"]"#, Some(r#"["localhost:1"]"#))
+            .err()
+            .expect("a bad entry must fail the start");
+        let msg = e.to_string();
+        assert!(msg.contains("KASTELLAN_WEB_LOCAL_ENDPOINTS"), "{msg}");
+        assert!(msg.contains("localhost:1"), "{msg}");
+        // A malformed allowlist still fails too.
+        assert!(FetchPolicy::from_raw("example.com", None).is_err());
+    }
+
+    #[test]
+    fn a_policy_from_raw_values_holds_both_grants_and_no_local_one_when_unset() {
+        let p = FetchPolicy::from_raw(r#"["example.com"]"#, Some(r#"["127.0.0.1:18711"]"#)).unwrap();
+        assert!(p.allowlist.is_allowed("example.com"));
+        assert!(p.local.contains("127.0.0.1".parse().unwrap(), 18711));
+        let p = FetchPolicy::from_raw(r#"["example.com"]"#, None).unwrap();
+        assert!(p.allowlist.is_allowed("example.com"));
+        assert!(p.local.is_empty());
     }
 
     #[test]

@@ -116,12 +116,21 @@ pub enum ResearchError {
     Search(SearchError),
 }
 
-fn short_fetch_reason(e: &FetchError) -> String {
+/// `local_declared` picks the wording of the scheme and port reasons: the planner
+/// is told about declared local endpoints, so with one declared a bare "https
+/// only" would contradict that. With none declared the reasons do not mention them.
+fn short_fetch_reason(e: &FetchError, local_declared: bool) -> String {
     match e {
         // HostDenied/NonHttps can fire on the initial hit URL (hop 0) as well as
         // on a redirect target, so the reason says "target", not "redirect".
+        FetchError::PortDenied(p) if local_declared => {
+            format!("fetch-failed: port {p} refused (https on 443, or a declared local endpoint)")
+        }
         FetchError::PortDenied(p) => format!("fetch-failed: port {p} refused (https on 443 only)"),
         FetchError::HostDenied(h) => format!("fetch-failed: target host {h} off-allowlist"),
+        FetchError::NonHttps(s) if local_declared => format!(
+            "fetch-failed: target scheme {s} not https (plain http only to a declared local endpoint)"
+        ),
         FetchError::NonHttps(s) => format!("fetch-failed: target scheme {s} not https"),
         FetchError::TooManyRedirects => "fetch-failed: too many redirects".to_string(),
         FetchError::MissingLocation => "fetch-failed: redirect without Location".to_string(),
@@ -200,7 +209,7 @@ fn refused_hit_reason(policy: &FetchPolicy, hit: &Hit) -> String {
         .ok()
         .filter(|url| url.host_str().is_some_and(|h| policy.allowlist.is_allowed(h)))
         .and_then(|url| check_hop(policy, &url).err())
-        .map(|denied| short_fetch_reason(&denied.into()))
+        .map(|denied| short_fetch_reason(&denied.into(), !policy.local.is_empty()))
         .unwrap_or_else(|| "off-allowlist".to_string())
 }
 
@@ -213,7 +222,8 @@ fn fetch_and_chunk<T: HttpGet>(
     url: &str,
 ) -> Result<FetchedPage, String> {
     let url = Url::parse(url).map_err(|e| format!("fetch-failed: bad url: {e}"))?;
-    let outcome = drive(transport, policy, url).map_err(|e| short_fetch_reason(&e))?;
+    let outcome = drive(transport, policy, url)
+        .map_err(|e| short_fetch_reason(&e, !policy.local.is_empty()))?;
     // `drive` returns any non-3xx terminal response, including 4xx/5xx. An error
     // page (403 bot-challenge, 404, 500) is not a usable source — record it rather
     // than extracting its error HTML into bogus passages.
@@ -508,23 +518,65 @@ mod tests {
 
     #[test]
     fn a_refused_hit_on_an_allowlisted_host_keeps_its_specific_reason() {
-        let s = direct_json(&search_json(&[
-            ("A", "http://docs.example.org/a"),
-            ("B", "https://docs.example.org:8443/b"),
-            ("C", "https://user:pw@docs.example.org/c"),
-            ("D", "http://evil.test/d"),
-        ]));
-        let t = FakeGet::new(vec![]);
-        let a = policy(&["docs.example.org"], &[]);
-        let out = research(&s, &t, &a, None, "q term", 3, 3).unwrap();
-        let reasons: Vec<&str> = out.unfetched.iter().map(|u| u.reason.as_str()).collect();
-        assert_eq!(reasons, vec![
-            "fetch-failed: target scheme http not https",
-            "fetch-failed: port 8443 refused (https on 443 only)",
-            "fetch-failed: url carries credentials",
-            "off-allowlist",
-        ]);
-        assert_eq!(t.calls(), 0);
+        // The scheme and port reasons mention local endpoints only when one is declared.
+        let cases: [(&[&str], [&str; 2]); 2] = [
+            (&[], [
+                "fetch-failed: target scheme http not https",
+                "fetch-failed: port 8443 refused (https on 443 only)",
+            ]),
+            (&["127.0.0.1:18711"], [
+                "fetch-failed: target scheme http not https (plain http only to a declared local endpoint)",
+                "fetch-failed: port 8443 refused (https on 443, or a declared local endpoint)",
+            ]),
+        ];
+        for (locals, [scheme, port]) in cases {
+            let s = direct_json(&search_json(&[
+                ("A", "http://docs.example.org/a"),
+                ("B", "https://docs.example.org:8443/b"),
+                ("C", "https://user:pw@docs.example.org/c"),
+                ("D", "http://evil.test/d"),
+                ("E", "http://localhost:18711/e"),
+            ]));
+            let t = FakeGet::new(vec![]);
+            let p = policy(&["docs.example.org"], locals);
+            let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+            let reasons: Vec<&str> = out.unfetched.iter().map(|u| u.reason.as_str()).collect();
+            assert_eq!(reasons, vec![
+                scheme,
+                port,
+                "fetch-failed: url carries credentials",
+                "off-allowlist",
+                "off-allowlist",
+            ], "{locals:?}");
+            assert_eq!(t.calls(), 0);
+        }
+    }
+
+    #[test]
+    fn a_refused_redirect_reason_mentions_local_endpoints_only_when_one_is_declared() {
+        let cases: [(&[&str], &str, &str); 4] = [
+            (&[], "http://docs.example.org/x", "fetch-failed: target scheme http not https"),
+            (&[], "https://docs.example.org:8443/x", "fetch-failed: port 8443 refused (https on 443 only)"),
+            (
+                &["127.0.0.1:18711"],
+                "http://127.0.0.1:18712/x",
+                "fetch-failed: target scheme http not https (plain http only to a declared local endpoint)",
+            ),
+            (
+                &["127.0.0.1:18711"],
+                "https://docs.example.org:8443/x",
+                "fetch-failed: port 8443 refused (https on 443, or a declared local endpoint)",
+            ),
+        ];
+        for (locals, target, reason) in cases {
+            let s = direct_json(&search_json(&[("A", "https://docs.example.org/a")]));
+            let t = FakeGet::new(vec![redirect_to(target)]);
+            let p = policy(&["docs.example.org"], locals);
+            let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+            assert_eq!(out.unfetched.len(), 1, "{target} {locals:?}");
+            assert_eq!(out.unfetched[0].reason, reason, "{target} {locals:?}");
+            assert_eq!(t.calls(), 1);
+        }
     }
 
     #[test]

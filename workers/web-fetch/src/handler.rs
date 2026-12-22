@@ -12,8 +12,7 @@ use kastellan_protocol::{codes, server::Handler, RpcError};
 use serde::Deserialize;
 use url::Url;
 
-use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
-use kastellan_worker_web_common::allowlist::HostAllowlist;
+use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_worker_web_common::http::{make_get, HttpGet};
 
 use kastellan_worker_web_common::extract::{extract, main_type};
@@ -27,22 +26,32 @@ struct FetchParams {
 /// Message for a URL carrying a username or password, on any hop.
 const USERINFO_REFUSED: &str = "url carries credentials";
 
+/// How a scheme refusal ends. The planner is told about declared local endpoints,
+/// so once one is declared "https only" would contradict that.
+fn scheme_rule(local_declared: bool) -> &'static str {
+    if local_declared {
+        "use https, or plain http to a declared local endpoint (exact address and port)"
+    } else {
+        "https only"
+    }
+}
+
 /// Validate the initial URL: parse, then apply [`check_hop`].
 fn check_url(raw: &str, policy: &FetchPolicy) -> Result<Url, RpcError> {
     let url = Url::parse(raw)
         .map_err(|e| RpcError::new(codes::INVALID_PARAMS, format!("bad url: {e}")))?;
-    check_hop(policy, &url).map_err(hop_denied_to_rpc)?;
+    check_hop(policy, &url).map_err(|denied| hop_denied_to_rpc(denied, !policy.local.is_empty()))?;
     Ok(url)
 }
 
-fn hop_denied_to_rpc(denied: HopDenied) -> RpcError {
+fn hop_denied_to_rpc(denied: HopDenied, local_declared: bool) -> RpcError {
     match denied {
         HopDenied::HostMissing => {
             RpcError::new(codes::INVALID_PARAMS, "url has no host".to_string())
         }
         HopDenied::NonHttps(s) => RpcError::new(
             codes::POLICY_DENIED,
-            format!("scheme {s:?} not allowed; https only"),
+            format!("scheme {s:?} not allowed; {}", scheme_rule(local_declared)),
         ),
         HopDenied::HostDenied(h) => {
             RpcError::new(codes::POLICY_DENIED, format!("host {h:?} not on allowlist"))
@@ -57,7 +66,7 @@ fn hop_denied_to_rpc(denied: HopDenied) -> RpcError {
     }
 }
 
-fn fetch_err_to_rpc(e: FetchError) -> RpcError {
+fn fetch_err_to_rpc(e: FetchError, local_declared: bool) -> RpcError {
     match e {
         FetchError::PortDenied(p) => RpcError::new(
             codes::POLICY_DENIED,
@@ -69,7 +78,7 @@ fn fetch_err_to_rpc(e: FetchError) -> RpcError {
         ),
         FetchError::NonHttps(s) => RpcError::new(
             codes::POLICY_DENIED,
-            format!("redirect scheme {s:?} not allowed; https only"),
+            format!("redirect scheme {s:?} not allowed; {}", scheme_rule(local_declared)),
         ),
         FetchError::TooManyRedirects => {
             RpcError::new(codes::OPERATION_FAILED, "too many redirects".to_string())
@@ -111,11 +120,10 @@ impl WebFetchHandler<Box<dyn HttpGet>> {
     /// otherwise uses `ReqwestGet`.
     pub fn from_env() -> anyhow::Result<Self> {
         let raw = std::env::var("KASTELLAN_WEB_FETCH_ALLOWLIST").unwrap_or_else(|_| "[]".to_string());
-        let allowlist = HostAllowlist::from_env_json(&raw)?;
-        let local =
-            LocalEndpoints::parse(std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
+        let policy =
+            FetchPolicy::from_raw(&raw, std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
         let transport = make_get("kastellan-web-fetch/0")?;
-        Ok(Self { policy: FetchPolicy { allowlist, local }, transport })
+        Ok(Self { policy, transport })
     }
 }
 
@@ -148,7 +156,8 @@ impl<T: HttpGet> Handler for WebFetchHandler<T> {
         // depth: `drive` is safe to call with any URL, never trusting that its
         // caller pre-checked.
         let url = check_url(&p.url, &self.policy)?;
-        let outcome = drive(&self.transport, &self.policy, url).map_err(fetch_err_to_rpc)?;
+        let outcome = drive(&self.transport, &self.policy, url)
+            .map_err(|e| fetch_err_to_rpc(e, !self.policy.local.is_empty()))?;
         let extracted = extract(&outcome.content_type, &outcome.body).map_err(|e| {
             RpcError::new(codes::OPERATION_FAILED, format!("extraction failed: {e}"))
         })?;
@@ -216,6 +225,31 @@ mod tests {
             assert_eq!(e.code, codes::POLICY_DENIED, "{url}");
         }
         assert_eq!(h.transport.calls(), 0);
+    }
+
+    #[test]
+    fn a_scheme_refusal_mentions_local_endpoints_only_when_one_is_declared() {
+        // (declared endpoints, how both messages end)
+        let cases: [(&[&str], &str); 2] = [
+            (&[], "https only"),
+            (
+                &["127.0.0.1:18711"],
+                "use https, or plain http to a declared local endpoint (exact address and port)",
+            ),
+        ];
+        for (locals, ending) in cases {
+            let t = FakeGet::new(vec![redirect_to("http://example.com/x")]);
+            let mut h = WebFetchHandler::with_parts(policy(&["example.com"], locals), t);
+            for (url, message) in [
+                ("http://localhost:18711/", format!(r#"scheme "http" not allowed; {ending}"#)),
+                ("http://127.0.0.1:18712/", format!(r#"scheme "http" not allowed; {ending}"#)),
+                ("https://example.com/", format!(r#"redirect scheme "http" not allowed; {ending}"#)),
+            ] {
+                let e = h.call("web.fetch", json!({"url": url})).unwrap_err();
+                assert_eq!(e.code, codes::POLICY_DENIED, "{url} {locals:?}");
+                assert_eq!(e.message, message, "{url} {locals:?}");
+            }
+        }
     }
 
     #[test]
