@@ -254,7 +254,7 @@ def _personal_messages(graph: Graph, count: int) -> list:
     return out
 
 
-def _shadowed(graph: Graph, m: Message, stream: Stream, taken) -> tuple:
+def _shadowed(graph: Graph, m: Message, taken) -> tuple:
     """(role, organisation, day, months, stamp, what it quotes) of the shadow of a message with a fact."""
     org = next(o for o in graph.orgs if o.name in m.sender + m.to + m.subject)
     # On the day of its message, whatever the age of other filler: no span of dates, at either end of the
@@ -282,7 +282,7 @@ def _noise_messages(graph: Graph, count: int, signal: list) -> list:
         attachments = ()
         like = None
         if i < len(shadows):
-            like = _shadowed(graph, shadows[i], stream, taken)
+            like = _shadowed(graph, shadows[i], taken)
             org, day = like[1:3]
         else:
             org = stream.pick(of_facts if stream.below(_FACT_ORG_SHARE) == 0 else noisy)
@@ -314,7 +314,7 @@ def _noise_messages(graph: Graph, count: int, signal: list) -> list:
 
 def _personal_count(mail_size: int, signal: int) -> int:
     """How many of `mail_size` messages are personal, where `signal` of them carry facts."""
-    return max(0, min(mail_size // _PERSONAL_SHARE, mail_size - signal))
+    return mail_size // _PERSONAL_SHARE
 
 
 def _room(mail_size: int, signal: int) -> int:

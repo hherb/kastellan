@@ -184,19 +184,36 @@ class IdentifierAndNameTest(unittest.TestCase):
         for said, found in [("Ref-X7K9QZ", {"REFX7K9QZ"}), ("booking_X7K9QZ", {"BOOKINGX7K9QZ"}),
                             ("see example.com/booking/X7K9QZ", {"COMBOOKINGX7K9QZ"})]:
             self.assertEqual(references(said), found, said)
-        # No part of these has it.
-        self.assertEqual(references("Covid-19, utf-8, Mid-2026, ref-48213, sha256-abc123"), set())
+        # Nor does it have to be in one part: a run of parts is enough.
+        for said, found in [("Ref-AB12-CD34", {"REFAB12CD34"}), ("Booking-AB-1234", {"BOOKINGAB1234"}),
+                            ("Ref-BK/2026/00412", {"REFBK202600412"})]:
+            self.assertEqual(references(said), found, said)
+        # No part and no run of parts of these has it.
+        self.assertEqual(references("Covid-19, utf-8, Mid-2026, ref-48213, sha256-abc123, Mid-Dec-2026"), set())
 
     def test_a_months_name_before_a_long_number_is_no_date(self):
         """A day has two digits and a year four."""
         self.assertEqual(references("DEC-48213, MAR48213 and 22-DEC-20261"), {"DEC48213", "MAR48213", "22DEC20261"})
         self.assertEqual(references("22-DEC-2026, DEC2026, 22ND-DEC-2026, 1ST-JAN-2027 and 3RD/MAR/27"), set())
 
+    def test_one_word_of_a_date_does_not_make_the_rest_a_date(self):
+        self.assertEqual(references("X7K-DEC-12 or MAY-X7K9"), {"X7KDEC12", "MAYX7K9"})
+
     def test_a_date_written_as_one_number_is_no_reference(self):
         for said in ["as of 20261222", "run 20261222T100208Z", "20261222T1002", "19991231"]:
             self.assertEqual(references(said), set(), said)
         # Not a day of any month, so a number like any other of its length.
         self.assertEqual(references("20261322, 20261232 and 30261222"), {"20261322", "20261232", "30261222"})
+
+    def test_a_date_inside_a_reference_does_not_hide_it(self):
+        """Only a token that is a date and no more is one. A prefix and the day of a trip is how a
+        reference is easily invented."""
+        for said, found in [("BK-20261115", {"BK20261115"}), ("REF-20261222", {"REF20261222"}),
+                            ("INV/20261201", {"INV20261201"}), ("BK-20261222-001", {"BK20261222001"}),
+                            ("TRIP_20270103", {"TRIP20270103"}), ("20261222-0007", {"202612220007"}),
+                            ("X7K9-20261222", {"X7K920261222"}), ("BK20261115", {"BK20261115"}),
+                            ("20261115BK", {"20261115BK"}), ("202611150042", {"202611150042"})]:
+            self.assertEqual(references(said), found, said)
 
     def test_what_a_careful_answer_may_hold_is_no_reference(self):
         for said in ["There is no such trip.", "No trip to Port Augusta in 4233 messages; 48213 at most.",

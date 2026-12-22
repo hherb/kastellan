@@ -1,7 +1,7 @@
 """Filler written in the likeness of the mail that carries facts, so that no cheap filter finds that mail.
 
 Every message with a fact gets a shadow: a message from the organisation the fact is about (or, where
-the reader wrote the message, from the reader to that organisation), close to it in time, with an
+the reader wrote the message, from the reader to that organisation), with an
 attachment whose name holds every part and every whole word of the fact's that is no identifier. It
 is sent on the day of its message. Its subject begins with the subject of its message and its body
 ends by quoting the body of its message, both with every value left out (`redact`). So whatever
@@ -60,8 +60,8 @@ def _blank(found) -> str:
 
     The length and the marks stay, because the mail server's subject and sender filters take "_" for
     any one character: a filter written for the form of a value then finds the blank as well. The
-    currency before an amount stays too, "AUD _,___.__": it is a word like any other, and only one
-    message of a world has it outside a PDF.
+    currency before an amount stays too, "AUD _,___.__": it is a word like any other, and of the mail
+    with facts only one message of a world has it outside a PDF.
     """
     value = found.group()
     kept = forms.CURRENCY if value.startswith(forms.CURRENCY) else ""

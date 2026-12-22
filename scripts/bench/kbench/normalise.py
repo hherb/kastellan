@@ -13,14 +13,16 @@ Markdown marks that can sit inside a value are removed.
 #   - as a reference of any form (`references`): one of capitals alone ("QWERTY" reads as a word), one with
 #     a small letter and no long number ("Ref48213", "abc123"), one of fewer than five characters, a
 #     number of fewer than six digits in a row (a count, a year, the number of a message), also in groups
-#     ("4821-3907", "123-456-789" could be a span of numbers), and one with a space or a dot inside
-#     ("X7K 9QZ", "BK.2026.00412").
+#     ("4821-3907", "123-456-789" could be a span of numbers), one with a space or a dot inside
+#     ("X7K 9QZ", "BK.2026.00412"), and one whose only letters are a month's short name or "ST", "ND",
+#     "RD", "TH" beside at most four digits in a row ("MAR-2048", "ND4821" read as dates).
 # Read as a reference though it is none (`references`; it matters only where a question has no answer
 # and the answer names such a thing all the same):
 #   - capitals joined to digits, five characters or more: "ISO-8601", "COVID-19", "SHA-256", "UTC-10",
-#     "FY2026", "Q4-2026", "2026-W52";
-#   - any number of six or more digits that is no date: a telephone number without spaces, a time in
-#     seconds, a count of 100000 or more.
+#     "FY2026", "Q4-2026", "2026-W52", also as a part of a longer token ("x86_64/ARM64");
+#   - any number of six or more digits: a telephone number without spaces, a time in seconds, a count
+#     of 100000 or more, and a date with its time written as numbers in any form but
+#     "20261222T100208" ("20261222-100208", "20261222100208"), so also the name of a world or a run.
 from __future__ import annotations
 
 import re
@@ -243,9 +245,8 @@ def shaped(text: str, shape: str) -> set[str]:
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?")
 # A date as one number, "20261222", alone or with a time after it, "20261222T100208Z": a day of a month
 # of the years 1900 to 2099. It is as long as a reference of digits, and the names of run directories
-# are written so.
-_COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9])(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])"
-                           r"(?:T[0-9]{4}(?:[0-9]{2})?Z?)?(?![A-Za-z0-9])")
+# are written so. Only a token that is this and no more is a date: "BK-20261222" is a reference.
+_COMPACT_DATE = re.compile(r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])(?:T[0-9]{4}(?:[0-9]{2})?Z?)?")
 # Letters and digits, in parts joined by "-", "/" or "_": "X7K9QZ", "BK/2026/00412", "22-Dec-2026".
 _TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-/_][A-Za-z0-9]+)*")
 _JOINERS = re.compile(r"[-/_]")
@@ -258,6 +259,9 @@ _FEWEST_DIGITS = 6
 # date has in a row, those of its year: "DEC-2026" is a date, "DEC-48213" is not.
 _DATE_WORDS = frozenset(_NAMES.split("|")) | {"st", "nd", "rd", "th"}
 _MOST_DATE_DIGITS = 4
+# The most parts of a token that are looked at together, besides the whole of it: "AB-12-CD-34" in
+# "Ref-AB-12-CD-34". It bounds the work on a token of very many parts.
+_MOST_PARTS = 4
 
 
 def _looks_like_one(text: str) -> bool:
@@ -280,12 +284,17 @@ def _looks_like_one(text: str) -> bool:
 
 def _is_reference(token: str) -> bool:
     """Whether one token of letters, digits and joiners is a reference, or holds one."""
+    if _COMPACT_DATE.fullmatch(token):
+        return False
     parts = _JOINERS.split(token)
-    # "482139", "2026-004128", "ref-482139"; not a date, a year, a count or the number of a message.
+    # "482139", "2026-004128", "ref-482139"; not a year, a count or the number of a message.
     if any(part.isdigit() and len(part) >= _FEWEST_DIGITS for part in parts):
         return True
-    # The whole of it, "BK-48213", or one part of it whatever it is joined to, "Ref-X7K9QZ".
-    return _looks_like_one(token) or any(_looks_like_one(part) for part in parts)
+    # The whole of it, "BK-48213", or a few parts of it in a row whatever they are joined to:
+    # "Ref-X7K9QZ", "Booking-AB-1234".
+    runs = ("-".join(parts[start:start + length])
+            for length in range(1, _MOST_PARTS + 1) for start in range(len(parts) - length + 1))
+    return _looks_like_one(token) or any(map(_looks_like_one, runs))
 
 
 def references(text: str) -> set[str]:
@@ -293,12 +302,13 @@ def references(text: str) -> set[str]:
 
     A reference is: at least five letters and digits with a digit among them and every letter a capital
     ("X7K9QZ", "BK-48213", "REF/2026/00123"), or a number of six or more digits in a row ("482139",
-    "ref-482139"). A token holds one if one of its parts is one ("Ref-X7K9QZ"). A date in the forms
-    this module reads, with or without a time, and a date as one number ("20261222") are none. The
+    "ref-482139"). A token holds one if up to four of its parts in a row are one ("Ref-X7K9QZ",
+    "Booking-AB-1234"). A date in the forms this module reads, with or without a time, and a token
+    that is a date as one number and no more ("20261222") are none. The
     result is in capitals. What is deliberately not read, and what is read though it is no reference,
     is listed at the top of this module.
     """
-    text = _COMPACT_DATE.sub(" ", _STAMP.sub(" ", _level(text)))
+    text = _STAMP.sub(" ", _level(text))
     return {_JOINERS.sub("", token).upper() for token in _TOKEN.findall(text) if _is_reference(token)}
 
 

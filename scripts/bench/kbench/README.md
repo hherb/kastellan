@@ -175,15 +175,19 @@ invoice numbers or booking references, **any** invoice number or booking referen
 answer, an invented one included **as long as it is written in the form the generator uses**. On the question that
 has no answer, an invented reference in any other form is wrong too. There a reference is: five or more letters and
 digits, with a digit among them and every letter a capital, with or without `-`, `/` or `_` between them
-(`X7K9QZ`, `BK-48213`, `REF/2026/00412`), also when it is joined to a word (`Ref-X7K9QZ`); or a number of six or
-more digits in a row. A date is not one in the forms the scorer reads, `20261222` among them.
+(`X7K9QZ`, `BK-48213`, `REF/2026/00412`), also when up to four such parts in a row are joined to a word
+(`Ref-X7K9QZ`, `Booking-AB-1234`); or a number of six or more digits in a row. A date is not one in the forms the
+scorer reads; `20261222` and `20261222T100208Z` are among them when they stand alone, and `BK-20261222` is a
+reference.
 
 - **Not recognised as a reference:** capitals alone (`QWERTY` reads as a word); one with a small letter and no long
   number (`Ref48213`); a number of up to five digits in a row, also in groups (`4821-3907` could be a span of
-  numbers); one with a space or a dot inside (`X7K 9QZ`).
+  numbers); one with a space or a dot inside (`X7K 9QZ`); a month's short name or `ST`, `ND`, `RD`, `TH` beside at
+  most four digits in a row (`MAR-2048`, `ND4821` read as dates).
 - **Taken for a reference though it is none:** capitals joined to digits such as `ISO-8601`, `COVID-19`, `UTC-10`,
-  `FY2026` or `2026-W52`, and any number of six or more digits that is no date (a telephone number without spaces).
-  An answer that says "there is none" and names such a thing is scored `wrong`.
+  `FY2026`, `IMAP4` or `2026-W52`; any number of six or more digits (a telephone number without spaces); a date
+  with its time written as numbers in another form than the one above (`20261222-100208`), and so the name of a
+  world or a run. An answer that says "there is none" and names such a thing is scored `wrong`.
 
 On the list questions an invented reference in another form is still not seen.
 Another wrong value, an amount that is on no list for example, is not noticed as such either; the answer is then
@@ -274,8 +278,11 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
     phrase of the facts together with the exclusion of those words finds the facts alone;
   - a phrase that runs from one field into the next. The mail server searches subject, sender, body and recipient
     as one text, in that order, so the last words of a subject followed by the sender's address are one phrase.
+    It searches the names of attachments twice over, as written and split into words, so `"bill-2026-11.pdf bill"`
+    finds bills alone; and one invoice of a world has a second attachment, which `"pdf ticket"` finds
+    (both seen on Postgres, 2026-12-23).
 - **A world must have room for its filler.** `generate` refuses a `--mail-size` too small for a mail in the likeness
-  of every mail with a fact (about 245 messages), and says the size that fits.
+  of every mail with a fact (below 244 messages with today's facts), and says the size that fits.
 - **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
   skills stay unlisted while untrusted; an approved or pinned one would carry over from one question to the next.
 - Never run `kastellan-cli install`, `uninstall` or `matrix` for this instance: they act on the live one. For any
