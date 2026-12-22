@@ -123,7 +123,7 @@ def _precheck(args: argparse.Namespace) -> int:
         _complain("[WARN] {}: made with another version of prompts/{}; it still runs".format(name, prompt))
 
     def done(name: str, problems: list, seconds: float, note: str) -> None:
-        verdict = "PROBLEM: " + "; ".join(problems) if problems else "ok ({})".format(note) if note else "ok"
+        verdict = "PROBLEM: " + "; ".join(problems) if problems else "ok " + note if note else "ok"
         _say("{}: {}, {:.0f} s".format(name, verdict, seconds))
 
     results = precheck.run(url, model, precheck.FIXTURES, settings, post=precheck.http_post, done=done)

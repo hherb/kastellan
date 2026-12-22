@@ -74,19 +74,19 @@ def to_fixture(record: dict, kind: str, prompt_sha256: str) -> dict:
 
 
 def _examine(kind: str, response) -> tuple:
-    """(what is wrong with a reply, what the daemon has to look past to read it)."""
+    """(what is wrong with a reply, what the daemon has to look past to read it, whether only its shape is wrong)."""
     try:
         choice = response["choices"][0]
         reason, content = choice.get("finish_reason"), choice["message"].get("content")
     except (AttributeError, IndexError, KeyError, TypeError):
-        return ["the answer holds no reply"], ""
+        return ["the answer holds no reply"], "", False
     if reason == "length":
-        return ["the reply did not stop by itself, it was cut off"], ""
+        return ["the reply did not stop by itself, it was cut off"], "", False
     problems = [] if reason == "stop" else ["finish_reason is {!r}, not 'stop'".format(reason)]
     if not isinstance(content, str) or not content.strip(_BLANK):
-        return problems + ["the reply is empty"], ""
+        return problems + ["the reply is empty"], "", reason == "stop"
     refused, note = replies.read(kind, content)
-    return problems + ([refused] if refused else []), note
+    return problems + ([refused] if refused else []), note, refused is not None and reason == "stop"
 
 
 def check_reply(kind: str, response) -> list:
@@ -180,27 +180,47 @@ def load(fixtures_dir: Path) -> list:
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(fixtures_dir.glob("*.json"))]
 
 
+def _ask(url: str, kind: str, body: dict, post) -> tuple:
+    """As `_examine`, of the reply to one request; also where there is none."""
+    try:
+        return _examine(kind, post(url, body))
+    except PostError as error:
+        problem = str(error)
+    except socket.timeout:
+        problem = "no answer within {} seconds".format(LIMIT_S)
+    except (OSError, http.client.HTTPException) as error:
+        problem = "the connection failed: {}".format(str(error) or type(error).__name__)
+    return [problem], "", False
+
+
 def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], post=http_post,
         done=lambda name, problems, seconds, note: None) -> list:
     """Send every fixture to `<url>/chat/completions`; returns (name, problems) for each.
 
-    `settings` are those of the daemon whose requests these stand for. `done` is called after each one;
-    its `note` says what the daemon has to look past to read the reply, "" if nothing.
+    A reply of the wrong shape is asked for once more, as the daemon does, but with the same request.
+    `settings` are those of the daemon whose requests these stand for. `done` is called after each
+    fixture; its `note` says what a pass is owed to, if not to a plain first reply.
     """
     off, switch = _thinking(settings)
     results = []
     for fixture in load(fixtures_dir):
         body = _as_sent_here(fixture, model, off, switch)
-        started, note = time.monotonic(), ""
-        try:
-            problems, note = _examine(fixture["kind"], post(url.rstrip("/") + "/chat/completions", body))
-        except PostError as error:
-            problems = [str(error)]
-        except (OSError, http.client.HTTPException) as error:
-            problems = ["no answer within {} seconds".format(LIMIT_S) if isinstance(error, socket.timeout)
-                        else "the connection failed: {}".format(str(error) or type(error).__name__)]
+
+        def ask() -> tuple:
+            return _ask(url.rstrip("/") + "/chat/completions", fixture["kind"], body, post)
+
+        started = time.monotonic()
+        problems, note, only_shape = ask()
+        notes = ["({})".format(note)] if note else []
+        if only_shape:
+            first = "; ".join(problems)
+            problems, note, _ = ask()
+            if problems:
+                problems = ["first ask: " + first, "second ask: " + "; ".join(problems)]
+            else:
+                notes = ["on the second ask (first: {})".format(first)] + (["({})".format(note)] if note else [])
         results.append((fixture["name"], problems))
-        done(fixture["name"], problems, time.monotonic() - started, note)
+        done(fixture["name"], problems, time.monotonic() - started, " ".join(notes))
     return results
 
 

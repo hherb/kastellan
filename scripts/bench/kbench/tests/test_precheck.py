@@ -129,7 +129,56 @@ class RunTest(unittest.TestCase):
         got = precheck.run("http://h/v1", "m", self.tmp, {}, post=lambda url, body: with_content(OK, content),
                            done=lambda name, problems, seconds, note: told.append((name, note)))
         self.assertEqual(got[0], ("a", []))
-        self.assertEqual(told[0], ("a", "JSON found inside other text"))
+        self.assertEqual(told[0], ("a", "(JSON found inside other text)"))
+
+    def asked(self, *replies):
+        """One planner fixture, answered with these in turn: (problems, the note, how often it was asked)."""
+        one = self.tmp / "one"
+        one.mkdir(exist_ok=True)
+        (one / "a.json").write_bytes((self.tmp / "a.json").read_bytes())
+        left, sent, told = list(replies), [], []
+
+        def post(url, body):
+            sent.append(body)
+            reply = left.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        got = precheck.run("http://h/v1", "m", one, {}, post=post,
+                           done=lambda name, problems, seconds, note: told.append(note))
+        self.assertEqual(sent, [sent[0]] * len(sent))  # the same request again, nothing added
+        return got[0][1], told[0], len(sent)
+
+    def test_a_refused_shape_is_asked_for_once_more(self):
+        tick = with_content(OK, '{"tick": null}')
+        self.assertEqual(self.asked(OK), ([], "", 1))
+        problems, note, count = self.asked(tick, OK)
+        self.assertEqual((problems, count), ([], 2))
+        self.assertRegex(note, r"^on the second ask \(first: .*exactly one of.*\)$")
+        fenced = with_content(OK, 'x {"answer": {"body": "b"}}')
+        self.assertRegex(self.asked(tick, fenced)[1], r"^on the second ask \(first: .*\) \(JSON found inside")
+        for empty in ("", None):
+            self.assertEqual(self.asked(with_content(OK, empty), OK)[2], 2)
+
+    def test_two_refused_shapes_are_a_problem_with_both_reasons(self):
+        prose, tick = with_content(OK, "Sure!"), with_content(OK, '{"tick": null}')
+        problems, note, count = self.asked(prose, tick)
+        self.assertEqual((note, count, len(problems)), ("", 2, 2))
+        self.assertRegex(problems[0], "^first ask: .*not JSON")
+        self.assertRegex(problems[1], "^second ask: .*exactly one of")
+        problems, _, count = self.asked(prose, socket.timeout())
+        self.assertEqual((count, len(problems)), (2, 2))
+        self.assertRegex(problems[1], "^second ask: no answer within")
+
+    def test_what_is_no_matter_of_shape_is_a_problem_at_once(self):
+        prose = with_content(OK, "Sure!")
+        for reply in (with_finish(OK, "length"), with_finish(prose, "length"), with_finish(prose, "tool_calls"),
+                      with_finish(prose, None), {"choices": []}, precheck.PostError("the server answered 500: x"),
+                      ConnectionRefusedError(111, "refused"), socket.timeout()):
+            problems, note, count = self.asked(reply)
+            self.assertTrue(problems, reply)
+            self.assertEqual((note, count), ("", 1), reply)
 
     def sent(self, settings, **bodies):
         """What is sent for fixtures of these kinds, whose requests carry these keys."""
@@ -378,6 +427,13 @@ class CommandTest(unittest.TestCase):
         code, out, _ = self.main("precheck")
         self.assertEqual(code, 1)
         self.assertRegex(out, "^one: PROBLEM: .*did not stop by itself")
+
+    def test_a_second_ask_is_said(self):
+        replies = [with_content(OK, "Sure!"), OK]
+        self.patch(precheck, "http_post", lambda url, body: replies.pop(0))
+        code, out, _ = self.main("precheck")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"^one: ok on the second ask \(first: .*not JSON.*\), \d+ s\n$")
 
     def test_no_fixture_is_a_problem_and_not_a_pass(self):
         (self.fixtures / "one.json").unlink()
