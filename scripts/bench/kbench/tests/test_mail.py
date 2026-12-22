@@ -179,6 +179,18 @@ class MailTest(unittest.TestCase):
         for m in FILLER:
             self.assertIsNone(place.search(m.subject + "\n" + m.body), m.subject + "\n" + m.body)
 
+    def test_filler_states_no_booking_by_the_mailbox_owner(self):
+        # A question counts the owner's bookings; no filler may add to them.
+        owner = address(G.me)
+        sent = [m for m in FILLER if m.sender == owner]
+        self.assertGreater(len(sent), 100)
+        for m in sent:
+            self.assertNotIn("book", (m.subject + "\n" + m.body).lower(), m.subject + "\n" + m.body)
+        claim = re.compile(r"\b(?:i am booking|i booked|i have booked|we booked|we have booked)\b", re.IGNORECASE)
+        for m in FILLER:
+            if m.role == "personal":
+                self.assertIsNone(claim.search(m.subject + "\n" + m.body), m.subject + "\n" + m.body)
+
     def test_noise_subjects_are_varied(self):
         subjects = Counter(m.subject for m in BIG if m.role == "noise")
         self.assertGreaterEqual(len(subjects), 1500)

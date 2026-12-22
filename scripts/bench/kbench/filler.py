@@ -5,10 +5,11 @@ the sending noise organisation.
 
 The templates use the words of the signal mail (invoice, bill, booking, ticket,
 receipt, payment, order, statement, due, total) so that no single keyword sets
-the facts apart. None of them may say that the reader booked or holds a ticket
-for travel, was sent an invoice or a bill, or owes or paid anything, and none
-may hold a place of `facts.PLACES`, a date, an amount or anything shaped like an
-identifier.
+the facts apart. None of them may say that the reader, or whoever writes to the
+reader, booked, reserved, was invoiced or billed, or paid or owes anything, or
+that the reader holds a ticket for travel; and none may hold a place of
+`facts.PLACES`, a date, an amount or anything shaped like an identifier. Personal
+templates and their slots do not use "book" at all: the reader sends some of them.
 """
 from __future__ import annotations
 
@@ -47,8 +48,8 @@ SLOTS = {name: _words(values) for name, values in {
             " pumpkin soup, bean chilli, lemon cake, ginger biscuits, potato bake",
     "thing": "a salad, some bread, dessert, the good cheese, a bottle of something, biscuits, extra chairs,"
              " the big teapot, a fruit bowl, napkins, ice, the picnic rug",
-    "day": "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, the weekend, any evening,"
-           " a quiet morning, next week, later on",
+    "day": "on Monday, on Tuesday, on Wednesday, on Thursday, on Friday, on Saturday, on Sunday, this weekend,"
+           " next week, later on, one evening, after work",
     "outing": "picnic, garden party, beach walk, quiz night, choir concert, working bee, bush walk, street fair,"
               " bake sale, fishing trip, museum visit, dance class",
     "mishap": "runaway umbrella, collapsing chair, seagull incident, burnt sausages, muddy dog, flat tyre,"
@@ -57,11 +58,11 @@ SLOTS = {name: _words(values) for name, values in {
             " pressure sprayer, post-hole digger, label maker",
     "genre": "detective, science fiction, historical, adventure, comic, travel writing, gardening, poetry,"
              " mystery, biography, fantasy, nature",
-    "chore": "fence, garage clear-out, compost heap, bookshelves, gutter clearing, shed roof, attic boxes,"
+    "chore": "fence, garage clear-out, compost heap, hall shelving, gutter clearing, shed roof, attic boxes,"
              " veggie beds, woodpile, curtain rails, path weeding, window washing",
     "plant": "lemon tree, fern, tomato seedling, succulent, rosemary, fig cutting, orchid, basil pot, passionfruit"
              " vine, lavender, chilli bush, mint patch",
-    "club": "choir, garden club, book group, walking group, craft circle, film society, chess club, cycling group,"
+    "club": "choir, garden club, reading circle, walking group, craft circle, film society, chess club, cycling group,"
             " history circle, bread bakers, sketching group, quiz team",
     "hobby": "knitting, pottery, chess, juggling, bread baking, sketching, ukulele, crosswords, beekeeping,"
              " origami, woodturning, stargazing",
@@ -87,23 +88,23 @@ THREADS = (
      ("Of course. It is in the shed, come by whenever suits.",
       "Thank you, I will look after it.",
       "No rush bringing it back.")),
-    ("A book for {relative}: {genre}?",
-     "I have just finished a very good {genre} book. Do you think {relative} would enjoy it?",
+    ("A novel for {relative}: {genre}?",
+     "I have just finished a very good {genre} novel. Do you think {relative} would enjoy it?",
      ("I am sure of it. Could I read it first?",
       "I will drop it round with {thing}.",
       "You are too kind.")),
     ("Help with the {chore} {day}",
      "Any chance of a hand with the {chore}? Many hands and all that.",
      ("Happy to. I can manage a morning.",
-      "Brilliant. Lunch is {dish}, on me.",
+      "Brilliant. I will make {dish} for lunch.",
       "In that case I will stay the afternoon too.")),
     ("How is the {plant} going since the {outing}?",
      "How is the {plant} I gave you? Mine is looking a bit sorry for itself.",
      ("Thriving, surprisingly. Try less water.",
       "I will. I may have been too keen.",
       "Bring it over if it gets worse.")),
-    ("Booking the hall for the {club} {outing}",
-     "I am booking the hall for the {club} {outing}. Could you help set up?",
+    ("Setting up the hall for the {club} {outing}",
+     "The hall needs setting up for the {club} {outing}. Could you help?",
      ("Count me in. What time of day?",
       "Early afternoon. Bring {thing} if you can.",
       "Will do.")),
