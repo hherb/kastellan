@@ -6,16 +6,13 @@ import json
 import os
 import subprocess
 import sys
-import time
 import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, guard, instance, lifecycle, runner, score, world
+from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, runner, score, world
 
 COMMANDS = ("generate", "precheck", "up", "run", "score", "down", "status", "bench")
-# `bench` tries to stop the instance this often, a second apart, while another kbench has the lock.
-_DOWN_TRIES = 300
 
 
 def _not_built(args: argparse.Namespace) -> int:
@@ -110,61 +107,7 @@ def _score(args: argparse.Namespace) -> int:
 
 
 def _bench(args: argparse.Namespace) -> int:
-    if not args.no_precheck:
-        _complain("kbench bench: warning: the pre-check is not built yet; it is skipped")
-    # Fixed here, so that midnight cannot fall between making the world and using it.
-    args.anchor = args.anchor or datetime.now(timezone.utc).date()
-    world_dir = instance.paths(os.environ).worlds / world.key_name(args.seed, args.anchor, args.mail_size)
-    if not (world_dir / "manifest.json").is_file():
-        code = _generate(args)
-        if code:
-            return code
-    problems = _up_run_down(args)
-    # An instance that did not stop cleanly, or a live core not restored, must not look like success.
-    return max(_score(args), 1 if problems else 0)
-
-
-def _up_run_down(args: argparse.Namespace) -> list:
-    """`up`, `run` and, whatever happens from the start of `up` on, `down`; returns its problems."""
-    ended = []  # what `down` returned, once it has; or that there is nothing to stop
-
-    def end() -> None:
-        if not ended:
-            ended.append(_down_when_free())
-
-    with guard.interrupts():
-        # Two layers: `up` and `run` have handlers of their own, so a first signal may have been
-        # spent on those, and the one that comes here can still cut the inner `end` short. After
-        # that one, signals are ignored until this block is left.
-        try:
-            try:
-                try:
-                    _up(args)
-                except (instance.IsolationError, lifecycle.Refused, instance.SettingsError):
-                    ended.append([])  # `up` changed nothing; what runs, if anything, is not ours
-                    raise
-                _run(args)
-            finally:
-                end()
-        finally:
-            end()
-    return ended[0]
-
-
-def _down_when_free() -> list:
-    for tries_left in reversed(range(_DOWN_TRIES)):
-        try:
-            problems = lifecycle.down(instance.paths(os.environ), subprocess.run, say=_say)
-            break
-        except lifecycle.Refused as busy:
-            if not tries_left:
-                raise
-            if tries_left == _DOWN_TRIES - 1:
-                _complain("kbench bench: {}; waiting to stop the instance".format(busy))
-            time.sleep(1)
-    if problems:
-        _complain("kbench bench: {} problem(s) while stopping, named above".format(len(problems)))
-    return problems
+    return bench.bench(args, _generate, _up, _run, _score, _say, _complain)
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -225,12 +168,12 @@ def build_parser() -> argparse.ArgumentParser:
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
     scored.set_defaults(handler=_score)
 
-    bench = commands["bench"]
-    _world_options(bench)
-    _instance_options(bench, mode_required=True)
-    bench.add_argument("--size", choices=sorted(runner.SIZES), required=True)
-    bench.add_argument("--no-precheck", action="store_true", help="do not check the model first")
-    bench.set_defaults(handler=_bench, out=None, split="dev", resume=False)
+    whole = commands["bench"]
+    _world_options(whole)
+    _instance_options(whole, mode_required=True)
+    whole.add_argument("--size", choices=sorted(runner.SIZES), required=True)
+    whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
+    whole.set_defaults(handler=_bench, out=None, split="dev", resume=False)
     return parser
 
 

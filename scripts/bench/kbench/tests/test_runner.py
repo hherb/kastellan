@@ -1,4 +1,4 @@
-"""The runner and `bench`. `ask` is a fake Popen that appends to an audit mirror in a temp directory."""
+"""The runner. `ask` is a fake Popen that appends to an audit mirror in a temp directory."""
 from __future__ import annotations
 
 import io
@@ -13,13 +13,11 @@ from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from unittest import mock
 
-from kbench import __main__, guard, instance, lifecycle, live, runner, score
+from kbench import __main__, guard, instance, lifecycle, runner, score
 from kbench.families import Key, Question, Value
 from kbench.runner import Context, RunError, ask_one, select
-from kbench.tests import test_lifecycle
 
 HEAD = "{:<8}  {:<32}  BODY\n".format("ID", "CREATED_AT")
-REAL_DOWN = lifecycle.down
 WORLD = "s5-20261222-m50-g1"
 
 
@@ -386,153 +384,6 @@ class RunTest(Case):
     def test_the_name_of_a_run(self):
         self.assertEqual(runner.new_run_dir(Path("/r"), "quick", 5, lambda: 86400).name,
                          "19700102T000000-quick-s5")
-
-
-class BenchTest(Case):
-    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
-
-    def setUp(self):
-        super().setUp()
-        self.steps, self.handlers = [], {}
-        self.patch(signal, "signal", self.set_handler)
-        self.patch(os, "environ", dict(os.environ, **self.env))
-        self.patch(__main__.time, "sleep", lambda seconds: self.steps.append("wait"))
-        anchor = WORLD.split("-")[1]
-        self.argv = ["bench", "--seed", "5", "--mail-size", "50", "--size", "quick", "--beside-live",
-                     "--anchor", "{}-{}-{}".format(anchor[:4], anchor[4:6], anchor[6:])]
-        (self.p.worlds / WORLD / "manifest.json").write_text("{}")
-        for target, name, value in ((lifecycle, "up", {"binaries_sha256": {}}), (lifecycle, "down", []),
-                                    (__main__, "_run", 0), (__main__, "_score", 0), (__main__, "_generate", 0)):
-            self.patch(target, name, self.step(name.strip("_"), value))
-
-    def set_handler(self, number, handler):
-        before = self.handlers.get(number, signal.SIG_DFL)
-        self.handlers[number] = handler
-        return before
-
-    def tearDown(self):
-        self.assertEqual(set(self.handlers.values()) - {signal.SIG_DFL}, set())
-
-    def step(self, name, *outcomes):
-        """A stand-in that notes its name; an exception among the outcomes is raised."""
-        left = list(outcomes)
-
-        def stand_in(*args, **kwargs):
-            self.steps.append(name)
-            outcome = left.pop(0) if len(left) > 1 else left[0]
-            if isinstance(outcome, signal.Signals):
-                handler = self.handlers[outcome]
-                if callable(handler):
-                    handler(outcome, None)
-                self.steps.append(name + " went on")
-                return []
-            if isinstance(outcome, BaseException):
-                raise outcome
-            return outcome
-
-        return stand_in
-
-    def bench(self, *more):
-        self.steps.clear()
-        self.err = io.StringIO()
-        with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
-            return __main__.main(self.argv + list(more))
-
-    def test_the_steps_and_the_warning(self):
-        self.assertEqual(self.bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "score"])
-        self.assertIn("pre-check is not built yet", self.err.getvalue())
-        self.bench("--no-precheck")
-        self.assertEqual(self.err.getvalue(), "")
-
-    def test_an_absent_world_is_made_first(self):
-        (self.p.worlds / WORLD / "manifest.json").unlink()
-        self.bench()
-        self.assertEqual(self.steps[0], "generate")
-        self.patch(__main__, "_generate", self.step("generate", 2))
-        self.assertEqual(self.bench(), 2)
-        self.assertEqual(self.steps, ["generate"])
-
-    def test_the_exit_code_is_scores_unless_down_had_problems(self):
-        self.patch(__main__, "_score", self.step("score", 1))
-        self.assertEqual(self.bench(), 1)
-        self.patch(__main__, "_score", self.step("score", 0))
-        self.patch(lifecycle, "down", self.step("down", ["live core: x"]))
-        self.assertEqual(self.bench(), 1)
-        self.assertEqual(self.steps[-1], "score")
-
-    def test_down_runs_after_an_error_or_an_interrupt_in_the_run(self):
-        for error, code in ((RunError("x"), 1), (KeyboardInterrupt(), 130), (BrokenPipeError(), 1),
-                            (lifecycle.Refused("x"), 2), (SystemExit(3), None)):
-            self.patch(__main__, "_run", self.step("run", error))
-            if code is None:
-                with self.assertRaises(SystemExit):
-                    self.bench()
-            else:
-                self.assertEqual(self.bench(), code)
-            self.assertEqual(self.steps, ["up", "run", "down"], error)
-
-    def test_down_runs_after_an_up_that_failed_or_was_interrupted(self):
-        # An interrupt may come out of `up` although the instance is fully up.
-        for error, code in ((lifecycle.UpError("x"), 1), (KeyboardInterrupt(), 130), (BrokenPipeError(), 1)):
-            self.patch(lifecycle, "up", self.step("up", error))
-            self.assertEqual(self.bench(), code)
-            self.assertEqual(self.steps, ["up", "down"])
-
-    def test_what_up_refused_to_touch_is_left_alone(self):
-        for error in (lifecycle.Refused("serve already runs"), instance.IsolationError("x"),
-                      instance.SettingsError("x")):
-            self.patch(lifecycle, "up", self.step("up", error))
-            self.assertEqual(self.bench(), 2)
-            self.assertEqual(self.steps, ["up"])
-
-    def test_each_signal_in_the_run_leads_to_down(self):
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            self.patch(__main__, "_run", self.step("run", number))
-            self.assertEqual(self.bench(), 130)
-            self.assertEqual(self.steps, ["up", "run", "down"])
-
-    def test_a_signal_just_as_down_begins_does_not_skip_it(self):
-        # `up` or `run` took a first signal on handlers of its own, so ours are still armed.
-        for first in (0, KeyboardInterrupt()):
-            self.patch(__main__, "_run", self.step("run", first))
-            self.patch(lifecycle, "down", self.step("down", signal.SIGTERM))
-            self.assertEqual(self.bench(), 130)
-            self.assertEqual(self.steps, ["up", "run", "down", "down", "down went on"])
-
-    def test_down_is_tried_again_while_another_kbench_has_the_lock(self):
-        busy = lifecycle.Refused("another kbench up or down is running")
-        self.patch(lifecycle, "down", self.step("down", busy, busy, []))
-        self.assertEqual(self.bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "wait", "down", "wait", "down", "score"])
-        self.assertEqual(self.err.getvalue().count("waiting to stop"), 1)
-
-    def test_a_closed_output_while_stopping_is_no_reason_to_stop_stopping(self):
-        self.patch(__main__, "_say", mock.Mock(side_effect=BrokenPipeError))
-        self.assertEqual(self.bench(), 0)
-        self.assertEqual(self.steps, ["up", "run", "down", "score"])
-
-    def test_the_real_down_puts_the_live_core_back_after_an_interrupted_run(self):
-        outside = test_lifecycle.Outside("setUp")
-        outside.setUp()
-        self.addCleanup(outside.doCleanups)
-
-        def up(*args, **kwargs):
-            outside.p.run.mkdir(parents=True, exist_ok=True)
-            live.stop(outside.p, outside.run_fake, outside.h / ".config" / "kastellan")
-            return {"binaries_sha256": {}}
-
-        def run(args):
-            self.assertEqual(outside.active, "inactive")
-            outside.handlers[signal.SIGTERM](signal.SIGTERM, None)
-
-        self.patch(lifecycle, "up", up)
-        self.patch(lifecycle, "down", lambda p, call, say: REAL_DOWN(
-            outside.p, outside.run_fake, env=outside.env, say=say))
-        self.patch(__main__, "_run", run)
-        code = self.bench()
-        self.assertEqual(code, 130, self.err.getvalue())
-        self.assertEqual(outside.active, "active")
 
 
 class CommandTest(Case):
