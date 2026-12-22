@@ -823,6 +823,109 @@ git add core/tests/web_fetch_e2e.rs scripts
 git commit -m "test(core): web.fetch round-trips a declared local endpoint, both egress modes"
 ```
 
+### Task 7c: a public page cannot redirect the tool to a local endpoint
+
+**Why:** `drive` judges every redirect hop on its own shape, so an allowlisted website (or an open redirector on
+one) can answer with a 3xx to `http://127.0.0.1:18711/<any path and query>` and the worker follows it with no
+planner decision. A declared local endpoint should be reachable only when the request was aimed at it: by the URL
+the caller passed, or by a redirect from a local endpoint. This supersedes Review Focus 1's "each hop is judged on
+its own shape" for the public → local direction only.
+
+**Files:**
+- Modify: `workers/web-common/src/fetch.rs` (and `testing.rs` only if a helper is missing)
+- Modify: `workers/web-fetch/src/handler.rs`, `workers/web-research/src/research.rs`
+
+**Interfaces:**
+- `pub enum HopKind { Public, Local }` (`Debug, Clone, Copy, PartialEq, Eq`).
+- `check_hop(policy: &FetchPolicy, url: &Url) -> Result<HopKind, HopDenied>`: `Local` exactly when the hop is
+  accepted by the local-endpoint rule (scheme `http`, literal-IP host, declared `ip:port`); `Public` for an accepted
+  `https` hop. The order of refusals and every `HopDenied` case are unchanged.
+- `FetchError::LocalFromPublic(String)` carrying the refused target as `host:port`. `drive` returns it when a
+  redirect's target is `Local` and the hop that issued the redirect was `Public`. It is checked after `check_hop`
+  accepts the target, and before any request to the target.
+- Allowed, unchanged: the first URL being local; local → local; local → public (an `https` allowlisted host);
+  public → public.
+- `web.fetch`: `FetchError::LocalFromPublic` → `POLICY_DENIED`, message
+  `redirect from a public host to a local endpoint refused`.
+- `web.research`: `short_fetch_reason` gains the arm, text `redirect from a public host to a local endpoint refused`
+  (so the source is reported `fetch-failed: redirect from a public host to a local endpoint refused`). `hit_allowed`
+  keeps `check_hop(..).is_ok()`.
+
+- [ ] **Step 1: Write the failing tests** in `fetch.rs`'s test module, with the existing `FakeGet`, `policy`,
+  `redirect_to` and response helpers:
+
+```rust
+#[test]
+fn check_hop_says_which_kind_of_hop_it_accepted() {
+    let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+    assert_eq!(check_hop(&p, &Url::parse("https://example.org/a").unwrap()).ok(), Some(HopKind::Public));
+    assert_eq!(check_hop(&p, &Url::parse("http://127.0.0.1:18711/a").unwrap()).ok(), Some(HopKind::Local));
+}
+
+#[test]
+fn a_public_page_cannot_redirect_to_a_local_endpoint() {
+    let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+    let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:18711/admin?x=1")]);
+    let e = drive(&t, &p, Url::parse("https://example.org/a").unwrap()).unwrap_err();
+    assert!(matches!(e, FetchError::LocalFromPublic(ref target) if target == "127.0.0.1:18711"));
+    assert_eq!(t.calls(), 1, "the local endpoint is never requested");
+}
+
+#[test]
+fn a_local_endpoint_may_redirect_to_itself_and_to_a_public_host() {
+    let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+    // local → local → public, three requests, final page served
+    let t = FakeGet::new(vec![
+        redirect_to("http://127.0.0.1:18711/b"),
+        redirect_to("https://example.org/c"),
+        /* a 200 text response, with the module's existing helper */
+    ]);
+    let page = drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()).unwrap();
+    assert_eq!(t.calls(), 3);
+    /* assert the final URL is https://example.org/c, using whatever field drive's Ok value carries */
+}
+
+#[test]
+fn a_public_chain_that_reaches_local_only_at_the_third_hop_is_still_refused() {
+    let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+    let t = FakeGet::new(vec![redirect_to("https://example.org/b"), redirect_to("http://127.0.0.1:18711/x")]);
+    let e = drive(&t, &p, Url::parse("https://example.org/a").unwrap()).unwrap_err();
+    assert!(matches!(e, FetchError::LocalFromPublic(_)));
+    assert_eq!(t.calls(), 2);
+}
+```
+
+  The two `/* … */` placeholders are for helper names only: fill them with the module's existing 200-response
+  helper and the real field name; the assertions described are required.
+
+  In `web-fetch/src/handler.rs`: `a_public_redirect_to_a_local_endpoint_is_policy_denied` (code `POLICY_DENIED`,
+  message exactly as above, `t.calls() == 1`). In `web-research/src/research.rs`:
+  `a_public_hit_redirecting_to_a_local_endpoint_is_unfetched_with_its_reason` (the hit is in `unfetched` with
+  reason `fetch-failed: redirect from a public host to a local endpoint refused`, and is not in `sources`).
+
+- [ ] **Step 2: Run to see them fail**
+
+Run: `cargo test -p kastellan-worker-web-common --all-features fetch`
+Expected: does not compile (`HopKind`, `LocalFromPublic` missing).
+
+- [ ] **Step 3: Implement** as the Interfaces block says. Update `drive`'s and `check_hop`'s doc comments: each hop
+  is judged on its own shape, and in addition a `Local` hop is accepted only as the first hop or after a `Local`
+  hop.
+
+- [ ] **Step 4: Run to see them pass**
+
+Run: `cargo test -p kastellan-worker-web-common --all-features && cargo test -p kastellan-worker-web-fetch -p kastellan-worker-web-research && cargo build --workspace --all-targets && cargo clippy --workspace --all-targets -- -D warnings`
+Expected: all pass; clippy clean. Then rebuild is already done by the workspace build; run
+`KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1 cargo test -p kastellan-core --test web_fetch_e2e -- --nocapture`
+and confirm the four `[E2E] sandboxed: web.fetch …` leg lines still print, 0 `[SKIP]`, 3 passed.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add workers/web-common workers/web-fetch workers/web-research
+git commit -m "fix(web-common): a public page cannot redirect the tool to a local endpoint"
+```
+
 ### Task 8: say what changed
 
 **Files:**
