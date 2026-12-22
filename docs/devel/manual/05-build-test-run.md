@@ -290,6 +290,7 @@ yourself. An installed daemon reads `~/.config/kastellan/kastellan.env`
 | `KASTELLAN_PROMPTS_DIR` / `KASTELLAN_L0_RULES_FILE` | `prompts` / `seeds/memory/l0_meta_rules.toml` (relative to the working dir) | Where the daemon loads prompts and L0 seeds |
 | `KASTELLAN_EGRESS_FORCE_ROUTING` | `1` (on) | Route networked workers through their per-worker egress proxy only. Fail-closed. |
 | `KASTELLAN_WEB_SEARCH_ENDPOINT` | (unset) | SearxNG `/search` endpoint for the search workers |
+| `KASTELLAN_WEB_LOCAL_ENDPOINTS` | (unset) | JSON array of literal loopback `ip:port` endpoints (`["127.0.0.1:18711"]`) that `web.fetch` and `web.research` may reach over plain `http`. A malformed value leaves both tools unregistered; see [`operator-env.md`](../../deploy/operator-env.md#local-web-endpoints) |
 | `KASTELLAN_{WEB_FETCH,WEB_SEARCH,WEB_RESEARCH,BROWSER_DRIVER}_ALLOWLIST` | (per worker) | Per-worker `host:port` egress allowlist |
 | `KASTELLAN_MAIL_ENDPOINT` / `KASTELLAN_MAIL_TOKEN_FILE` | (unset) | localmail `/v1` base URL and bearer-token file for the mail worker |
 | `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` | (unset) | Extra CA for the egress proxy's upstream leg, for exactly one private origin |

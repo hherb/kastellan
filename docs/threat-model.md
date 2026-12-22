@@ -154,8 +154,9 @@ built, and force-routing is **on by default** in the supervised deployment:
   `audit_log`), resolves DNS *itself*, rejects
   private/loopback/link-local/ULA/CGNAT/multicast resolved IPs (with a
   literal-IP carve-out for an operator-allowlisted address such as a local
-  SearxNG `127.0.0.1`), **pins** the surviving IP, dials it, and audits every
-  decision. The SSRF predicate is `kastellan-net-classify::is_denied_range`,
+  SearxNG `127.0.0.1` or a declared local web endpoint, below), **pins** the
+  surviving IP, dials it, and audits every decision. The SSRF predicate is
+  `kastellan-net-classify::is_denied_range`,
   shared by every consumer so the definitions cannot drift.
 - **Slice #2 — unbypassable force-routing, the default live path.** Under
   `KASTELLAN_EGRESS_FORCE_ROUTING=1` (the supervised deployment's default) the
@@ -179,12 +180,48 @@ built, and force-routing is **on by default** in the supervised deployment:
   origins by SPKI hash (`PinningVerifier`, on the re-origination leg). No pins
   are provisioned by default; unset means standard webpki validation.
 
-The `web-fetch` worker's *self-enforced* host allowlist (require `https`, match
-the request host and every redirect hop against the admin-controlled list from
-`tool_allowlists`, refuse off-list with `POLICY_DENIED`) is retained as
-**defence-in-depth layer 2** behind the proxy. It matches host *names*, not
-resolved IPs — IP-level containment (SSRF, DNS rebinding) is the proxy's job:
-self-resolved DNS + `is_denied_range` + IP pinning at the boundary.
+The *self-enforced* URL rule of `web-fetch` and `web-research` is retained as
+**defence-in-depth layer 2** behind the proxy. On the first URL and on every
+redirect hop it refuses a URL that carries credentials, requires `https` on port
+443 and matches the host against the admin-controlled list from
+`tool_allowlists` (the one exception to the scheme, host and port rules is a
+declared local endpoint, below). It matches host *names*, not resolved IPs —
+IP-level containment (SSRF, DNS rebinding) is the proxy's job: self-resolved
+DNS + `is_denied_range` + IP pinning at the boundary.
+
+**Declared local endpoints (plain `http` to loopback).** `web.fetch` and
+`web.research` accept plain `http` only to an endpoint the operator declared in
+`KASTELLAN_WEB_LOCAL_ENDPOINTS` as a literal loopback `ip:port`, for example an
+offline knowledge base on the same machine. Hostnames, `localhost`,
+non-loopback addresses (private ranges included), port 0, a missing port and the
+IPv4-mapped form (`[::ffff:127.0.0.1]:…`) are refused by the one parser
+([`net-classify/src/local_endpoint.rs`](../net-classify/src/local_endpoint.rs)),
+and one bad entry rejects the whole key: neither tool is then registered. The
+key is daemon environment, read at start, so the planner cannot set it. The
+declaration is enforced in three places:
+
+- the worker's per-hop URL rule accepts plain `http` only to a declared
+  `ip:port`, so an undeclared port on the same address is refused, and the
+  declaration does not admit `https` to that address;
+- the sandbox policy adds the endpoints to the worker's `Net::Allowlist`;
+- when force-routed, the egress proxy dials the allowlisted literal `ip:port`
+  through the carve-out of slice #1 and audits the request. Without
+  force-routing there is no proxy record.
+
+Fetched text is screened by the injection guard like any page. `browser-driver`
+and `web.search` do not get the key. The end-to-end tests
+(`core/tests/web_fetch_e2e.rs`) have been run on Linux only; their macOS
+Seatbelt legs have not been run.
+
+**Residual risk.** A declared local service is trusted as much as an allowlisted
+website: its text reaches the planner (after the guard), and the agent can
+request any path on it. The proxy tunnels plain-`http` traffic without
+inspecting it, so the credential-leak scan and SPKI pinning do not apply to
+these requests, and a *compromised* web worker can send arbitrary bytes to a
+declared port, not only HTTP `GET`s. The operator should therefore declare only
+read-only services, and never a port that serves anything with authority
+(Postgres, the guard, localmail's API or admin, Ollama, a SearXNG admin
+interface).
 
 **Upstream extra-CA (operator config, single private origin).** A private
 origin serving a self-signed / private-CA cert is unreachable through the
@@ -302,6 +339,7 @@ Already shipped:
 - `sandbox/tests/macos_smoke.rs` — Seatbelt denies `/etc/master.passwd`, `/Users/...`, raw `/dev/disk0`, and network under `Net::Deny`. Also: a worker calling `bootstrap_look_up("com.apple.coreservices.appleevents")` is denied (`worker_cannot_look_up_arbitrary_mach_services`, issue #1) — closes the largest pre-existing asymmetry vs the threat-model invariant; and the worker process is the leader of a fresh session, so any future attempt to open `/dev/tty` fails with ENXIO regardless of profile broadening (`worker_runs_in_its_own_session`, issue #2).
 - `sandbox/tests/linux_smoke.rs::worker_with_low_mem_max_is_oom_killed` — a worker that allocates 256 MiB under `MemoryMax=32M` is OOM-killed by the kernel. Closes the cgroup-resource layer.
 - `web-fetch` attempts a non-allowlisted host → blocked at the egress proxy boundary (`workers/egress-proxy` `decide_blocks_off_allowlist` / `handle_conn_reports_block_for_off_allowlist`), with the worker's own layer-2 refusal pinned by `core/tests/web_fetch_e2e.rs::host_outside_allowlist_is_denied`.
+- `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`; run on Linux).
 
 ### Memory-write injection: the agent-raised L1 path
 

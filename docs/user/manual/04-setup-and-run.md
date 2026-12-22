@@ -540,7 +540,7 @@ reach nothing until you list what they may reach. The switches go in
 | **browser-driver** — headless browsing | `KASTELLAN_BROWSER_DRIVER_ENABLE=1`, its Python environment (`scripts/workers/browser-driver/install.sh`), and an allowlist (below) |
 | **web-search** | `KASTELLAN_WEB_SEARCH_ENDPOINT` — the address of a SearxNG search engine; `scripts/web-search/setup-searxng.sh` starts one locally and prints the setting |
 | **web-research** | uses the same SearxNG (`KASTELLAN_WEB_RESEARCH_ENDPOINT`), and reads only from the sites you allowlist for it |
-| **web-fetch** | present by default, but fetches only from sites you allowlist |
+| **web-fetch** | present by default, but fetches only from sites you allowlist and local addresses you declare (below) |
 | **shell-exec** | present by default, but runs only the commands you allowlist |
 | **mail** — read your local mail archive | `KASTELLAN_MAIL_ENDPOINT` + `KASTELLAN_MAIL_TOKEN_FILE` (below) |
 | **gliner-relex** — pick out people, places and relationships | `KASTELLAN_GLINER_RELEX_ENABLE=1`, its Python environment and its model, about 1.3 GB (`scripts/workers/gliner-relex/install.sh` sets up both; run it again after updating Kastellan) |
@@ -564,6 +564,62 @@ macOS: `launchctl kickstart -k gui/$UID/kastellan-core`).
 The principle throughout: **a tool can do nothing you haven't switched on,
 and a network tool can reach nowhere you haven't listed.** Start narrow and
 widen deliberately.
+
+### Local web addresses (for example an offline knowledge base)
+
+The web tools use `https` to the sites you allowlist. If you run a web service
+on the same machine, such as an offline copy of a knowledge base, you can let
+`web-fetch` and `web-research` read it over plain `http` by declaring its
+address in `kastellan.env.local`:
+
+```sh
+KASTELLAN_WEB_LOCAL_ENDPOINTS=["127.0.0.1:18711"]
+```
+
+The value is a list of loopback addresses, each with a port, written as `ip:port`
+(IPv6 as `["[::1]:18712"]`). Write it bare, as shown, with the double quotes
+inside the brackets; if you set it in a shell instead, single-quote the whole
+assignment. Then apply it as described in "Your settings" above. These addresses
+do not go on the allowlist. `browser-driver` and `web-search` do not use this
+setting (`web-search` already accepts a local `http` address in its own
+`KASTELLAN_WEB_SEARCH_ENDPOINT`).
+
+**If the value is wrong,** neither `web-fetch` nor `web-research` is switched
+on, and the daemon log says why, for example:
+
+```
+KASTELLAN_WEB_LOCAL_ENDPOINTS: entry is not a literal ip:port: "localhost:8080"; a local endpoint is a literal loopback address with a port, like 127.0.0.1:18711
+```
+
+One bad entry rejects the whole list. Refused are: a hostname, `localhost`, a
+non-loopback address (private ranges included), port 0, a missing port, the
+IPv4-mapped IPv6 form (`[::ffff:127.0.0.1]:…`), and anything that is not a JSON
+array of strings. Unset or empty means no local addresses. When the value is
+accepted, the log says `tool may reach declared local endpoints over plain
+http` for each tool.
+
+**Before you declare an address:**
+
+- Declare only read-only services. Never declare a port that serves anything
+  with authority: Postgres, the guard server (`127.0.0.1:8081` if you followed
+  "Optional: the guard model"), localmail's API or admin, Ollama, or a SearXNG
+  admin interface.
+- A declared service is trusted as much as an allowlisted website: its text
+  reaches the agent's planner (after the injection screen), and the agent can
+  request any path on it.
+- Do not declare your SearXNG or embedding address unless you want the agent to
+  fetch pages from it directly. Where a broker helper is used, that address is
+  otherwise withheld from the web tool, and declaring it gives it back.
+- `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` is matched by address, ignoring the port.
+  Suppose you have a certificate keyed on `127.0.0.1`, you declare a
+  `127.0.0.1:<port>` address, and a web tool also has other sites allowlisted.
+  With forced egress routing (the default), every start of that tool is then
+  refused, with a message. Use a different loopback address or remove one of
+  the two.
+- If the web tools run in micro-VMs, rebuild their images first
+  (`bash scripts/build-release.sh`, then
+  `bash scripts/workers/microvm/rebuild-all-rootfs.sh`); an older image holds
+  the older worker.
 
 ### The mail tool
 
@@ -747,6 +803,17 @@ repository root **with the same flags as before** — including the two
 `--matrix-…` flags, or the chat channel is switched off. Re-running install is
 a clean upgrade: it stops the services, swaps in the new programs, and starts
 them again.
+
+**Web tool behaviour.** Three changes apply even if you do not set
+`KASTELLAN_WEB_LOCAL_ENDPOINTS`:
+
+- `web-fetch` and `web-research` now refuse a URL that carries a user name or
+  password (`https://user:pass@host/…`), including on a redirect (`url carries
+  credentials`). It used to be accepted.
+- `web-fetch`'s two port-refusal messages now read "https on 443, or a declared
+  local endpoint".
+- With forced egress routing, requests to a non-default port now send the port
+  in the `Host` header.
 
 **Planner mode.** The classic planner was retired in #993. If
 `kastellan.env.local` still says `KASTELLAN_PLANNER_MODE=classic`, remove the
