@@ -170,8 +170,10 @@ the world's `questions.json`. The report holds neither.
 
 A wrong value is one of two things: a value on the question's list of wrong ones, or, where the question is about
 invoice numbers or booking references, **any** invoice number or booking reference that is not part of the right
-answer, invented ones included. Another wrong value, an amount that is on no list for example, is not noticed as such;
-the answer is then `incomplete` if the required value is missing.
+answer, an invented one included **as long as it is written in the form the generator uses**. An invented reference
+in another form (other letters, digits or separators) is not recognised as a reference, so on the question that has
+no answer it still passes as "names nothing". Another wrong value, an amount that is on no list for example, is not
+noticed as such either; the answer is then `incomplete` if the required value is missing.
 
 **A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
 wording is read. That is why every question ends by asking for the answer alone.

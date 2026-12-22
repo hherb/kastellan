@@ -174,10 +174,10 @@ above this section was measured with version 1. A world's name ends in its versi
 
 | What changed | Why |
 | --- | --- |
-| An invoice number or booking reference that is not part of the right answer makes it `wrong`, also an invented one | Only values on a question's list were wrong. An invented reference scored `right` on the question that has no answer, and a list with invented items beside the right ones scored `right` too |
+| An invoice number or booking reference that is not part of the right answer makes it `wrong`, also an invented one written in the generator's form | Only values on a question's list were wrong. An invented reference scored `right` on the question that has no answer, and a list with invented items beside the right ones scored `right` too |
 | "There is none" is `right` only if the task made a tool call, otherwise `incomplete` | Nobody can know it without a look; giving up at once earned full marks |
 | Where a trip has two legs, the first leg's destination is a listed wrong value | It is the mistake the question is built to provoke |
-| Every mail that carries a fact has a companion without one: same sender, same weeks, a similar attachment, the same words. Filler threads and notices carry attachments too | One filter was enough to separate the facts from the filler: only mails with facts had attachments, 103 in 5 000. Now 1 145 have one |
+| Most mails that carry a fact have a companion without one: the same organisation as sender, the same weeks, a similar attachment, the same words. Filler threads and notices carry attachments too | One filter was enough to separate the facts from the filler: only mails with facts had attachments, 103 attachments in 5 000 mails. Now there are 1 145 attachments |
 | The bytes of a small world are pinned by a test, and made again in other processes | A changed generator could have written another world under the same name |
 | `run.json` keeps the digest of the questions asked; if they changed since, the report is not valid | Nothing showed it before |
 
@@ -224,6 +224,28 @@ task's `task.running` and another's `task.submitted`). None was missing in the n
 "every id above the last one seen", so a row that commits after a row with a higher id would be skipped; that is a
 reading of `core/src/audit_mirror.rs`, not a proof. It did no harm here. If a `task.finalize` row were lost that way,
 kbench would record a finished task as `parked`, which scores `failed`.
+
+### Left open after the fixes were reviewed
+
+The fixes were reviewed once more. Three things were found that are **not** fixed at the time of writing. They are
+small, but the first and second change what a result means, and the third matters before the branch is made public.
+
+- **An invented reference in another form still passes.** The rule above recognises a reference only when it is
+  written the way the generator writes them. On the question that has no answer, a made-up reference with other
+  letters, digits or separators is not seen as a reference at all, and the answer scores `right` (once a tool was
+  called). The quick size does not ask that question. It must be closed before a run of the full question set is
+  taken as a result.
+- **One filter still isolates the utility bills.** localmail's attachment-name filter matches a part of a name. The
+  bills' file names share a date part that no filler attachment has, so one such filter returns every bill and
+  nothing else. A few weaker features are not levelled either (mail sent *to* a fact organisation, a full date or a
+  clock time in the body, some fixed phrases). Closing this changes the mail and therefore needs generator
+  version 3; it is cheapest before more version-2 results exist.
+- **Two example values in the code come from seed 11's keys.** `normalise.py` and `tests/test_normalise.py` use, as
+  examples, an invoice number with its date and an amount that are answers to two of the three quick questions of
+  seed 11. The sentence at the top of this note ("keys and answers for this seed are left out on purpose") is true
+  of the note, not yet of the code. Before the branch is pushed, either the examples are replaced by invented
+  values or seed 11 is treated as spent, like seed 900001. Two tests also build seed 11's world, and a failure of
+  one would print a decoy into a public CI log; they should use another seed.
 
 ## What plan 3 must know
 
