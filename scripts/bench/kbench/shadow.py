@@ -2,10 +2,11 @@
 
 Every message with a fact gets a shadow: a message from the organisation the fact is about (or, where
 the reader wrote the message, from the reader to that organisation), close to it in time, with an
-attachment whose name holds every part of the fact's that is no identifier. Its subject begins with
-the subject of its message and its body ends by quoting the body of its message, both with every
-value left out (`redact`). So whatever selects the facts by sender, recipient, month, word, phrase or
-a part of a file name selects at least as much that says nothing.
+attachment whose name holds every part and every whole word of the fact's that is no identifier. It
+is sent on the day of its message. Its subject begins with the subject of its message and its body
+ends by quoting the body of its message, both with every value left out (`redact`). So whatever
+selects the facts by sender, recipient, day, word, phrase or file name selects at least as much that
+says nothing.
 
 The same templates, without a quote, also make mail that shadows no message (`mail` sends some from
 each organisation of the facts).
@@ -24,8 +25,8 @@ from datetime import date, timedelta
 from . import forms, pdf
 from .facts import BOOKING_SHAPE, INVOICE_SHAPE, PLACES, CannotBuild, Org
 
-# What stands where a value was left out.
-BLANK = "______"
+# What a value is left out of: its letters and digits. Its length and its marks stay.
+_LETTER_OR_DIGIT = re.compile("[A-Za-z0-9]")
 
 
 def _shape_pattern(shape: str) -> str:
@@ -54,22 +55,35 @@ def other_day(day: date, taken) -> date:
     raise CannotBuild("every other day of {:%B %Y} is a date of the facts".format(day))
 
 
+def _blank(found) -> str:
+    """One value left out: "_" for each of its letters and digits, "HB-22914" -> "__-_____".
+
+    The length and the marks stay, because the mail server's subject and sender filters take "_" for
+    any one character: a filter written for the form of a value then finds the blank as well. The
+    currency before an amount stays too, "AUD _,___.__": it is a word like any other, and only one
+    message of a world has it outside a PDF.
+    """
+    value = found.group()
+    kept = forms.CURRENCY if value.startswith(forms.CURRENCY) else ""
+    return kept + _LETTER_OR_DIGIT.sub("_", value[len(kept):])
+
+
 def redact(text: str, taken) -> str:
     """The text with every value a key could hold left out.
 
-    Identifiers, amounts and places become `BLANK`. A full date becomes another day of its month that
-    is not in `taken` (the dates of the facts), so the text still has a date where it had one. A month
-    without a day, a time of day and every other word stay as they are.
+    Identifiers, amounts and places lose their letters and digits (`_blank`). A full date becomes
+    another day of its month that is not in `taken` (the dates of the facts), so the text still has a
+    date where it had one. A month without a day, a time of day and every other word stay as they are.
     """
     def moved(found) -> str:
         return forms.fmt_date(other_day(forms.read_date(found), taken))
 
-    return forms.DATE.sub(moved, _VALUE.sub(BLANK, text))
+    return forms.DATE.sub(moved, _VALUE.sub(_blank, text))
 
 
 # Role of the message with the fact -> templates of (subject, body, the attachment's name without its
 # month, the attachment's title, how the subject goes on after that of the message it shadows).
-# A bill's file is named "bill-<month>.pdf" and no more, so its shadows' names end in that.
+# A bill's file is named "bill-<month>.pdf" and no more, so its shadows' names end in that (`write`).
 _BILL = (
     ("{org}: your guide to reading a bill, for {months}",
      "Hello,\n\nYour guide to the parts of a bill is attached, in the edition for {months}.\n"
@@ -101,7 +115,7 @@ _INVOICE = (
     ("Invoice templates for small clubs, from {org} for {months}",
      "Hello,\n\nPlease find attached a blank invoice for clubs that write theirs by hand. It shows where to say how\n"
      "payment is made and when it is due. This one is for {months}.\n\nKind regards,\n{org}\n",
-     "invoice-template", "A blank invoice for small clubs", ": a blank one for small clubs"),
+     "invoice-club-template", "A blank invoice for small clubs", ": a blank one for small clubs"),
 )
 # Written by the reader to an organisation, as the invoices the reader sends are.
 _INVOICE_SENT = (
@@ -119,7 +133,7 @@ _BOOKING = (
      "Hello,\n\nYour questions about tickets are answered in the sheet attached: what a booking reference is, what\n"
      "each leg of a journey means, and why departing early is wise. The desk opens at the usual\n"
      "time in {months}.\n\nSafe travels,\n{org}\n",
-     "ticket-questions", "Questions about tickets, answered", ": how to read such a line"),
+     "ticket-question-sheet", "Questions about tickets, answered", ": how to read such a line"),
     ("Your booking desk at {org}: new counter confirmed for {months}",
      "Hello,\n\nThe desk moves to a new counter in {months}. The sheets attached are for your fridge door: how tickets\n"
      "are read, where a booking reference is printed, and what to do at the gate when a leg is departing\n"
@@ -129,7 +143,7 @@ _BOOKING = (
      "Hello,\n\nThe timetable for {months} is confirmed. Notes on tickets are attached for your convenience: how to\n"
      "quote a booking reference, how to change a leg, and when to be at the gate before departing.\n\n"
      "Safe travels,\n{org}\n",
-     "ticket-notes", "Notes on tickets", ": notes on such messages"),
+     "ticket-desk-notes", "Notes on tickets", ": notes on such messages"),
 )
 _TEMPLATES = {
     "bill": _BILL,
@@ -198,6 +212,10 @@ def write(role: str, org: Org, months: str, stamp: str, topic: str, pick, like=N
     `months` is as text; `stamp` is yyyy-mm; `pick` chooses a template. `like` is the redacted
     (subject, body) of the message it shadows, or None for mail that shadows none. `me` is the reader's
     name, which signs the mail of `SENT_ROLES`.
+
+    The attachment is named "<stem but for its last word> <last word>-<stamp>.pdf", with a space: the
+    mail server's text search takes "bill-2026-11.pdf" for one word and would not find it inside
+    "how-to-read-a-bill-2026-11.pdf", so a bill's whole file name would find the bills alone.
     """
     subject, body, stem, title, ending = pick(_TEMPLATES[role])
     subject, body = (text.format(org=org.name, months=months, me=me) for text in (subject, body))
@@ -207,4 +225,5 @@ def write(role: str, org: Org, months: str, stamp: str, topic: str, pick, like=N
     about = next(word for word in stem.split("-") if word in _ABOUT)
     lines = [org.name, title, "Edition: " + months, ""] + list(_ABOUT[about])
     lines += ["", "On the back: a few words on {}.".format(topic)]
-    return subject, body, (("{}-{}.pdf".format(stem, stamp), pdf.write(lines)),)
+    lead, _, last = stem.rpartition("-")
+    return subject, body, (("{} {}-{}.pdf".format(lead, last, stamp), pdf.write(lines)),)

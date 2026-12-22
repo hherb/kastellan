@@ -12,15 +12,16 @@ from datetime import date
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
 
-# An amount as `fmt_amount` writes it.
-AMOUNT = re.compile(r"AUD [0-9][0-9,]*\.[0-9]{2}")
+# What stands before every amount, and an amount as `fmt_amount` writes it.
+CURRENCY = "AUD "
+AMOUNT = re.compile(CURRENCY + r"[0-9][0-9,]*\.[0-9]{2}")
 # A date as `fmt_date` writes it: groups day, month name, year.
 DATE = re.compile(r"(?<![0-9])([0-9]{1,2}) (" + "|".join(MONTHS) + r") ([0-9]{4})(?![0-9])")
 
 
 def fmt_amount(cents: int) -> str:
     """The one form in which a mail states an amount: "AUD 1,284.37". For cents >= 0."""
-    return "AUD {:,}.{:02d}".format(cents // 100, cents % 100)
+    return "{}{:,}.{:02d}".format(CURRENCY, cents // 100, cents % 100)
 
 
 def fmt_date(d: date) -> str:

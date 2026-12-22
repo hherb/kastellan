@@ -11,8 +11,16 @@ Markdown marks that can sit inside a value are removed.
 #   - an identifier without its hyphen, "QX7KLM", as a value that is stated. `shaped` does see it, so an
 #     invented one is still noticed;
 #   - as a reference of any form (`references`): one of capitals alone ("QWERTY" reads as a word), one with
-#     a small letter and no long number ("Ref48213", "abc123"), one of fewer than five characters, and a
-#     number of fewer than six digits (a count, a year, the number of a message).
+#     a small letter and no long number ("Ref48213", "abc123"), one of fewer than five characters, a
+#     number of fewer than six digits in a row (a count, a year, the number of a message), also in groups
+#     ("4821-3907", "123-456-789" could be a span of numbers), and one with a space or a dot inside
+#     ("X7K 9QZ", "BK.2026.00412").
+# Read as a reference though it is none (`references`; it matters only where a question has no answer
+# and the answer names such a thing all the same):
+#   - capitals joined to digits, five characters or more: "ISO-8601", "COVID-19", "SHA-256", "UTC-10",
+#     "FY2026", "Q4-2026", "2026-W52";
+#   - any number of six or more digits that is no date: a telephone number without spaces, a time in
+#     seconds, a count of 100000 or more.
 from __future__ import annotations
 
 import re
@@ -233,41 +241,64 @@ def shaped(text: str, shape: str) -> set[str]:
 
 # A date and time in one token, "2026-12-22T10:15:00Z": its "T" would make it look like a reference.
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?")
+# A date as one number, "20261222", alone or with a time after it, "20261222T100208Z": a day of a month
+# of the years 1900 to 2099. It is as long as a reference of digits, and the names of run directories
+# are written so.
+_COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9])(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])"
+                           r"(?:T[0-9]{4}(?:[0-9]{2})?Z?)?(?![A-Za-z0-9])")
 # Letters and digits, in parts joined by "-", "/" or "_": "X7K9QZ", "BK/2026/00412", "22-Dec-2026".
 _TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-/_][A-Za-z0-9]+)*")
 _JOINERS = re.compile(r"[-/_]")
 _LETTERS = re.compile(r"[A-Za-z]+")
+_DIGITS = re.compile(r"[0-9]+")
 # The fewest characters of a reference, and the fewest digits of one that is a bare number.
 _FEWEST_CHARACTERS = 5
 _FEWEST_DIGITS = 6
-# Letters beside the digits of a date: a month's name, or the ending of "22nd".
+# Letters beside the digits of a date: a month's name, or the ending of "22nd". And the most digits a
+# date has in a row, those of its year: "DEC-2026" is a date, "DEC-48213" is not.
 _DATE_WORDS = frozenset(_NAMES.split("|")) | {"st", "nd", "rd", "th"}
+_MOST_DATE_DIGITS = 4
+
+
+def _looks_like_one(text: str) -> bool:
+    """Whether letters and digits, with or without joiners between them, have the look of a reference.
+
+    At least five of them, a digit and a letter among them, and every letter a capital; but not what
+    is written like a date, "22-DEC-2026".
+    """
+    words, bare = _LETTERS.findall(text), _JOINERS.sub("", text)
+    # Too short ("A4", "MP3"), a number, or a word ("INBOX").
+    if len(bare) < _FEWEST_CHARACTERS or not words or bare.isalpha():
+        return False
+    # With a small letter it is none: "Mid-2026", "sha256".
+    if not all(word.isupper() for word in words):
+        return False
+    dated = all(word.lower() in _DATE_WORDS for word in words) \
+        and all(len(digits) <= _MOST_DATE_DIGITS for digits in _DIGITS.findall(text))
+    return not dated
 
 
 def _is_reference(token: str) -> bool:
-    """Whether one token of letters, digits and joiners has the look of a reference."""
+    """Whether one token of letters, digits and joiners is a reference, or holds one."""
     parts = _JOINERS.split(token)
     # "482139", "2026-004128", "ref-482139"; not a date, a year, a count or the number of a message.
     if any(part.isdigit() and len(part) >= _FEWEST_DIGITS for part in parts):
         return True
-    bare = "".join(parts)
-    words = _LETTERS.findall(bare)
-    # Too short ("A4", "MP3"), a number, or a word ("INBOX").
-    if len(bare) < _FEWEST_CHARACTERS or not words or bare.isalpha():
-        return False
-    # With a small letter ("Mid-2026", "sha256") it is none, and "22-DEC-2026" is a date.
-    return all(word.isupper() for word in words) and not all(word.lower() in _DATE_WORDS for word in words)
+    # The whole of it, "BK-48213", or one part of it whatever it is joined to, "Ref-X7K9QZ".
+    return _looks_like_one(token) or any(_looks_like_one(part) for part in parts)
 
 
 def references(text: str) -> set[str]:
-    """Every token in the text with the look of a reference, whatever its form, without its joiners.
+    """Every token in the text that is a reference or holds one, whatever its form, without its joiners.
 
-    That is: at least five letters and digits with a digit among them and every letter a capital
-    ("X7K9QZ", "BK-48213", "REF/2026/00123"), or a part that is a number of six or more digits
-    ("482139", "ref-482139"). A date is none, in any of its forms. The result is in capitals. What is
-    deliberately not read is listed at the top of this module.
+    A reference is: at least five letters and digits with a digit among them and every letter a capital
+    ("X7K9QZ", "BK-48213", "REF/2026/00123"), or a number of six or more digits in a row ("482139",
+    "ref-482139"). A token holds one if one of its parts is one ("Ref-X7K9QZ"). A date in the forms
+    this module reads, with or without a time, and a date as one number ("20261222") are none. The
+    result is in capitals. What is deliberately not read, and what is read though it is no reference,
+    is listed at the top of this module.
     """
-    text = _STAMP.sub(" ", _level(text))
+    text = _COMPACT_DATE.sub(" ", _STAMP.sub(" ", _level(text)))
     return {_JOINERS.sub("", token).upper() for token in _TOKEN.findall(text) if _is_reference(token)}
 
 

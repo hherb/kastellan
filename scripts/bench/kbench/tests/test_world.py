@@ -25,10 +25,10 @@ SIZE = 600
 FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "questions.json"]
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
-PINNED = (3, {
+PINNED = (4, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
-    "mail/inbox.mbox": "82c7106824406a78e1fae539fa70a4fc9229605597d8d62f530562c4b8c4b8a4",
-    "mail/sent.mbox": "778b8dc3772a10b57a19c57fe768962c912fb0ff873f9bde12955e2a881fec23",
+    "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
+    "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
     "questions.json": "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b",
 })
 
@@ -104,7 +104,7 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g3")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g4")
 
     def test_the_seed_is_read_back_from_a_name(self):
         for seed in (0, 11, 4711, 900001, -3):
@@ -287,7 +287,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g3"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g4"), FILES)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):

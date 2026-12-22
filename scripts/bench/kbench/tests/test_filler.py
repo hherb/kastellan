@@ -22,16 +22,20 @@ PREFIXES = ("Invoice ", "Fwd: ", "Reminder: ", "Receipt for ", "Your booking ", 
 EXCEPTIONS = {
     "an invoice number or a booking reference": "a question lists them, and any other is a wrong answer",
     "the name of a place": "it would be a trip",
-    "an amount, 'AUD 1,284.37'": "it would be a bill, or a part of a sum",
+    "the digits of an amount, 'AUD 1,284.37'": "it would be a bill, or a part of a sum",
     "the day in a full date": "a shadow states another day of the same month, never a date of the facts",
 }
 PLACE_WORDS = {word.lower() for place in facts.PLACES for word in place.split()}
 PLACE = re.compile(r"\b(?:{})\b".format("|".join(sorted(map(re.escape, facts.PLACES), key=len, reverse=True))))
-AMOUNT = re.compile(r"AUD [0-9][0-9,]*\.[0-9]{2}")
+AMOUNT = re.compile(r"(?<=AUD )[0-9][0-9,]*\.[0-9]{2}")  # its digits; "AUD" is a word like any other
 FULL_DATE = re.compile(r"\b[0-9]{1,2} ((?:" + "|".join(forms.MONTHS) + r") [0-9]{4})\b")
-BLANK = "______"  # stands where a shadow leaves a value out
 VALUE = "\x00"  # stands for a value of the first three exceptions
 LONGEST_PHRASE = 3  # words
+
+
+def blank(found):
+    """How a shadow leaves a value out: "_" for each of its letters and digits."""
+    return re.sub("[A-Za-z0-9]", "_", found.group())
 
 
 def signal_and_filler(seed, size):
@@ -74,7 +78,7 @@ def frequent(signal, filler, read):
     in_filler = Counter(word for m in filler for word in read(m))
     in_signal = Counter(word for m in signal for word in read(m))
     found = [word for word in sorted(in_signal, key=lambda w: (-in_signal[w], w))
-             if 2 * in_filler[word] <= len(filler) and word not in PLACE_WORDS and word != "aud"]
+             if 2 * in_filler[word] <= len(filler) and word not in PLACE_WORDS]
     return found[:MOST_FREQUENT]
 
 
@@ -85,13 +89,13 @@ def probes(graph, signal, filler):
     for word in sorted(set().union(*map(stems, signal))):
         yield "attachment name: " + word, lambda m, word=word: word in stems(m)
     organisations = [o for o in graph.orgs if o.kind != "noise"]
-    for org in organisations:
-        yield "sender: " + org.name, lambda m, org=org: org.email in m.sender
-        yield "to: " + org.name, lambda m, org=org: org.email in m.to
+    for who in organisations + list(graph.contacts):
+        yield "sender: " + who.name, lambda m, who=who: who.email in m.sender
+        yield "to: " + who.name, lambda m, who=who: who.email in m.to
     for prefix in PREFIXES + tuple(o.name + ": " for o in organisations if o.kind == "utility"):
         yield "subject begins: " + prefix, lambda m, prefix=prefix: m.subject.startswith(prefix)
     for name, read in (("subject", lambda m: words(m.subject)), ("body", lambda m: words(m.body))):
-        for word in frequent(signal, filler, read) + ["attached", "paid"]:
+        for word in frequent(signal, filler, read) + ["attached", "paid", "aud"]:
             yield "{}: {}".format(name, word), lambda m, word=word, read=read: word in read(m)
 
 
@@ -147,10 +151,54 @@ class LevelTest(unittest.TestCase):
                 short = sorted(part for part in parts if count(names, part) < count(signal, part))
                 self.assertEqual(short, [], (size, seed))
 
+    def test_a_whole_word_of_an_attachments_name_selects_as_much_filler(self):
+        """In a search for text, the mail server takes "bill-2026-11.pdf" for one word and does not find
+        it inside "a-bill-2026-11.pdf" (seen with Postgres's `simple` configuration, 2026-12-23). A space
+        ends a word."""
+        def whole(m):
+            return {word.lower() for name, _ in m.attachments for word in name.split() if not IDENTIFIER.search(word)}
+
+        for size, seeds in ((SMALL, range(1, 7)), (LARGE, (11,))):
+            for seed in seeds:
+                _, signal, filler = signal_and_filler(seed, size)
+                wanted = Counter(word for m in signal for word in whole(m))
+                found = Counter(word for m in filler for word in whole(m))
+                self.assertIn("bill-2026-11.pdf", wanted)
+                self.assertEqual(sorted(word for word in wanted if found[word] < wanted[word]), [], (size, seed))
+
+    def test_a_span_of_dates_selects_as_much_filler(self):
+        """Everything before a day, everything after it, and every single day."""
+        for size, seeds in ((SMALL, range(1, 7)), (LARGE, (11,))):
+            for seed in seeds:
+                graph, signal, filler = signal_and_filler(seed, size)
+                with_facts = Counter((graph.anchor - m.when.date()).days for m in signal)
+                without = Counter((graph.anchor - m.when.date()).days for m in filler)
+                oldest = max(max(with_facts), max(without))
+                self.assertGreater(max(with_facts), 500)
+                short = []
+                for age in range(oldest + 1):
+                    for name, ages in (("before", range(age, oldest + 1)), ("after", range(age + 1)),
+                                       ("on the day", (age,))):
+                        wanted, found = (sum(count[a] for a in ages) for count in (with_facts, without))
+                        if found < wanted:
+                            short.append("{} {} days ago: {} with facts, {} without".format(name, age, wanted, found))
+                self.assertEqual(short, [], (size, seed))
+
+    def test_whoever_passed_an_invoice_on_wrote_as_much_other_mail(self):
+        """Also in a small world, where there is little personal mail to go round."""
+        for seed in range(1, 41):
+            graph, signal, filler = signal_and_filler(seed, SMALL)
+            passed_on = Counter(m.sender for m in signal if m.role == "invoice_fwd")
+            self.assertTrue(passed_on)
+            other = Counter(m.sender for m in filler)
+            self.assertEqual([who for who, count in passed_on.items() if other[who] < count], [], seed)
+
     def test_the_probes_see_what_they_are_for(self):
         graph, signal, filler = signal_and_filler(11, SMALL)
         found = {name for name, has in probes(graph, signal, filler) if any(map(has, signal))}
         self.assertTrue([name for name in found if name.startswith("to: ")])
+        # Somebody who passed an invoice on is a sender of the facts too.
+        self.assertTrue({"sender: " + c.name for c in graph.contacts} & found)
         for name in ("has an attachment", "sent, with an attachment", "attachment name: bill", "attachment name: invoice",
                      "attachment name: ticket", "attachment name: 2026", "subject: bill", "body: attached",
                      "body: paid") + tuple("subject begins: " + p for p in PREFIXES):
@@ -165,7 +213,7 @@ class NoFactTest(unittest.TestCase):
     def setUpClass(cls):
         cls.graph, signal, cls.filler = signal_and_filler(11, LARGE)
         # How the subject of a message with a fact reads once its values are left out.
-        cls.heads = sorted({PLACE.sub(BLANK, IDENTIFIER.sub(BLANK, m.subject)) for m in signal}, key=len, reverse=True)
+        cls.heads = sorted({PLACE.sub(blank, IDENTIFIER.sub(blank, m.subject)) for m in signal}, key=len, reverse=True)
         cls.texts = [(m, cls.text(m, m.subject, m.body)) for m in cls.filler]
         cls.own = [(m, cls.text(m, cls.own_subject(m.subject), cls.unquoted(m.body))) for m in cls.filler]
 
@@ -211,7 +259,7 @@ class NoFactTest(unittest.TestCase):
         attached = [a for m in self.filler for a in m.attachments]
         self.assertTrue(700 <= len(attached) <= 1500, len(attached))
         for name, data in attached:
-            self.assertRegex(name, r"^[a-z]+(?:-[a-z]+)*-20[0-9]{2}-[01][0-9]\.pdf$")
+            self.assertRegex(name, r"^[a-z]+(?:[- ][a-z]+)*-20[0-9]{2}-[01][0-9]\.pdf$")
             self.assertTrue(data.startswith(b"%PDF-1.4\n"))
             self.assertGreaterEqual(len(pdf.text_lines(data)), 4)
         for m in self.filler:
@@ -220,7 +268,7 @@ class NoFactTest(unittest.TestCase):
 
     def test_no_identifier_amount_or_place(self):
         self.none_has(r"\b[a-z]{2}-?[0-9]{5}\b|\b[a-z]{2}[0-9]-?[a-z]{3}\b")
-        self.none_has(r"\bAUD\b|[$\u20ac\u00a3]|[0-9][.,][0-9]")
+        self.none_has(r"\bAUD ?[0-9]|[$\u20ac\u00a3]|[0-9][.,][0-9]")
         self.none_has(r"amount", texts=self.own)
         self.none_has(r"\b(?:{})\b".format("|".join(map(re.escape, facts.PLACES))))
 

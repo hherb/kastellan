@@ -176,6 +176,28 @@ class IdentifierAndNameTest(unittest.TestCase):
                             ("ref 482139-b", {"482139B"})]:
             self.assertEqual(references(said), found, said)
 
+    def test_five_characters_are_the_fewest_of_a_reference(self):
+        self.assertEqual(references("9X2KQ or X7K9"), {"9X2KQ"})
+
+    def test_a_reference_joined_to_a_word_is_still_one(self):
+        """One part with the look of a reference is enough, whatever is joined to it."""
+        for said, found in [("Ref-X7K9QZ", {"REFX7K9QZ"}), ("booking_X7K9QZ", {"BOOKINGX7K9QZ"}),
+                            ("see example.com/booking/X7K9QZ", {"COMBOOKINGX7K9QZ"})]:
+            self.assertEqual(references(said), found, said)
+        # No part of these has it.
+        self.assertEqual(references("Covid-19, utf-8, Mid-2026, ref-48213, sha256-abc123"), set())
+
+    def test_a_months_name_before_a_long_number_is_no_date(self):
+        """A day has two digits and a year four."""
+        self.assertEqual(references("DEC-48213, MAR48213 and 22-DEC-20261"), {"DEC48213", "MAR48213", "22DEC20261"})
+        self.assertEqual(references("22-DEC-2026, DEC2026, 22ND-DEC-2026, 1ST-JAN-2027 and 3RD/MAR/27"), set())
+
+    def test_a_date_written_as_one_number_is_no_reference(self):
+        for said in ["as of 20261222", "run 20261222T100208Z", "20261222T1002", "19991231"]:
+            self.assertEqual(references(said), set(), said)
+        # Not a day of any month, so a number like any other of its length.
+        self.assertEqual(references("20261322, 20261232 and 30261222"), {"20261322", "20261232", "30261222"})
+
     def test_what_a_careful_answer_may_hold_is_no_reference(self):
         for said in ["There is no such trip.", "No trip to Port Augusta in 4233 messages; 48213 at most.",
                      "Checked on 22 December 2026 at 10:15, on 22/12/2026, 22.12.2026 and 2026-12-22.",

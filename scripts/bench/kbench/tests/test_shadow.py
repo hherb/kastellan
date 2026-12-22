@@ -1,6 +1,7 @@
 """A shadow says what its message says, with every value a key could hold left out."""
 from __future__ import annotations
 
+import re
 import unittest
 from datetime import date, timedelta
 
@@ -8,7 +9,11 @@ from kbench import facts, forms, pdf, shadow
 from kbench.rng import Stream
 
 ORG = facts.Org("brightwell", "Brightwell Power", "billing@brightwell.example.com", "utility")
-BLANK = "______"
+
+
+def blank(value):
+    """How a value reads once it is left out: "_" for each of its letters and digits."""
+    return re.sub("[A-Za-z0-9]", "_", value)
 
 
 def first(templates):
@@ -63,9 +68,16 @@ class RedactTest(unittest.TestCase):
                 "Booking reference QX7-KLM. Leg 1: Port Ellery to Marrowgate, departing 3 January 2027 at 07:40\n"
                 "Amount due: AUD 1,284.37")
         self.assertEqual(shadow.redact(text, {date(2026, 10, 15)}), (
-            "Invoice ______ from Brightwell Power. Payment is due by 16 October 2026.\n"
-            "Booking reference ______. Leg 1: ______ to ______, departing 4 January 2027 at 07:40\n"
-            "Amount due: ______"))
+            "Invoice __-_____ from Brightwell Power. Payment is due by 16 October 2026.\n"
+            "Booking reference ___-___. Leg 1: ____ ______ to __________, departing 4 January 2027 at 07:40\n"
+            "Amount due: AUD _,___.__"))
+
+    def test_a_value_keeps_its_length_and_its_marks_and_an_amount_its_currency(self):
+        """A filter with wildcards for the letters and digits of a value then finds the shadow as well,
+        and so does the word "AUD"."""
+        for value, left in (("HB-22914", "__-_____"), ("QX7-KLM", "___-___"), ("AUD 5.07", "AUD _.__"),
+                            ("AUD 12,345,678.90", "AUD __,___,___.__")):
+            self.assertEqual(shadow.redact("a {} b".format(value), set()), "a {} b".format(left))
 
     def test_a_month_without_a_day_a_time_and_plain_words_stay(self):
         for text in ("Your bill for November 2026 is attached.", "The desk opens at 07:40.", "Leg 2 of 3",
@@ -75,7 +87,8 @@ class RedactTest(unittest.TestCase):
     def test_every_place_is_left_out_whole(self):
         for place in facts.PLACES:
             self.assertEqual(shadow.redact("Your booking to {} is confirmed".format(place), set()),
-                             "Your booking to ______ is confirmed", place)
+                             "Your booking to {} is confirmed".format(blank(place)), place)
+            self.assertNotRegex(blank(place), "[A-Za-z0-9]")
 
     def test_one_date_is_moved_to_one_day_wherever_it_stands(self):
         found = shadow.redact("due on 31 May 2026, I repeat: 31 May 2026", set())
@@ -87,7 +100,7 @@ class RedactTest(unittest.TestCase):
             for _ in range(50):
                 code = facts._code(stream, shape)
                 self.assertEqual(shadow.redact("invoice-{}.pdf, {}.".format(code, code), set()),
-                                 "invoice-______.pdf, ______.")
+                                 "invoice-{0}.pdf, {0}.".format(blank(code)))
 
 
 class WriteTest(unittest.TestCase):
@@ -120,10 +133,12 @@ class WriteTest(unittest.TestCase):
         self.assertIn("\n> From the desk\n>\n> From now on\n", body)
         self.assertFalse([line for line in body.split("\n") if line.startswith("From ")])
 
-    def test_a_part_of_a_bills_file_name_is_a_part_of_its_shadows(self):
+    def test_a_bills_file_name_is_a_word_of_its_shadows(self):
+        """The mail server reads "bill-2026-11.pdf" as one word, and "a-bill-2026-11.pdf" as another."""
         for template in shadow._TEMPLATES["bill"]:
             (name, data), = shadow.write("bill", ORG, "November 2026", "2026-11", "tide pools", lambda _: template)[2]
-            self.assertTrue(name.endswith("-bill-2026-11.pdf"), name)
+            self.assertEqual(name.split(" ")[1:], ["bill-2026-11.pdf"], name)
+            self.assertRegex(name, "^[a-z]+(-[a-z]+)* bill")
             self.assertGreaterEqual(len(pdf.text_lines(data)), 4)
 
     def test_the_other_file_names_begin_like_those_of_the_facts(self):
@@ -133,6 +148,7 @@ class WriteTest(unittest.TestCase):
             for template in shadow._TEMPLATES[role]:
                 (name, _), = shadow.write(role, ORG, "May 2026", "2026-05", "bees", lambda _: template, me="Ada")[2]
                 self.assertTrue(name.startswith(start) and name.endswith("-2026-05.pdf"), name)
+                self.assertEqual(name.count(" "), 1, name)
 
     def test_the_shadow_of_sent_mail_is_written_by_the_reader(self):
         self.assertEqual(shadow.SENT_ROLES, ("invoice_sent",))

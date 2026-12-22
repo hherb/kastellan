@@ -75,7 +75,8 @@ BESIDE_LIVE = "live core was running; times are not comparable"
 LIVE_CAME_BACK = "the live core was found running at the end of the run; times are not comparable"
 LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not compare the times"
 TAPPED = "requests went through the recording proxy; times include it"
-DEVELOPMENT_SEED = "development seed: values of its world may be public (the tests build it); do not compare models on it"
+DEVELOPMENT_SEED = ("development seed: values of its world may be public (a test builds it, or its questions are recorded); "
+                    "do not compare models on it")
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
 _NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls")
 

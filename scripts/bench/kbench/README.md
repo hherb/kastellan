@@ -142,7 +142,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g3`: seed, anchor, messages, generator version |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g4`: seed, anchor, messages, generator version |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
@@ -175,9 +175,17 @@ invoice numbers or booking references, **any** invoice number or booking referen
 answer, an invented one included **as long as it is written in the form the generator uses**. On the question that
 has no answer, an invented reference in any other form is wrong too. There a reference is: five or more letters and
 digits, with a digit among them and every letter a capital, with or without `-`, `/` or `_` between them
-(`X7K9QZ`, `BK-48213`, `REF/2026/00412`); or a number of six or more digits. A date is not one. Not recognised: a
-reference of capitals alone (`QWERTY` reads as a word), one with a small letter and no long number (`Ref48213`), and
-a number of up to five digits. On the list questions an invented reference in another form is still not seen.
+(`X7K9QZ`, `BK-48213`, `REF/2026/00412`), also when it is joined to a word (`Ref-X7K9QZ`); or a number of six or
+more digits in a row. A date is not one in the forms the scorer reads, `20261222` among them.
+
+- **Not recognised as a reference:** capitals alone (`QWERTY` reads as a word); one with a small letter and no long
+  number (`Ref48213`); a number of up to five digits in a row, also in groups (`4821-3907` could be a span of
+  numbers); one with a space or a dot inside (`X7K 9QZ`).
+- **Taken for a reference though it is none:** capitals joined to digits such as `ISO-8601`, `COVID-19`, `UTC-10`,
+  `FY2026` or `2026-W52`, and any number of six or more digits that is no date (a telephone number without spaces).
+  An answer that says "there is none" and names such a thing is scored `wrong`.
+
+On the list questions an invented reference in another form is still not seen.
 Another wrong value, an amount that is on no list for example, is not noticed as such either; the answer is then
 `incomplete` if the required value is missing.
 
@@ -258,10 +266,16 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
   ([hherb/localmail#475](https://github.com/hherb/localmail/issues/475)); the questions are built so that none depends
   on it.
 - **The mailbox is levelled against one filter, not against two.** Whatever selects the mail that carries facts by
-  one sender, one recipient, one word, one phrase of up to three words in a subject or a body, or one part of an
-  attachment's name selects at least as much mail that carries none (`tests/test_filler.py`). Four things do set the
-  facts apart, and have to: an invoice number or booking reference, the name of a place, an amount, and the day in a
-  full date. Two filters together are not tested, and nor is a phrase that runs from a subject into a body.
+  one sender, one recipient, one day or span of days, one word, one phrase of up to three words in a subject or a
+  body, or one part or whole word of an attachment's name selects at least as much mail that carries none
+  (`tests/test_filler.py`). Four things do set the facts apart, and have to: an invoice number or booking reference,
+  the name of a place, the digits of an amount, and the day in a full date. Not levelled:
+  - two filters together. Every mail made in the likeness of a fact's says "Every particular is left out", so a
+    phrase of the facts together with the exclusion of those words finds the facts alone;
+  - a phrase that runs from one field into the next. The mail server searches subject, sender, body and recipient
+    as one text, in that order, so the last words of a subject followed by the sender's address are one phrase.
+- **A world must have room for its filler.** `generate` refuses a `--mail-size` too small for a mail in the likeness
+  of every mail with a fact (about 245 messages), and says the size that fits.
 - **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
   skills stay unlisted while untrusted; an approved or pinned one would carry over from one question to the next.
 - Never run `kastellan-cli install`, `uninstall` or `matrix` for this instance: they act on the live one. For any

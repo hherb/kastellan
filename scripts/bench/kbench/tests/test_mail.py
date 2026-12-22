@@ -102,13 +102,25 @@ class MailTest(unittest.TestCase):
             self.by_id(role, key, n)
 
     def test_too_small_a_size_is_refused_with_the_size_that_fits(self):
+        """A world without room for a shadow of every message with a fact would not be levelled."""
         signal = sum(m.role in SIGNAL_ROLES for m in MS)
-        with self.assertRaisesRegex(facts.CannotBuild, r"\b{}\b".format(signal)):
-            mail.render_world(G, signal - 1)
-        smallest = mail.render_world(G, signal)
-        self.assertEqual(len(smallest), signal)
-        self.assertTrue(all(m.role in SIGNAL_ROLES for m in smallest))
-        self.assertEqual(len(mail.render_world(G, signal + 3)), signal + 3)
+        smallest = next(n for n in range(signal, 600) if self.renders(n))
+        self.assertGreater(smallest, 2 * signal)
+        for size in (signal - 1, signal, signal + 40, smallest - 1):
+            with self.assertRaisesRegex(facts.CannotBuild, r"shadows need {}\b".format(smallest)):
+                mail.render_world(G, size)
+        found = mail.render_world(G, smallest)
+        self.assertEqual(len(found), smallest)
+        self.assertEqual(sum("\n> " in m.body for m in found if m.role == "noise"), signal)
+        self.assertEqual(len(mail.render_world(G, smallest + 3)), smallest + 3)
+
+    @staticmethod
+    def renders(size):
+        try:
+            mail.render_world(G, size)
+        except facts.CannotBuild:
+            return False
+        return True
 
     def test_every_message_is_between_0900_and_1500_utc(self):
         minutes = set()
@@ -123,6 +135,8 @@ class MailTest(unittest.TestCase):
     def test_no_message_is_dated_too_near_the_anchor_or_before_18_months(self):
         for m in MS:
             age = (ANCHOR - m.when.date()).days
+            if "\n> " in m.body:
+                continue  # a shadow, sent on the day of its message
             if m.role in ("noise", "personal"):
                 self.assertTrue(4 <= age <= 548, (m.role, m.when))
             else:
@@ -170,7 +184,7 @@ class MailTest(unittest.TestCase):
                 self.assertNotIn(identifier, text)
             self.assertIsNone(INVOICE_NUMBER.search(text), text)
             self.assertIsNone(BOOKING_REF.search(text), text)
-            self.assertNotIn("AUD", text)
+            self.assertNotRegex(text, "AUD ?[0-9]")  # the word alone states no amount
             for sender, name in organisations.items():
                 if sender not in (m.sender, m.to):
                     self.assertNotIn(name, text)
@@ -354,8 +368,9 @@ class MailTest(unittest.TestCase):
             head = shadow.redact(m.subject, taken)
             found = [n for n in noise if n.body.endswith(quote + "\n") and n.subject.startswith(head)]
             self.assertTrue(found, m.subject)
-            # Close to it in time; one more may quote the same words, where two messages read alike.
-            self.assertLessEqual(min(abs((n.when.date() - m.when.date()).days) for n in found), 10 + 4)
+            # On the same day, so that no span of dates holds the one without the other. One more may
+            # quote the same words, where two messages read alike.
+            self.assertIn(m.when.date(), [n.when.date() for n in found])
             for n in found:
                 self.assertTrue(n.attachments)
                 # From the organisation the fact is about, or to it where the reader wrote the message.
@@ -365,6 +380,19 @@ class MailTest(unittest.TestCase):
                     self.assertEqual((n.box, n.to), ("inbox", address(G.me)))
                     self.assertTrue([o for o in G.orgs if o.kind != "noise" and n.sender == address(o)
                                      and o.name in m.sender + m.subject])
+
+    def test_a_shadow_is_sent_on_the_day_of_its_message_in_every_world(self):
+        """Also at the two ends of the mailbox, where the oldest bills and the newest reminders are."""
+        for seed in range(1, 21):
+            graph = facts.build_graph(seed, ANCHOR)
+            messages = mail.render_world(graph, 600)
+            taken = facts.fact_dates(graph)
+            noise = [m for m in messages if m.role == "noise"]
+            for m in (m for m in messages if m.role in SIGNAL_ROLES):
+                head, tail = shadow.redact(m.subject, taken), shadow.redact(m.body, taken).rstrip("\n").split("\n")[-1]
+                near = [n for n in noise if n.subject.startswith(head) and n.body.endswith("> " + tail + "\n")
+                        and n.when.date() == m.when.date()]
+                self.assertTrue(near, (seed, m.subject, m.when))
 
     def test_noise_without_a_message_to_shadow_quotes_nothing(self):
         quoting = sum("\n> " in m.body for m in BIG if m.role == "noise")
