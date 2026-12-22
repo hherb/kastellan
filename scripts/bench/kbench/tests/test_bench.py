@@ -10,11 +10,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from kbench import __main__, bench, instance, lifecycle, live
+from kbench import __main__, bench, instance, lifecycle, live, precheck
 from kbench.runner import RunError
 from kbench.tests import test_lifecycle
 
 REAL_DOWN = lifecycle.down
+REAL_PRECHECK = __main__._precheck
 WORLD = "s5-20261222-m50-g1"
 
 
@@ -35,9 +36,11 @@ class BenchTest(unittest.TestCase):
         anchor = WORLD.split("-")[1]
         self.argv = ["bench", "--seed", "5", "--mail-size", "50", "--size", "quick", "--beside-live",
                      "--anchor", "{}-{}-{}".format(anchor[:4], anchor[4:6], anchor[6:])]
+        self.unchecked = ["--no-precheck"]
         (self.p.worlds / WORLD / "manifest.json").write_text("{}")
         for target, name, value in ((lifecycle, "up", {"binaries_sha256": {}}), (lifecycle, "down", []),
-                                    (__main__, "_run", 0), (__main__, "_score", 0), (__main__, "_generate", 0)):
+                                    (__main__, "_run", 0), (__main__, "_score", 0), (__main__, "_generate", 0),
+                                    (__main__, "_precheck", 0)):
             self.patch(target, name, self.step(name.strip("_"), value))
 
     def patch(self, target, name, value):
@@ -76,14 +79,35 @@ class BenchTest(unittest.TestCase):
         self.steps.clear()
         self.err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
-            return __main__.main(self.argv + list(more))
+            return __main__.main(self.argv + self.unchecked + list(more))
 
-    def test_the_steps_and_the_warning(self):
+    def test_the_steps(self):
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(self.steps, ["up", "run", "down", "score"])
-        self.assertIn("pre-check is not built yet", self.err.getvalue())
-        self.run_bench("--no-precheck")
+        self.unchecked = []
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.steps, ["precheck", "up", "run", "down", "score"])
         self.assertEqual(self.err.getvalue(), "")
+
+    def test_a_failed_pre_check_ends_it_before_anything_is_started(self):
+        self.unchecked = []
+        (self.p.worlds / WORLD / "manifest.json").unlink()
+        for outcome, code in ((1, 1), (instance.SettingsError("x"), 2), (KeyboardInterrupt(), 130)):
+            self.patch(__main__, "_precheck", self.step("precheck", outcome))
+            self.assertEqual(self.run_bench(), code)
+            self.assertEqual(self.steps, ["precheck"])
+
+    def test_the_real_pre_check_takes_benchs_arguments(self):
+        self.patch(__main__, "_precheck", REAL_PRECHECK)
+        self.patch(precheck, "run", mock.Mock(return_value=[("one", ["bad"])]))
+        self.patch(precheck, "stale", lambda *args: [])
+        (self.p.home / "settings.env").write_text(
+            "KASTELLAN_LLM_LOCAL_URL=http://h/v1\nKASTELLAN_LLM_LOCAL_MODEL=set\n")
+        self.unchecked = []
+        for more, model in (((), "set"), (("--model", "given"), "given")):
+            self.assertEqual(self.run_bench(*more), 1)
+            self.assertEqual(precheck.run.call_args[0][:2], ("http://h/v1", model))
+            self.assertEqual(self.steps, [])
 
     def test_an_absent_world_is_made_first(self):
         (self.p.worlds / WORLD / "manifest.json").unlink()

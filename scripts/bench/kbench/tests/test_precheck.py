@@ -1,0 +1,355 @@
+"""The model pre-check and its fixtures. No model server is asked: `post` is a fake, or a stub on loopback."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+import urllib.error
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from kbench import __main__, instance, precheck
+from kbench.precheck import check_reply, classify, to_fixture, unclean
+
+FIXTURES_EXPECTED = 6
+
+PLANNER = "# Agent Notebook Prompt\n\nYou plan.\n"
+SORTER = "# Sift Sorter Prompt\n\nYou sort.\n"
+HEADS = ("# Agent Notebook Prompt", "# Sift Sorter Prompt")
+OK = {"choices": [{"finish_reason": "stop", "message": {"content": ' {"tick": {"step": 1}} '}}]}
+
+
+def request(system, user="u", **more):
+    return dict({"model": "real", "messages": [{"role": "system", "content": system},
+                                               {"role": "user", "content": user}], "max_tokens": 5}, **more)
+
+
+def planner(user="u"):
+    # As the daemon's prompt assembly wraps it.
+    return request("<base>\n" + PLANNER + "</base>\n\n<tools>\n</tools>\n", user)
+
+
+def with_finish(reply, reason):
+    changed = copy.deepcopy(reply)
+    changed["choices"][0]["finish_reason"] = reason
+    return changed
+
+
+def with_content(reply, content):
+    changed = copy.deepcopy(reply)
+    changed["choices"][0]["message"]["content"] = content
+    return changed
+
+
+class ShapeTest(unittest.TestCase):
+    def test_classify_by_the_prompt_files_first_line(self):
+        self.assertEqual(classify(planner(), *HEADS), "planner")
+        self.assertEqual(classify(request(PLANNER), *HEADS), "planner")
+        self.assertEqual(classify(request(SORTER), *HEADS), "sorter")
+        self.assertIsNone(classify(request("You judge.\n" + PLANNER), *HEADS))
+        # Only the system message counts: a user's text may quote a prompt.
+        self.assertIsNone(classify({"messages": [{"role": "user", "content": SORTER}]}, *HEADS))
+        for odd in ({}, {"messages": []}, {"messages": [{"role": "system", "content": None}]}):
+            self.assertIsNone(classify(odd, *HEADS))
+
+    def test_fixture_drops_the_response_and_the_model(self):
+        record = {"path": "/v1/chat/completions", "status": 200, "request": planner(), "response": "secret"}
+        before = copy.deepcopy(record)
+        got = to_fixture(record, "planner", "d1")
+        self.assertEqual(set(got), {"name", "kind", "prompt_sha256", "request"})
+        self.assertEqual((got["kind"], got["prompt_sha256"]), ("planner", "d1"))
+        self.assertEqual(got["request"], dict(planner(), model="MODEL"))
+        self.assertEqual(record, before)
+
+    def test_check_reply(self):
+        ok = OK
+        self.assertEqual(check_reply("planner", ok), [])
+        self.assertIn("did not stop by itself", check_reply("planner", with_finish(ok, "length"))[0])
+        self.assertTrue(check_reply("planner", with_content(ok, "Sure! Here is the plan")))
+        self.assertTrue(check_reply("sorter", ok))                      # no boolean `keep`
+        self.assertEqual(check_reply("sorter", with_content(ok, '{"keep": false}')), [])
+        self.assertTrue(check_reply("sorter", with_content(ok, '{"keep": "no"}')))
+        for content in ("[1]", "", None, '{"a": 1} {"b": 2}'):
+            self.assertTrue(check_reply("planner", with_content(ok, content)), content)
+        for reason in ("tool_calls", None):
+            self.assertTrue(check_reply("planner", with_finish(ok, reason)), reason)
+        for odd in ({}, [], None, {"choices": []}, {"choices": [None]}, {"choices": [{"finish_reason": "stop"}]}):
+            self.assertTrue(check_reply("planner", odd), odd)
+
+    def test_unclean_names_the_kind_and_not_the_content(self):
+        for text, kind in (("see /home/x/a", "home directory"), ("/Users/x", "home directory"),
+                           ("at 10.1.2.3 now", "IP address"), ("a\nbob@corp.com", "e-mail"),
+                           ("bob@example.com.evil.net", "e-mail"), ("bob@notexample.com", "e-mail"),
+                           ("on SPARK-7", "name of this")):
+            found = unclean({"a": [{"b": text}]}, ("spark-7", ""))
+            self.assertEqual(len(found), 1, text)
+            self.assertIn(kind, found[0])
+            self.assertNotIn("bob", found[0])
+        self.assertEqual(unclean({"/home/": "x"}), ["a home directory"])  # a key is text too
+        self.assertEqual(unclean(["a@example.com b@mail.example.org c@example.net 127.0.0.1 1.2.3"]), [])
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        for name, body in (("a", planner()), ("b", request(SORTER)), ("c", planner("last"))):
+            kind = "sorter" if name == "b" else "planner"
+            fixture = dict(to_fixture({"request": body}, kind, "d"), name=name)
+            (self.tmp / (name + ".json")).write_text(json.dumps(fixture))
+
+    def test_run_swaps_in_the_model_and_reports_per_fixture(self):
+        sent = []
+
+        def post(url, body):
+            sent.append((url, body))
+            return with_content(OK, '{"keep": true}') if len(sent) == 2 else with_finish(OK, "length")
+
+        got = precheck.run("http://h/v1/", "new", self.tmp, post=post)
+        self.assertEqual([(name, bool(problems)) for name, problems in got], [("a", True), ("b", False), ("c", True)])
+        self.assertEqual({url for url, _ in sent}, {"http://h/v1/chat/completions"})
+        self.assertEqual([body["model"] for _, body in sent], ["new"] * 3)
+        self.assertEqual(sent[2][1], dict(planner("last"), model="new"))
+
+    def test_a_connection_failure_or_timeout_is_a_problem_line_and_the_rest_still_runs(self):
+        failures = [urllib.error.URLError(ConnectionRefusedError(111, "refused")), socket.timeout("timed out")]
+
+        def post(url, body):
+            if failures:
+                raise failures.pop(0)
+            return OK
+
+        got = precheck.run("http://h/v1", "m", self.tmp, post=post)
+        self.assertIn("refused", got[0][1][0])
+        self.assertIn("180 seconds", got[1][1][0])
+        self.assertEqual(got[2], ("c", []))
+
+    def test_a_real_refused_connection_is_a_problem_line(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            got = precheck.run("http://127.0.0.1:{}/v1".format(free.getsockname()[1]), "m", self.tmp)
+        self.assertEqual([len(problems) for _, problems in got], [1, 1, 1])
+
+
+class PostTest(unittest.TestCase):
+    def serve(self, status, body):
+        seen = []
+
+        class Stub(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.path, self.headers["Content-Type"],
+                             json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Stub)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:{}/v1/chat/completions".format(server.server_address[1]), seen
+
+    def test_the_answer_is_parsed_and_no_proxy_is_used(self):
+        url, seen = self.serve(200, json.dumps(OK).encode())
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1", "no_proxy": ""}):
+            self.assertEqual(precheck.http_post(url, {"a": "é"}), OK)
+        self.assertEqual(seen, [("/v1/chat/completions", "application/json", {"a": "é"})])
+
+    def test_an_error_status_or_an_answer_that_is_not_json_is_a_problem(self):
+        for status, body, said in ((404, b'{"error": "model not found"}', "404.*model not found"),
+                                   (200, b"<html>", "JSON")):
+            url, _ = self.serve(status, body)
+            with self.assertRaisesRegex(precheck.PostError, said):
+                precheck.http_post(url, {})
+
+
+class FixturesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.source, self.out, self.prompts = (self.tmp / name for name in ("tap", "out", "prompts"))
+        self.source.mkdir()
+        self.prompts.mkdir()
+        (self.prompts / "agent_notebook.md").write_text(PLANNER)
+        (self.prompts / "sift_sorter.md").write_text(SORTER)
+        self.number = 0
+
+    def record(self, body, status=200):
+        self.number += 1
+        (self.source / "{:05d}.json".format(self.number)).write_text(json.dumps(
+            {"path": "/v1/chat/completions", "status": status, "request": body, "response": "r"}))
+
+    def make(self, names=()):
+        return precheck.make_fixtures(self.source, self.out, self.prompts, names)
+
+    def test_the_smallest_the_median_and_the_largest_below_the_limit(self):
+        for size in (400, 10, 300, 200, 100, 121 * 1024):
+            self.record(planner("x" * size))
+        self.record(planner("x" * 10))  # the same request again
+        self.record(planner(""), status=500)
+        self.record(request("You judge."))
+        self.record(request(SORTER))
+        written, counts = self.make()
+        self.assertEqual(counts, {"planner": 8, "sorter": 1, "neither": 1, "left out": 0})
+        self.assertEqual([path.name for path, _ in written],
+                         ["planner-smallest.json", "planner-median.json", "planner-largest.json",
+                          "sorter-smallest.json"])
+        got = [json.loads(path.read_text()) for path, _ in written]
+        self.assertEqual([len(f["request"]["messages"][1]["content"]) for f in got[:3]], [10, 200, 400])
+        self.assertEqual([f["name"] + ".json" for f in got], [path.name for path, _ in written])
+        self.assertEqual(got[3]["prompt_sha256"], hashlib.sha256(SORTER.encode()).hexdigest())
+        self.assertEqual([size for _, size in written], [path.stat().st_size for path, _ in written])
+
+    def test_nothing_is_written_when_one_is_unclean(self):
+        self.record(request(SORTER))
+        self.record(planner("in /home/someone"))
+        with self.assertRaisesRegex(precheck.FixtureError, "planner-smallest: a home directory$"):
+            self.make()
+        self.assertFalse(self.out.exists())
+
+    def test_a_request_with_a_cut_address_is_left_out_whole_and_counted(self):
+        # The daemon's previews cut text short, addresses with it; no check can tell what they were.
+        self.record(planner("from a@shop.example.com"))
+        self.record(planner("from news@shop.exam"))
+        written, counts = self.make()
+        self.assertEqual(counts, {"planner": 2, "sorter": 0, "neither": 0, "left out": 1})
+        self.assertEqual([path.name for path, _ in written], ["planner-smallest.json"])
+        self.assertIn("a@shop.example.com", written[0][0].read_text())
+        self.record(planner("from news@shop.exam in /home/someone"))  # not the address alone
+        with self.assertRaises(precheck.FixtureError):
+            self.make()
+
+    def test_a_capture_made_with_another_version_of_the_prompt_is_refused(self):
+        self.record(planner())
+        (self.prompts / "agent_notebook.md").write_text(PLANNER + "More.\n")
+        with self.assertRaisesRegex(precheck.FixtureError, "agent_notebook.md"):
+            self.make()
+
+    def test_an_empty_capture_is_refused(self):
+        with self.assertRaises(precheck.FixtureError):
+            self.make()
+
+
+class CommandTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.env = {"HOME": str(self.home / "h"), "KBENCH_HOME": str(self.home / "bench"), "USER": "someone"}
+        self.p = instance.paths(self.env)
+        self.p.home.mkdir()
+        (self.p.home / "settings.env").write_text(
+            "KASTELLAN_LLM_LOCAL_URL=http://set/v1\nKASTELLAN_LLM_LOCAL_MODEL=set-model\n")
+        self.fixtures = self.home / "fixtures"
+        self.fixtures.mkdir()
+        self.asked, self.reply = [], OK
+        self.patch(precheck, "FIXTURES", self.fixtures)
+        self.patch(precheck, "http_post", self.post)
+        self.patch(precheck, "PROMPTS", self.home / "prompts")
+        (self.home / "prompts").mkdir()
+        (self.home / "prompts" / "agent_notebook.md").write_text(PLANNER)
+        self.fixture(hashlib.sha256(PLANNER.encode()).hexdigest())
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def post(self, url, body):
+        self.asked.append((url, body["model"]))
+        return self.reply
+
+    def fixture(self, digest):
+        (self.fixtures / "one.json").write_text(json.dumps(
+            dict(to_fixture({"request": planner()}, "planner", digest), name="one")))
+
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env), redirect_stdout(out), redirect_stderr(err):
+            code = __main__.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_server_and_the_model_come_from_the_settings_unless_given(self):
+        code, out, err = self.main("precheck")
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r"^one: ok, \d+ s\n$")
+        self.main("precheck", "--model", "m", "--url", "http://u/v1")
+        self.assertEqual(self.asked, [("http://set/v1/chat/completions", "set-model"),
+                                      ("http://u/v1/chat/completions", "m")])
+
+    def test_a_problem_is_exit_status_1(self):
+        self.reply = with_finish(OK, "length")
+        code, out, _ = self.main("precheck")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, "^one: PROBLEM: .*did not stop by itself")
+
+    def test_no_fixture_is_a_problem_and_not_a_pass(self):
+        (self.fixtures / "one.json").unlink()
+        code, _, err = self.main("precheck")
+        self.assertEqual(code, 1)
+        self.assertIn("no fixture", err)
+
+    def test_a_fixture_of_another_prompt_warns_and_still_runs(self):
+        self.fixture("old")
+        code, out, err = self.main("precheck")
+        self.assertEqual((code, len(self.asked)), (0, 1))
+        self.assertRegex(err, r"^\[WARN\] one: .*agent_notebook\.md")
+
+    def test_an_address_with_a_credential_is_refused_and_not_shown(self):
+        code, out, err = self.main("precheck", "--url", "http://u:hush@h/v1")
+        self.assertEqual((code, self.asked), (2, []))
+        self.assertNotIn("hush", out + err)
+
+    def test_the_fixtures_command(self):
+        self.p.tap.mkdir()
+        self.p.prompts.mkdir()
+        (self.p.prompts / "agent_notebook.md").write_text(PLANNER)
+        (self.p.prompts / "sift_sorter.md").write_text(SORTER)
+        capture = self.p.tap / "00001.json"
+        capture.write_text(json.dumps({"path": "p", "status": 200, "request": planner(), "response": "r"}))
+        argv = ("fixtures", "--from", str(self.p.tap), "--out", str(self.home / "new"))
+        code, out, err = self.main(*argv)
+        self.assertEqual(code, 0)
+        self.assertIn("1 planner, 0 sorter, 0 neither", out)
+        self.assertIn("no sorter request", err)
+        self.assertTrue((self.home / "new" / "planner-smallest.json").is_file())
+        capture.write_text(json.dumps({"path": "p", "status": 200, "request": planner("by Someone"),
+                                       "response": "r"}))
+        code, out, err = self.main(*argv)
+        self.assertEqual(code, 1)
+        self.assertIn("name of this", err)
+
+
+class CommittedTest(unittest.TestCase):
+    def test_committed_fixtures_are_clean(self):
+        files = sorted(precheck.FIXTURES.glob("*.json"))
+        self.assertEqual(len(files), FIXTURES_EXPECTED)
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            fixture = json.loads(text)
+            self.assertEqual(set(fixture), {"name", "kind", "prompt_sha256", "request"}, path)
+            self.assertEqual(fixture["name"], path.stem)
+            self.assertIn(fixture["kind"], ("planner", "sorter"), path)
+            self.assertEqual(fixture["request"]["model"], "MODEL", path)
+            self.assertNotIn("/home/", text, path)
+            self.assertNotIn("/Users/", text, path)
+            self.assertEqual(unclean(fixture), [], path)
+
+
+if __name__ == "__main__":
+    unittest.main()

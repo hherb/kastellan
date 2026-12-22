@@ -2,22 +2,19 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
+import socket
 import subprocess
 import sys
 import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, runner, score, world
+from kbench import GENERATOR_VERSION, bench, guard, instance, lifecycle, precheck, runner, score, world
 
-COMMANDS = ("generate", "precheck", "up", "run", "score", "down", "status", "bench")
-
-
-def _not_built(args: argparse.Namespace) -> int:
-    print("kbench {}: not built yet".format(args.command), file=sys.stderr)
-    return 2
+COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench")
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -60,7 +57,7 @@ def _up(args: argparse.Namespace) -> int:
         raise lifecycle.Refused("there is no world {}; `kbench generate` makes one. Worlds with this seed: "
                                "{}".format(world_dir, ", ".join(have) or "none"))
     found = lifecycle.up(p, world_dir, p.home / "settings.env", args.model, args.bin_src, args.live_mode,
-                        subprocess.run, say=_say)
+                        subprocess.run, say=_say, use_tap=args.tap)
     # What instance.json holds, with one thing shortened: the binaries' digests to their number.
     shown = dict(found, binaries_sha256="{} files".format(len(found["binaries_sha256"])))
     guard.quiet(_say)(json.dumps(shown, indent=1))
@@ -106,8 +103,44 @@ def _score(args: argparse.Namespace) -> int:
     return 1 if reasons else 0
 
 
+def _precheck(args: argparse.Namespace) -> int:
+    p = instance.paths(os.environ)
+    settings = {} if args.url and args.model else instance.read_settings(p.home / "settings.env")
+    url = args.url or settings.get("KASTELLAN_LLM_LOCAL_URL")
+    model = args.model or settings.get("KASTELLAN_LLM_LOCAL_MODEL")
+    if not url or not model:
+        raise instance.SettingsError("the pre-check needs KASTELLAN_LLM_LOCAL_URL and KASTELLAN_LLM_LOCAL_MODEL "
+                                     "in the settings, or --url and --model")
+    if "@" in url:  # not quoted: what is before the @ is a credential
+        raise instance.SettingsError("the pre-check cannot use a model address that holds a credential")
+    for name, prompt in precheck.stale(precheck.FIXTURES, precheck.PROMPTS):
+        _complain("[WARN] {}: made with another version of prompts/{}; it still runs".format(name, prompt))
+
+    def done(name: str, problems: list, seconds: float) -> None:
+        _say("{}: {}, {:.0f} s".format(name, "PROBLEM: " + "; ".join(problems) if problems else "ok", seconds))
+
+    results = precheck.run(url, model, precheck.FIXTURES, post=precheck.http_post, done=done)
+    if not results:
+        _complain("kbench {}: there is no fixture in {}".format(args.command, precheck.FIXTURES))
+    return 0 if results and not any(problems for _, problems in results) else 1
+
+
+def _fixtures(args: argparse.Namespace) -> int:
+    names = (os.environ.get("USER"), getpass.getuser(), socket.gethostname().split(".")[0])
+    written, counts = precheck.make_fixtures(args.source, args.out, instance.paths(os.environ).prompts, names)
+    print("exchanges: {planner} planner, {sorter} sorter, {neither} neither".format(**counts))
+    if counts["left out"]:
+        print("{} of them left out: an e-mail address in them is cut short or foreign".format(counts["left out"]))
+    for path, size in written:
+        print("{}: {} bytes".format(path, size))
+    for kind in ("planner", "sorter"):
+        if not counts[kind]:
+            _complain("kbench fixtures: the capture holds no {} request".format(kind))
+    return 0
+
+
 def _bench(args: argparse.Namespace) -> int:
-    return bench.bench(args, _generate, _up, _run, _score, _say, _complain)
+    return bench.bench(args, _precheck, _generate, _up, _run, _score, _say, _complain)
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -141,9 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.required = True
     commands = {}
     for name in COMMANDS:
-        # Each task replaces its command's handler with the real one.
         commands[name] = sub.add_parser(name)
-        commands[name].set_defaults(handler=_not_built)
 
     generate = commands["generate"]
     _world_options(generate)
@@ -153,7 +184,20 @@ def build_parser() -> argparse.ArgumentParser:
     up = commands["up"]
     _world_options(up)
     _instance_options(up, mode_required=False)
+    up.add_argument("--tap", action="store_true",
+                    help="record the model's exchanges in <benchmark home>/tap; adds to their time")
     up.set_defaults(handler=_up)
+
+    checked = commands["precheck"]
+    checked.add_argument("--model", help="default: KASTELLAN_LLM_LOCAL_MODEL from the settings")
+    checked.add_argument("--url", help="default: KASTELLAN_LLM_LOCAL_URL from the settings")
+    checked.set_defaults(handler=_precheck)
+
+    fixtures = commands["fixtures"]
+    fixtures.add_argument("--from", dest="source", type=Path, required=True, help="what `up --tap` recorded")
+    fixtures.add_argument("--out", type=Path, required=True)
+    fixtures.set_defaults(handler=_fixtures)
+
     commands["down"].set_defaults(handler=_down)
     commands["status"].set_defaults(handler=_status)
 
@@ -173,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     _instance_options(whole, mode_required=True)
     whole.add_argument("--size", choices=sorted(runner.SIZES), required=True)
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
-    whole.set_defaults(handler=_bench, out=None, split="dev", resume=False)
+    whole.set_defaults(handler=_bench, out=None, split="dev", resume=False, url=None, tap=False)
     return parser
 
 
@@ -188,7 +232,7 @@ def main(argv=None) -> int:
     except lifecycle.UpError as failed:
         _complain("kbench {}: failed at {}".format(args.command, failed))
         return 1
-    except runner.RunError as failed:
+    except (runner.RunError, precheck.FixtureError) as failed:
         _complain("kbench {}: {}".format(args.command, failed))
         return 1
     except KeyboardInterrupt:

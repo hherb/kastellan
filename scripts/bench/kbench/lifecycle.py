@@ -10,13 +10,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional
 
-from . import guard, instance, live, localmail, pg, world
+from . import guard, instance, live, localmail, pg, tap, world
 from .procs import launch, replace_file, running, stop_pid
 
 REPO = Path(__file__).resolve().parents[3]
 INSTANCE_FILE = "instance.json"
-# Stopped in this order: the daemon uses the mail server, and both use Postgres.
-_PROCESSES = ("daemon", "serve")
+# Stopped in this order: the daemon uses the tap and the mail server; it and the mail server use Postgres.
+_PROCESSES = ("daemon", "tap", "serve")
 _SECRET_KEY = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL")
 _DAEMON_WAIT_S = 60
 _LOCK = "kbench.lock"
@@ -38,22 +38,28 @@ def shown_settings(settings: Mapping[str, str]) -> dict:
     return {key: "[hidden]" if hidden(key, value) else value for key, value in settings.items()}
 
 
+def _set_aside(p: instance.Paths, path: Path, stamp: str) -> bool:
+    """Move a directory of the last run to `<home>/old/<stamp>`; False if there is none."""
+    if not path.exists():
+        return False
+    old = p.home / "old" / stamp
+    old.mkdir(parents=True, exist_ok=True)
+    os.rename(str(path), str(old / path.name))
+    return True
+
+
 def rotate_state(p: instance.Paths, stamp: str) -> Optional[Path]:
     """Move the last daemon's state and artifacts to `<home>/old/<stamp>` and make empty ones.
 
     The daemon's database starts empty at every `up`, so its audit and task ids restart at 1;
     rows with higher ids left in the mirror would pass for new ones.
     """
-    old = p.home / "old" / stamp
     moved = False
     for path in (p.state, p.artifacts):
-        if path.exists():
-            old.mkdir(parents=True, exist_ok=True)
-            os.rename(str(path), str(old / path.name))
-            moved = True
+        moved = _set_aside(p, path, stamp) or moved
         path.mkdir(parents=True)
         path.chmod(0o700)
-    return old if moved else None
+    return p.home / "old" / stamp if moved else None
 
 
 def registry_tools(state: Path) -> Optional[list]:
@@ -157,20 +163,29 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
 
 
 def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[str], bin_src: Path,
-       live_mode: Optional[str], run, *, env: Mapping[str, str] = os.environ, say=print) -> dict:
+       live_mode: Optional[str], run, *, env: Mapping[str, str] = os.environ, say=print,
+       use_tap: bool = False) -> dict:
     """Bring up the instance with a world's mailbox; returns what `<run>/instance.json` then holds.
 
-    `live_mode` is "stop-live", "beside-live" or None.
+    `live_mode` is "stop-live", "beside-live" or None. With `use_tap` the daemon reaches its model
+    through a recording proxy.
     """
     instance.assert_isolated(p, env)
     instance.assert_not_source(p, REPO)
     with guard.interrupts(), _alone(p):
         settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env)
-        return _bring_up(p, world_dir, settings, model, bin_src, live_mode, active, run, env, say)
+        if use_tap:
+            try:
+                tap.origin(settings.get("KASTELLAN_LLM_LOCAL_URL", ""))
+            except ValueError as error:
+                raise Refused("--tap needs KASTELLAN_LLM_LOCAL_URL in {}: {}".format(
+                    settings_path, error)) from None
+        return _bring_up(p, world_dir, settings, model, bin_src, live_mode, active, run, env, say, use_tap)
 
 
 def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optional[str], bin_src: Path,
-              live_mode: Optional[str], active: Optional[bool], run, env: Mapping[str, str], say) -> dict:
+              live_mode: Optional[str], active: Optional[bool], run, env: Mapping[str, str], say,
+              use_tap: bool) -> dict:
     """The steps that change something. If one fails, or is interrupted, all is undone."""
     step = "the live core"
 
@@ -204,20 +219,32 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
         begin("mail server")
         mail = localmail.setup(p, world_dir, run, env, cluster=server, say=say)
 
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        daemon_settings = dict(settings)
+        if use_tap:
+            begin("tap")
+            if _set_aside(p, p.tap, stamp):
+                say("the last capture is now in {}".format(p.home / "old" / stamp))
+            url = tap.start(p, settings["KASTELLAN_LLM_LOCAL_URL"], env)
+            daemon_settings["KASTELLAN_LLM_LOCAL_URL"] = url
+            say("recording the model's exchanges in {}".format(p.tap))
+
         begin("daemon")
-        old = rotate_state(p, time.strftime("%Y%m%dT%H%M%S", time.gmtime()))
+        old = rotate_state(p, stamp)
         if old:
             say("the last daemon's state and artifacts are now in {}".format(old))
-        daemon = _start_daemon(p, instance.daemon_env(p, settings, mail, env, model), say)
+        daemon = _start_daemon(p, instance.daemon_env(p, daemon_settings, mail, env, model), say)
 
         begin("instance file")
         found = {
             "world_key": world_dir.name, "world_dir": str(world_dir),
             "model": model or settings.get("KASTELLAN_LLM_LOCAL_MODEL"),
-            "live_mode": live_mode, "live_was_active": active, "mail_url": mail.url,
+            "live_mode": live_mode, "live_was_active": active, "tap": use_tap,
+            "mail_url": mail.url,
             "settings": shown_settings(settings), "binaries_sha256": digests,
-            "pids": {"daemon": daemon, "serve": running(p, "serve")},
-            "logs": {name: str(p.logs / (name + ".log")) for name in ("daemon", "localmail", "postgres")},
+            "pids": {"daemon": daemon, "tap": running(p, "tap"), "serve": running(p, "serve")},
+            "logs": {name: str(p.logs / (name + ".log")) for name in ("daemon", "localmail", "postgres")
+                     + (("tap",) if use_tap else ())},
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         replace_file(p.run / INSTANCE_FILE, (json.dumps(found, indent=1) + "\n").encode("utf-8"), 0o600)

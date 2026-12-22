@@ -13,8 +13,8 @@ from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from unittest import mock
 
-from kbench import __main__, guard, lifecycle, live
-from kbench.instance import IsolationError, paths
+from kbench import GENERATOR_VERSION, __main__, guard, lifecycle, live
+from kbench.instance import IsolationError, MailEndpoint, paths
 from kbench.lifecycle import registry_tools, rotate_state, shown_settings
 from kbench.pg import PROGRAMS
 from kbench.procs import StopError
@@ -362,11 +362,109 @@ class FailureTest(Outside):
         self.assertNotIn("systemd-run", [argv[0] for argv in self.calls])
 
 
+class TapTest(Outside):
+    """`up --tap`: the daemon's model address, and what becomes of the tap."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.write_text("KASTELLAN_LLM_LOCAL_URL=http://127.0.0.1:11434/v1\n"
+                                 "KASTELLAN_LLM_EMBEDDING_URL=http://127.0.0.1:11434/v1\n"
+                                 "KASTELLAN_LLM_LOCAL_MODEL=m\n")
+        self.order, self.daemon_env, self.pids = [], None, {}
+        cluster = mock.Mock()
+        cluster.running.return_value = True
+        cluster.stop.return_value = "stopped"
+        cluster.state.return_value = "running"
+        self.patch(lifecycle.instance, "cluster", lambda *args: cluster)
+        self.patch(lifecycle.localmail, "setup", lambda *args, **kwargs: MailEndpoint(
+            "https://127.0.0.1:1", self.tmp / "token", self.tmp / "ca"))
+        self.patch(lifecycle, "_start_daemon", self.start_daemon)
+        self.patch(lifecycle.tap, "start", self.start_tap)
+        self.patch(lifecycle, "running", lambda p, name: self.pids.get(name))
+        self.patch(lifecycle, "stop_pid", self.stop)
+
+    def start_tap(self, p, url, env):
+        self.order.append("start tap")
+        self.assertFalse(p.tap.exists())
+        p.tap.mkdir()
+        self.pids["tap"] = 78
+        return lifecycle.tap.through(url, 9)
+
+    def start_daemon(self, p, env, say):
+        self.order.append("start daemon")
+        self.daemon_env = env
+        self.pids["daemon"] = 77
+        return 77
+
+    def stop(self, p, name):
+        self.order.append("stop " + name)
+        return "stopped" if self.pids.pop(name, None) else "not running"
+
+    def up(self, use_tap=True):
+        return lifecycle.up(self.p, self.p.worlds / "s1", self.settings, None, self.src, "beside-live",
+                            self.run_fake, env=self.env, say=self.said.append, use_tap=use_tap)
+
+    def test_only_the_daemons_model_address_changes(self):
+        found = self.up()
+        self.assertEqual(self.daemon_env["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:9/v1")
+        self.assertEqual(self.daemon_env["KASTELLAN_LLM_EMBEDDING_URL"], "http://127.0.0.1:11434/v1")
+        self.assertEqual((found["tap"], found["pids"]["tap"]), (True, 78))
+        # The port differs each time; what `--resume` compares is the server behind it.
+        self.assertEqual(found["settings"]["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")
+        self.assertIn("tap: running, pid 78", lifecycle.status(self.p, self.run_fake, env=self.env))
+
+    def test_without_it_nothing_changes(self):
+        found = self.up(use_tap=False)
+        self.assertEqual(self.daemon_env["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")
+        self.assertEqual((found["tap"], self.order), (False, ["start daemon"]))
+
+    def test_down_stops_it_after_the_daemon(self):
+        self.up()
+        self.assertEqual(self.down(), [])
+        self.assertEqual(self.order, ["start tap", "start daemon", "stop daemon", "stop tap", "stop serve"])
+
+    def test_an_up_that_fails_or_is_interrupted_later_stops_it(self):
+        for number, error in enumerate((OSError("x"), KeyboardInterrupt())):
+            self.order.clear()
+            self.patch(lifecycle.time, "strftime", lambda *args: "stamp{}".format(number))
+            self.patch(lifecycle, "_start_daemon", mock.Mock(side_effect=error))
+            with self.assertRaises((lifecycle.UpError, KeyboardInterrupt)):
+                self.up()
+            self.assertEqual(self.order, ["start tap", "stop daemon", "stop tap", "stop serve"])
+            self.assertEqual(self.pids, {})
+
+    def test_the_last_capture_is_moved_aside(self):
+        self.p.tap.mkdir(parents=True)
+        (self.p.tap / "00001.json").write_text("old")
+        self.p.state.mkdir()
+        self.up()
+        kept = list((self.p.home / "old").glob("*/tap/00001.json"))
+        self.assertEqual([path.read_text() for path in kept], ["old"])
+        self.assertTrue((kept[0].parents[1] / "state").is_dir())  # one directory for one run
+
+    def test_it_needs_a_model_address_and_says_so_before_anything_changes(self):
+        for line in ("", "KASTELLAN_LLM_LOCAL_URL=hush\n"):
+            self.settings.write_text(line)
+            with self.assertRaisesRegex(lifecycle.Refused, "--tap.*KASTELLAN_LLM_LOCAL_URL") as refused:
+                self.up()
+            self.assertNotIn("hush", str(refused.exception))
+        self.assertEqual((self.said, self.order), ([], []))
+
+    def test_the_command_passes_the_option_on(self):
+        self.p.worlds.joinpath("s1-20261222-m5000-g{}".format(GENERATOR_VERSION)).mkdir(parents=True)
+        self.patch(lifecycle, "up", mock.Mock(return_value={"binaries_sha256": {}}))
+        with mock.patch.dict(os.environ, {"HOME": str(self.h), "KBENCH_HOME": str(self.p.home)}), \
+                redirect_stdout(io.StringIO()):
+            for more in ([], ["--tap"]):
+                self.assertEqual(__main__.main(["up", "--seed", "1", "--anchor", "2026-12-22"] + more), 0)
+                self.assertEqual(lifecycle.up.call_args[1]["use_tap"], bool(more))
+
+
 class DownTest(Outside):
     def test_with_nothing_there_each_part_is_named_and_there_is_no_problem(self):
         self.assertEqual(self.down(), [])
         self.assertEqual(self.said, [
-            "daemon: not running", "serve: not running", "Postgres: not running",
+            "daemon: not running", "tap: not running", "serve: not running", "Postgres: not running",
             "live core: was not stopped by kbench; left alone"])
         self.assertEqual(self.calls, [])
 
@@ -413,7 +511,7 @@ class DownTest(Outside):
         seen = []
         self.patch(lifecycle, "stop_pid", lambda p, name: seen.append(set(self.handlers.values())))
         self.down()
-        self.assertEqual(seen, [{signal.SIG_IGN}] * 2)
+        self.assertEqual(seen, [{signal.SIG_IGN}] * 3)
 
     def test_says_what_it_waits_for(self):
         self.patch(lifecycle, "running", lambda p, name: 77)
@@ -424,6 +522,8 @@ class DownTest(Outside):
 
     def test_goes_on_after_a_process_that_will_not_stop_and_an_unreadable_one(self):
         def stop(p, name):
+            if name == "tap":
+                return "not running"
             raise {"daemon": StopError("still running"), "serve": KeyboardInterrupt()}[name]
 
         self.patch(lifecycle, "stop_pid", stop)

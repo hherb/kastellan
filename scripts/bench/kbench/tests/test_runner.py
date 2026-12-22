@@ -576,6 +576,26 @@ class RunTest(Case):
         with self.assertRaisesRegex(lifecycle.Refused, "live_was_active was True, now it is False"):
             self.go(resume=True)
 
+    def test_a_run_through_the_tap_says_so_and_resume_refuses_a_change(self):
+        self.go()
+        self.assertIs(json.loads((self.dir / "run.json").read_text())["tap"], False)
+        self.write_instance(tap=True)
+        with self.assertRaisesRegex(lifecycle.Refused, "tap was False, now it is True"):
+            self.go(resume=True)
+        run = json.loads((self.dir / "run.json").read_text())
+        del run["tap"]  # a run from before there was a tap
+        (self.dir / "run.json").write_text(json.dumps(run))
+        with self.assertRaisesRegex(lifecycle.Refused, "tap was False, now it is True"):
+            self.go(resume=True)
+        self.write_instance(tap=False)
+        self.assertEqual(self.go(resume=True), 0)
+
+    def test_a_tap_that_is_gone_is_the_instances_failure(self):
+        self.write_instance(tap=True)
+        self.patch(runner, "running", lambda p, name: None if name == "tap" else 77)
+        with self.assertRaisesRegex(RunError, "recording proxy.*tap.log"):
+            self.go()
+
     def test_resume_refuses_other_settings_and_names_their_keys(self):
         self.go()
         self.write_instance(settings=dict(self.found["settings"], KASTELLAN_PLANNER_MODE="other"))

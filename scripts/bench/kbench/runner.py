@@ -301,6 +301,7 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
         "demanded": demanded, "questions": [q.id for q in questions],
         "model": found["model"], "settings": lifecycle.shown_settings(found["settings"]),
         "live_mode": found["live_mode"], "live_was_active": found["live_was_active"],
+        "tap": bool(found.get("tap")),  # it adds to each model call's time
         "commit": _git(call, env, "rev-parse", "HEAD"),
         "dirty": None if changes is None else bool(changes),
         "binaries_sha256": found["binaries_sha256"], "prompts_sha256": _sha256_tree(p.prompts),
@@ -310,8 +311,9 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
 
 def _check_same(before: dict, now: dict) -> None:
     """Refuse to continue a run with anything that decides its answers or its times changed."""
+    before = dict({"tap": False}, **before)  # a run from before there was a tap
     differences = []
-    for name in ("model", "live_mode", "live_was_active"):
+    for name in ("model", "live_mode", "live_was_active", "tap"):
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.
@@ -346,6 +348,8 @@ def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]
         raise RunError("the benchmark's daemon does not run; see {}".format(p.logs / "daemon.log"))
     if pid != found["pids"]["daemon"]:
         raise RunError("another daemon runs now (pid {}, not {})".format(pid, found["pids"]["daemon"]))
+    if found.get("tap") and running(p, "tap") is None:
+        raise RunError("the recording proxy does not run; see {}".format(p.logs / "tap.log"))
     marker = instance.marker(p, call, env)
     if marker != found["world_key"]:
         raise RunError("the instance holds the world {}, not {}".format(marker, found["world_key"]))

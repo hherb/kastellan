@@ -56,6 +56,7 @@ class Paths:
     worlds: Path
     lm: Path
     fastembed: Path
+    tap: Path
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,7 @@ def paths(env: Mapping[str, str]) -> Paths:
     """The layout under KBENCH_HOME, else under $HOME. Creates nothing."""
     given = env.get("KBENCH_HOME")
     home = _absolute(Path(given) if given else Path(env["HOME"]) / ".local" / "share" / "kastellan-bench")
-    plain = ("bin", "state", "artifacts", "prompts", "seeds", "logs", "run", "worlds", "lm", "fastembed")
+    plain = ("bin", "state", "artifacts", "prompts", "seeds", "logs", "run", "worlds", "lm", "fastembed", "tap")
     return Paths(home=home, pg_data=home / "pg" / "data", pg_sockets=home / "pg" / "data" / "sockets",
                  **{name: home / name for name in plain})
 

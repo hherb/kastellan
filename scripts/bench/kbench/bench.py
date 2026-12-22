@@ -1,4 +1,4 @@
-"""`kbench bench`: the world, the instance, the questions and the report in one process.
+"""`kbench bench`: the pre-check, the world, the instance, the questions and the report in one process.
 
 Whatever happens once `up` has begun, `down` runs: with `--stop-live` a `down` that was skipped
 would leave the operator's live core stopped.
@@ -16,10 +16,12 @@ from . import guard, instance, lifecycle, world
 _DOWN_TRIES = 300
 
 
-def bench(args, generate, up, run, score, say, complain) -> int:
+def bench(args, precheck, generate, up, run, score, say, complain) -> int:
     """All steps in one process. The steps are the command functions, each called with `args`."""
     if not args.no_precheck:
-        complain("kbench bench: warning: the pre-check is not built yet; it is skipped")
+        code = precheck(args)
+        if code:
+            return code
     # Fixed here, so that midnight cannot fall between making the world and using it.
     args.anchor = args.anchor or datetime.now(timezone.utc).date()
     world_dir = instance.paths(os.environ).worlds / world.key_name(args.seed, args.anchor, args.mail_size)
