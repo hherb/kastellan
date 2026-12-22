@@ -84,6 +84,10 @@ fn fetch_err_to_rpc(e: FetchError) -> RpcError {
         FetchError::Userinfo => {
             RpcError::new(codes::POLICY_DENIED, USERINFO_REFUSED.to_string())
         }
+        FetchError::LocalFromPublic(_) => RpcError::new(
+            codes::POLICY_DENIED,
+            "redirect from a public host to a local endpoint refused".to_string(),
+        ),
         // reqwest redacts passwords in its Display impl but may echo the request
         // URL; a URL carrying credentials is refused before any request, so
         // plaintext-credential leaks are unlikely. Full-URL exposure to the core is
@@ -164,7 +168,7 @@ impl<T: HttpGet> Handler for WebFetchHandler<T> {
 mod tests {
     use super::*;
     use kastellan_worker_web_common::http::RawResponse;
-    use kastellan_worker_web_common::testing::{html_resp, policy, FakeGet};
+    use kastellan_worker_web_common::testing::{html_resp, policy, redirect_to, FakeGet};
     use serde_json::json;
 
     fn handler(entries: &[&str], responses: Vec<RawResponse>) -> WebFetchHandler<FakeGet> {
@@ -212,6 +216,16 @@ mod tests {
             assert_eq!(e.code, codes::POLICY_DENIED, "{url}");
         }
         assert_eq!(h.transport.calls(), 0);
+    }
+
+    #[test]
+    fn a_public_redirect_to_a_local_endpoint_is_policy_denied() {
+        let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:18711/admin")]);
+        let mut h = WebFetchHandler::with_parts(policy(&["example.com"], &["127.0.0.1:18711"]), t);
+        let e = h.call("web.fetch", json!({"url": "https://example.com/"})).unwrap_err();
+        assert_eq!(e.code, codes::POLICY_DENIED);
+        assert_eq!(e.message, "redirect from a public host to a local endpoint refused");
+        assert_eq!(h.transport.calls(), 1);
     }
 
     #[test]

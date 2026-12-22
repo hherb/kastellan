@@ -42,6 +42,11 @@ pub enum FetchError {
     Transport(String),
     /// The URL (initial or a redirect hop) carries a username or password.
     Userinfo,
+    /// A public hop redirected to a declared local endpoint, named here as
+    /// `host:port`. The endpoint is not requested: otherwise an allowlisted
+    /// website (or an open redirector on one) could choose the path and query
+    /// sent to a local service.
+    LocalFromPublic(String),
 }
 
 /// The only `https` port the worker-side layer admits; mirrors the `:443` scope
@@ -53,6 +58,15 @@ pub const HTTPS_PORT: u16 = 443;
 pub struct FetchPolicy {
     pub allowlist: HostAllowlist,
     pub local: LocalEndpoints,
+}
+
+/// Which rule accepted a hop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopKind {
+    /// `https` to an allowlisted host.
+    Public,
+    /// `http` to a declared local endpoint.
+    Local,
 }
 
 /// Why one URL is refused. [`check_hop`] is the single rule; [`drive`] applies it
@@ -81,11 +95,15 @@ impl From<HopDenied> for FetchError {
 /// is the rule:
 ///
 /// 1. a username or password is [`HopDenied::Userinfo`];
-/// 2. `http` to a declared local endpoint is allowed;
+/// 2. `http` to a declared local endpoint is allowed, as [`HopKind::Local`];
 /// 3. any other non-`https` scheme is [`HopDenied::NonHttps`];
 /// 4. no host is [`HopDenied::HostMissing`];
 /// 5. a host off the allowlist is [`HopDenied::HostDenied`];
 /// 6. a port other than 443 is [`HopDenied::PortDenied`].
+///
+/// Anything left is allowed, as [`HopKind::Public`]. This judges one URL on its
+/// own shape; [`drive`] adds the one rule that depends on where a redirect came
+/// from.
 ///
 /// The scheme is judged before the host is required so that a hostless
 /// non-`https` target (`data:`, `mailto:`) stays a policy refusal: handlers
@@ -95,7 +113,7 @@ impl From<HopDenied> for FetchError {
 /// A declared local endpoint is matched on the literal address the URL parsed to
 /// (never a name, so nothing is resolved) and grants plain `http` only: `https`
 /// to the same address still needs the host on the allowlist and port 443.
-pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<(), HopDenied> {
+pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<HopKind, HopDenied> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(HopDenied::Userinfo);
     }
@@ -109,7 +127,7 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<(), HopDenied> {
         // `port_or_known_default` is 80 for an `http` URL that names no port.
         if let (Some(ip), Some(port)) = (ip, url.port_or_known_default()) {
             if policy.local.contains(ip, port) {
-                return Ok(());
+                return Ok(HopKind::Local);
             }
         }
     }
@@ -123,20 +141,32 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<(), HopDenied> {
     if let Some(port) = url.port_or_known_default().filter(|p| *p != HTTPS_PORT) {
         return Err(HopDenied::PortDenied(port));
     }
-    Ok(())
+    Ok(HopKind::Public)
 }
 
 /// Follow redirects from `start`, applying [`check_hop`] to every hop before it
 /// is requested, up to [`MAX_REDIRECTS`]. Returns the terminal (non-3xx)
 /// response.
+///
+/// Each hop is judged on its own shape, and in addition a [`HopKind::Local`] hop
+/// is accepted only as the first hop or after a `Local` hop: a public page cannot
+/// redirect to a local endpoint ([`FetchError::LocalFromPublic`]).
 pub fn drive<T: HttpGet>(
     transport: &T,
     policy: &FetchPolicy,
     start: Url,
 ) -> Result<FetchOutcome, FetchError> {
     let mut url = start;
+    // The kind of the hop that issued the redirect to `url`; `None` on the first.
+    let mut redirected_from = None;
     for _hop in 0..=MAX_REDIRECTS {
-        check_hop(policy, &url)?;
+        let kind = check_hop(policy, &url)?;
+        if kind == HopKind::Local && redirected_from == Some(HopKind::Public) {
+            // An accepted local hop always has a host and a port.
+            let host = url.host_str().unwrap_or_default();
+            let port = url.port_or_known_default().unwrap_or_default();
+            return Err(FetchError::LocalFromPublic(format!("{host}:{port}")));
+        }
 
         let resp = transport.get(&url).map_err(FetchError::Transport)?;
 
@@ -147,6 +177,7 @@ pub fn drive<T: HttpGet>(
             url = url
                 .join(&loc)
                 .map_err(|e| FetchError::BadUrl(e.to_string()))?;
+            redirected_from = Some(kind);
             continue;
         }
 
@@ -247,7 +278,7 @@ mod tests {
         assert!(matches!(err, FetchError::MissingLocation));
     }
 
-    fn hop(p: &FetchPolicy, u: &str) -> Result<(), HopDenied> {
+    fn hop(p: &FetchPolicy, u: &str) -> Result<HopKind, HopDenied> {
         check_hop(p, &Url::parse(u).unwrap())
     }
 
@@ -320,9 +351,10 @@ mod tests {
         // local -> allowlisted public https: followed
         let t = FakeGet::new(vec![redirect_to("https://example.com/x"), ok_resp("pub")]);
         assert_eq!(drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()).ok().unwrap().body, b"pub");
-        // public -> declared local: followed (the operator declared it)
+        // public -> declared local: refused, and the endpoint is never requested
         let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:18711/b"), ok_resp("loc")]);
-        assert_eq!(drive(&t, &p, Url::parse("https://example.com/").unwrap()).ok().unwrap().body, b"loc");
+        assert!(matches!(drive(&t, &p, Url::parse("https://example.com/").unwrap()), Err(FetchError::LocalFromPublic(_))));
+        assert_eq!(t.calls(), 1);
         // local -> undeclared local port: refused, and the transport is not called for it
         let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:5432/")]);
         assert!(matches!(drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()), Err(FetchError::NonHttps(_))));
@@ -330,5 +362,45 @@ mod tests {
         // local -> public http: refused
         let t = FakeGet::new(vec![redirect_to("http://example.com/")]);
         assert!(matches!(drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap()), Err(FetchError::NonHttps(_))));
+    }
+
+    #[test]
+    fn check_hop_says_which_kind_of_hop_it_accepted() {
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        assert_eq!(check_hop(&p, &Url::parse("https://example.org/a").unwrap()).ok(), Some(HopKind::Public));
+        assert_eq!(check_hop(&p, &Url::parse("http://127.0.0.1:18711/a").unwrap()).ok(), Some(HopKind::Local));
+    }
+
+    #[test]
+    fn a_public_page_cannot_redirect_to_a_local_endpoint() {
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        let t = FakeGet::new(vec![redirect_to("http://127.0.0.1:18711/admin?x=1")]);
+        let e = drive(&t, &p, Url::parse("https://example.org/a").unwrap()).err().expect("must refuse");
+        assert!(matches!(e, FetchError::LocalFromPublic(ref target) if target == "127.0.0.1:18711"));
+        assert_eq!(t.calls(), 1, "the local endpoint is never requested");
+    }
+
+    #[test]
+    fn a_local_endpoint_may_redirect_to_itself_and_to_a_public_host() {
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        let t = FakeGet::new(vec![
+            redirect_to("http://127.0.0.1:18711/b"),
+            redirect_to("https://example.org/c"),
+            ok_resp("final"),
+        ]);
+        let page = drive(&t, &p, Url::parse("http://127.0.0.1:18711/a").unwrap())
+            .unwrap_or_else(|_| panic!("expected ok"));
+        assert_eq!(t.calls(), 3);
+        assert_eq!(page.final_url, "https://example.org/c");
+        assert_eq!(page.body, b"final");
+    }
+
+    #[test]
+    fn a_public_chain_that_reaches_local_only_at_the_third_hop_is_still_refused() {
+        let p = policy(&["example.org"], &["127.0.0.1:18711"]);
+        let t = FakeGet::new(vec![redirect_to("https://example.org/b"), redirect_to("http://127.0.0.1:18711/x")]);
+        let e = drive(&t, &p, Url::parse("https://example.org/a").unwrap()).err().expect("must refuse");
+        assert!(matches!(e, FetchError::LocalFromPublic(_)));
+        assert_eq!(t.calls(), 2);
     }
 }

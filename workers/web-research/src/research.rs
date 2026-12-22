@@ -128,6 +128,9 @@ fn short_fetch_reason(e: &FetchError) -> String {
         FetchError::BadUrl(m) => format!("fetch-failed: bad url: {m}"),
         FetchError::Transport(m) => format!("fetch-failed: {m}"),
         FetchError::Userinfo => "fetch-failed: url carries credentials".to_string(),
+        FetchError::LocalFromPublic(_) => {
+            "fetch-failed: redirect from a public host to a local endpoint refused".to_string()
+        }
     }
 }
 
@@ -481,6 +484,26 @@ mod tests {
         assert_eq!(out.unfetched[0].url, url);
         assert_eq!(out.unfetched[0].reason, "off-allowlist");
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_public_hit_redirecting_to_a_local_endpoint_is_unfetched_with_its_reason() {
+        let url = "https://docs.example.org/a";
+        let s = direct_json(&search_json(&[("A", url)]));
+        let t = FakeGet::new(vec![
+            redirect_to("http://127.0.0.1:18711/a"),
+            ok_resp("bwrap namespaces local fact"),
+        ]);
+        let p = policy(&["docs.example.org"], &["127.0.0.1:18711"]);
+        let out = research(&s, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+        assert!(out.sources.is_empty());
+        assert_eq!(out.unfetched.len(), 1);
+        assert_eq!(out.unfetched[0].url, url);
+        assert_eq!(
+            out.unfetched[0].reason,
+            "fetch-failed: redirect from a public host to a local endpoint refused"
+        );
+        assert_eq!(t.calls(), 1, "the local endpoint is never requested");
     }
 
     #[test]
