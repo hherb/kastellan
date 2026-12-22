@@ -1,6 +1,7 @@
 """The PDF writer: its inverse, and the structure localmail's extractor needs."""
 from __future__ import annotations
 
+import hashlib
 import re
 import unittest
 
@@ -49,6 +50,11 @@ class PdfTest(unittest.TestCase):
         self.assertEqual(len(streams), 3)
         for length, body in streams:
             self.assertEqual(int(length), len(body))
+
+    def test_the_written_bytes_are_pinned(self):
+        # The same on every Python version and host; a change here changes every generated world.
+        data = pdf.write(["INVOICE HB-22914", "Total AUD 1,860.37"])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), "9d2c8292df7870c5e0c1ed8ffcd076d4998d5f49d63682066a663c2e87151551")
 
     def test_non_latin1_is_refused(self):
         with self.assertRaises(ValueError):

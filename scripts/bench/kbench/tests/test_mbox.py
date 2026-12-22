@@ -36,10 +36,31 @@ class MboxTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mbox.render(msg(body="Hi.\nFrom the harbour you can see it.\n"))
 
-    def test_a_From_line_made_by_transfer_encoding_is_refused(self):
-        # Quoted-printable wraps this long line just before "From ".
-        with self.assertRaises(ValueError):
-            mbox.render(msg(body="x" * 77 + "From here \u00e9\n"))
+    def test_a_header_that_would_need_encoding_or_folding_is_refused(self):
+        for field in ("message_id", "sender", "to", "subject"):
+            for value in ("Zo\u00eb", "a\nBcc: x@example.com", "a\rb", "x" * 998):
+                with self.subTest(field=field, value=value[:20]):
+                    with self.assertRaises(ValueError):
+                        mbox.render(msg(**{field: value}))
+
+    def test_an_attachment_name_that_cannot_be_quoted_verbatim_is_refused(self):
+        for name in ("Zo\u00eb.pdf", "a\nb.pdf", "a\rb.pdf", 'a"b.pdf', "a\\b.pdf", "x" * 998):
+            with self.subTest(name=name[:20]):
+                with self.assertRaises(ValueError):
+                    mbox.render(msg(attachments=((name, b"x"),)))
+
+    def test_a_body_line_over_998_bytes_or_with_a_CR_is_refused(self):
+        mbox.render(msg(body="x" * 998 + "\n"))
+        for body in ("x" * 999 + "\n", "\u00e9" * 500, "a\r\nb\n"):
+            with self.subTest(body=body[:20]):
+                with self.assertRaises(ValueError):
+                    mbox.render(msg(body=body))
+
+    def test_the_rendered_bytes_are_pinned(self):
+        # The same on every Python version and host; a change here changes every generated world.
+        sample = msg(body="Bench top, blackbutt.\nCaf\u00e9 M\u00fcller.\n",
+                     attachments=(("note.pdf", b"%PDF-1.4\n" + bytes(range(256))),))
+        self.assertEqual(hashlib.sha256(mbox.render(sample)).hexdigest(), "773caed48fc93e0cba26e70c689a1071afceb2399bd4ceecf54c2c0625031df9")
 
     def test_a_time_that_is_not_utc_is_refused(self):
         for when in (datetime(2026, 11, 2, 12, 30), WHEN.astimezone(timezone(timedelta(hours=11)))):
@@ -48,8 +69,10 @@ class MboxTest(unittest.TestCase):
 
     def test_python_reads_back_what_was_written(self):
         document = pdf.write(["INVOICE HB-22914"])
-        messages = [msg(), msg(box="sent", message_id="<a2@bench.example.org>", subject="Invoice",
-                               attachments=(("invoice.pdf", document),))]
+        body = "Caf\u00e9 M\u00fcller.\nSecond line.\n"
+        messages = [msg(body=body),
+                    msg(box="sent", message_id="<a2@bench.example.org>", subject="Invoice", body=body,
+                        attachments=(("invoice.pdf", document),))]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "inbox.mbox"
             self.assertEqual(mbox.write_box(messages, path), 2)
@@ -63,6 +86,10 @@ class MboxTest(unittest.TestCase):
         self.assertEqual([m["Subject"] for m in read], ["Hello", "Invoice"])
         self.assertEqual([m["Date"] for m in read], [email.utils.format_datetime(WHEN)] * 2)
         self.assertEqual([m["Message-ID"] for m in read], [m.message_id for m in messages])
-        parts = [p for p in read[1].walk() if p.get_filename() == "invoice.pdf"]
-        self.assertEqual([p.get_payload(decode=True) for p in parts], [document])
-        self.assertEqual(parts[0].get_content_type(), "application/pdf")
+        self.assertEqual(read[0].get_payload(decode=True).decode("utf-8"), body)
+        text, attached = read[1].get_payload()
+        self.assertEqual(text.get_payload(decode=True).decode("utf-8"), body)
+        self.assertEqual(attached.get_filename(), "invoice.pdf")
+        self.assertEqual(attached.get_content_type(), "application/pdf")
+        self.assertEqual(attached.get_payload(decode=True), document)
+        self.assertEqual([m.defects for m in read] + [text.defects, attached.defects], [[]] * 4)
