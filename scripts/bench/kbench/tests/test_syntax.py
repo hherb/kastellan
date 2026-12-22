@@ -46,6 +46,12 @@ class SyntaxTest(unittest.TestCase):
             if src.strip():
                 self.assertIn("from __future__ import annotations", src, path)
 
+    def test_no_directory_has_the_name_of_a_module(self):
+        """An `__init__.py` put into it would hide the module."""
+        directories = {path.name for path in PKG.iterdir() if path.is_dir()}
+        self.assertIn("fixtures", directories)
+        self.assertEqual(directories & {path.stem for path in PKG.glob("*.py")}, set())
+
     def test_the_walker_finds_every_banned_name(self):
         bad = ["import " + name for name in sorted(BANNED_MODULES)] \
             + ["from {} import x".format(name) for name in sorted(BANNED_MODULES)] \

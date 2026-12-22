@@ -92,7 +92,7 @@ well, but by then the instance was started (and with `--stop-live` the live core
 
 **For maintainers.** `up --tap` puts a recording proxy on loopback between the daemon and the model server. It keeps
 request and reply bodies in `<benchmark home>/tap`, never a header. `fixtures --from <tap directory> --out <directory>`
-picks the pre-check's requests from such a recording. The six in use are in `precheck/` and are public: record them
+picks the pre-check's requests from such a recording. The six in use are in `fixtures/` and are public: record them
 only from a generated world, and read them before committing. `fixtures` writes nothing if it finds a home directory, this
 user's or this host's name or an IP address other than loopback, and leaves out requests with an e-mail address
 outside the example domains. It does not look for anything else, a time zone for example. Record them again when `prompts/agent_notebook.md` or `prompts/sift_sorter.md` changes;

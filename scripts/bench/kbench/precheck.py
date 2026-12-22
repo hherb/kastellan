@@ -1,6 +1,6 @@
 """A cheap look, before a long run, at whether a model gives the reply shapes Kastellan needs.
 
-The fixtures in `precheck/` are requests a daemon really sent, recorded by `tap`. They are sent
+The requests in `fixtures/` are ones a daemon really sent, recorded by `tap`. They are sent
 to the model again, and the check is whether the daemon would accept the replies. The files are public.
 
 How a request is told not to think follows `config.rs` and `thinking.rs`, and what counts as an empty
@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from . import instance, replies, turns
 
-FIXTURES = Path(__file__).resolve().parent / "precheck"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PROMPTS = Path(__file__).resolve().parents[3] / "prompts"
 PROMPT_FILES = {"planner": "agent_notebook.md", "sorter": "sift_sorter.md"}
 LIMIT_S = 180
