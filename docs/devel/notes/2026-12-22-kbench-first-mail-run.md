@@ -30,7 +30,7 @@ scripts/bench/kbench/kbench bench --seed 11 --size quick --beside-live
 | Result | exit 0, report valid, 22 minutes in all |
 
 **The times are not comparable with a later run.** The operator had not been asked whether the live core may be
-stopped, so it kept running and shared the GPU and the guard. A `--stop-live` run is still owed, with his go-ahead.
+stopped, so it kept running and shared the GPU and the guard. A `--stop-live` run is still owed, with the operator's go-ahead.
 
 Before and after the run the live core had the same process id, `NRestarts=0` and `active`, and the live instance's
 newest task was the same. `kbench status` afterwards showed nothing of the benchmark running.
@@ -51,7 +51,7 @@ Mean points 0.333. Each answer was read against its key and the fact graph:
 - **`currently_due`: incomplete.** It says that no reliable total can be given and offers the sum of two invoices as
   a part of it. Both are really unpaid, and the ones it calls paid are really paid. The total is missing.
 
-No verdict had to be corrected, so no code changed in this task.
+No verdict had to be corrected, so the scorer and the keys were left as they are.
 
 **Why the second question failed.** After two good steps the model thought until it hit the 16 384-token limit
 (250 s). The daemon asked again with thinking off, as it is meant to (issue 1047), and the model answered at once
@@ -76,9 +76,9 @@ The run on seed 900001 asked all six `dev` questions in 32 minutes: 4 right, 1 i
 
 | Phase | Time | Measured in |
 | --- | --- | --- |
-| Generate 5 000 messages | under 0.2 s | an earlier task; not needed in this run |
+| Generate 5 000 messages | under 0.2 s | while the tool was being built; not needed in this run |
 | Pre-check, six requests | 73 s | this run (59 s to 122 s in four earlier ones) |
-| `up`, new world | 6 min 31 s, of which embedding 366 s and import 18 s | an earlier task |
+| `up`, new world | 6 min 31 s, of which embedding 366 s and import 18 s | while the tool was being built |
 | `up`, world already imported | 3 s | this run |
 | Three questions | 21 min 8 s | this run |
 | `down` and `score` | under 1 s | this run |
@@ -95,8 +95,8 @@ The run on seed 900001 asked all six `dev` questions in 32 minutes: 4 right, 1 i
 
 ## What differed from the spike note
 
-- **Embedding:** 366 s for 5 000 messages against 5 min 45 s in the spike; importing 18 s against 9.6 s. The mails
-  differ, so the figures are close enough.
+- **Embedding:** 366 s for 5 000 messages against 5 min 45 s (345 s) in the spike, which is close.
+- **Import:** 18 s against 9.6 s, nearly double. The mails are not the same ones; the reason was not looked into.
 - **Settings between daemon and mail server:** the spike derived them from the source without trying them. They
   worked the first time.
 - **Environment values** are passed verbatim. The spike's launcher stripped the quotes of JSON values.
@@ -152,11 +152,13 @@ They differ from the plan's text or add to it. The operator may overrule each.
 - **The fixtures are requests as this host's settings shaped them.** Only the model name and the thinking switch are
   replaced; a server that refuses some other field would fail the pre-check for a reason that is not the model's.
 - **The CI job `kbench-unit`** has not run on GitHub.
-- **One step outside the allowed calls:** an implementer once ran `kastellan-cli tasks --help` against the live
-  instance. It answered "unknown subcommand" and read nothing.
+- **One unplanned call to the live CLI** was made during development, `kastellan-cli tasks --help`. It answered
+  "unknown subcommand" and read nothing.
 
-A list of smaller open points exists in the plan's ledger and goes to the whole-branch review, which had not been
-done when this note was written.
+Smaller points that were put off are listed in `.superpowers/sdd/2026-12-22-kbench-plan-2-mail-world/progress.md`. That
+is an uncommitted file in the DGX checkout, and it is deleted once the review of the whole branch is clean. The review
+had not been done when this note was written; which points it settled and which remain will be in the
+[handover](../handovers/HANDOVER.md).
 
 ## What plan 3 must know
 
@@ -176,9 +178,17 @@ done when this note was written.
 
 **Time limits**
 
-- **The limit that counts is the daemon's 15 minutes for a fast task, not the runner's 20.** All three
-  `currently_due` tasks ran into it and still ended `completed`, with an answer forced at the end, up to 65 s over.
-  A slow question therefore shows up as `incomplete` and never as a time-out.
+- **There are two limits: the daemon's 15 minutes for a fast task, and the runner's 20 for one `ask`.** Past the first,
+  the daemon still spends one turn on a forced answer. Past the second, the runner cancels the task and records
+  `timed_out`, which scores `failed`.
+- **A question that is too slow has so far shown up as `incomplete`.** That is three tasks of one family,
+  `currently_due`: each passed 15 minutes, by 65 s at most, and ended `completed` with an incomplete answer. A forced
+  answer could as well be right or wrong, and a task can also fail at the limit.
+- **The 20 minutes could be reached.** The daemon looks at its limit only between turns. Near and past it a planner
+  call gets the time left, but at least 120 s (`core/src/scheduler/inner_loop/ceiling.rs`), whatever
+  `KASTELLAN_LLM_TIMEOUT_MS` (600 s here) says. A last turn and the forced answer, each with a second ask, can thus take
+  eight minutes, and tool steps add to that. It has not been seen. Leave room for it when choosing limits for
+  longer questions.
 - One question of this kind takes three quarters of a quick run. A quick size of twelve questions fits in an hour
   only if at most one or two are like it. Long documents (30 to 80 pages) will be.
 - **The report's "model calls" leaves out the sorter's.** It showed 7 for `currently_due` where the model was called

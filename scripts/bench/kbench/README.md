@@ -99,10 +99,13 @@ The unit tests, from `scripts/bench`: `python3 -m unittest discover -s kbench/te
 
 ## What it will never touch
 
-- The live data: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`, and `~/.local/state/kastellan`
-  except its `bench/` directory. A benchmark home inside or around one of these is refused. The files in
-  `~/.config/kastellan` are read in one case only, by `--stop-live`, to hash them and check afterwards that they did
-  not change.
+- The live data is never written: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`, and `~/.local/state/kastellan`
+  except its `bench/` directory. A benchmark home inside or around one of these is refused.
+- **The files directly in `~/.config/kastellan` are read, though, by `status`, `up` and `bench`, in either live mode.**
+  The check whether the live core runs also takes a sha256 of each of them, credentials files included. The content
+  is only hashed in memory; it is never printed, kept or sent anywhere. Without `--stop-live` the hashes are thrown
+  away too. With it they are kept in `<benchmark home>/run/live.json`; `down` hashes the files again, reports any
+  that changed, and removes `live.json` once the live core is back.
 - The live Postgres and the live localmail. The instance has its own of both; its Postgres is reached over a socket in
   the benchmark home, and is stopped only after it has proved to serve that directory.
 - Any process it did not start. A process is signalled only if its recorded pid, program and start time all match.
@@ -116,7 +119,7 @@ that is too busy to answer in time lets text through unscreened, for the live ag
 **`--stop-live` stops the live agent for the whole run, so it needs the operator's decision each time.** It stops
 `kastellan-core.service` and nothing else, after arming a systemd timer (`kbench-restore-live`) that starts it again
 after ten hours in case kbench is killed. `down` starts it, waits for it, removes the timer and compares the config
-files. It is Linux-only. **It has not yet been run for real; it is tested with fakes only.**
+files. It is Linux-only.
 
 ## Where things are
 
@@ -187,8 +190,18 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
   starts the live core after ten hours in any case, but it does not stop the benchmark.
 - After a crash or a reboot, `down` can wait about 40 seconds and then report that a Postgres server may still be
   running, because its pid file is left. The next `up` normally clears it.
-- `kbench up` followed by `kbench run --size quick --resume` asks only the questions that have no record. Give `up` the
-  same `--seed` and `--anchor`.
+- To ask only the questions that have no record, start the same world in the same way and resume. For a run of seed 11
+  made on 2026-12-22 beside the live core:
+
+  ```sh
+  scripts/bench/kbench/kbench up --seed 11 --anchor 2026-12-22 --beside-live
+  scripts/bench/kbench/kbench run --size quick --resume
+  scripts/bench/kbench/kbench score
+  scripts/bench/kbench/kbench down
+  ```
+
+  Give `up` the live mode, `--model`, `--mail-size` and `--tap` of the first run: `run --resume` refuses if the live
+  mode, model or tap differs, and does not find the run if the world does. `--split` too must be the same.
 
 ## Known limits
 
@@ -197,7 +210,9 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
   exists), and it says nothing about whether an answer is right. Its requests were recorded on one host; the model
   name and the thinking switch are replaced by this host's, any other host-specific field would not be.
 - **`--resume`** refuses if the model, live mode, tap, settings, binaries or prompts changed. It cannot notice a
-  changed credential, because credentials are masked on both sides. It has been tested with fakes only.
+  changed credential, because credentials are masked on both sides.
+- **Not everything here has been run for real.** As of 2026-12-22, `--stop-live` is among the things that have not; the
+  [note](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md) has the list.
 - **macOS** is untested. `--stop-live` refuses there.
 - The tap in front of an `https` model server is untested.
 - A word that occurs only inside a PDF is not found by keyword in localmail
