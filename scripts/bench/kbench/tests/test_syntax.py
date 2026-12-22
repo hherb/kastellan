@@ -1,0 +1,57 @@
+"""The tool must parse as Python 3.9, and the generator must have no source of nondeterminism."""
+from __future__ import annotations
+
+import ast
+import unittest
+from pathlib import Path
+
+PKG = Path(__file__).resolve().parent.parent
+
+# File stems, relative to the package. A module a later task has not created yet is skipped.
+GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "mail", "families/mail", "world"]
+
+BANNED_MODULES = {"random", "time", "uuid", "secrets"}
+BANNED_CALLS = {"now", "today", "urandom"}
+# Banned only as a bare name: `x.hash()` is some object's own method.
+BANNED_BUILTINS = {"hash"}
+
+
+def nondeterminism(tree: ast.AST) -> list:
+    """Return "line N: what" for every banned import or call in the tree."""
+    found = []
+    for node in ast.walk(tree):
+        bad = []
+        if isinstance(node, ast.Import):
+            bad = ["import " + a.name for a in node.names if a.name.split(".")[0] in BANNED_MODULES]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if (node.module or "").split(".")[0] in BANNED_MODULES:
+                bad = ["from " + str(node.module) + " import"]
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr in BANNED_CALLS:
+                bad = ["." + func.attr + "()"]
+            elif isinstance(func, ast.Name) and func.id in BANNED_CALLS | BANNED_BUILTINS:
+                bad = [func.id + "()"]
+        found.extend("line {}: {}".format(node.lineno, what) for what in bad)
+    return found
+
+
+class SyntaxTest(unittest.TestCase):
+    def test_every_module_parses_as_3_9_and_has_the_future_import(self):
+        for path in sorted(PKG.rglob("*.py")):
+            src = path.read_text(encoding="utf-8")
+            ast.parse(src, feature_version=(3, 9))
+            if src.strip():
+                self.assertIn("from __future__ import annotations", src, path)
+
+    def test_generator_modules_import_no_source_of_nondeterminism(self):
+        checked = []
+        for name in GENERATOR_MODULES:
+            path = PKG / (name + ".py")
+            if not path.is_file():
+                continue
+            checked.append(name)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            self.assertEqual(nondeterminism(tree), [], path)
+        # Without this a wrong PKG would skip every module and pass.
+        self.assertIn("rng", checked)

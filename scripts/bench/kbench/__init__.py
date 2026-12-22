@@ -1,0 +1,5 @@
+"""kbench: a standard-library-only benchmark for Kastellan over a generated mail world."""
+from __future__ import annotations
+
+# Part of the identity of a generated world: raise it whenever the same seed would give different bytes.
+GENERATOR_VERSION = 1

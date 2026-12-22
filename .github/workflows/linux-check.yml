@@ -346,3 +346,22 @@ jobs:
       # tests are offline (a fake `.invalid` homeserver, a local stub proxy).
       - name: cargo test (matrix worker, live-matrix feature)
         run: cargo test -p kastellan-worker-matrix --features live-matrix --locked
+
+  # The benchmark tool under `scripts/bench/kbench/` is standard-library Python,
+  # so its tests need no toolchain, no packages and no network. The generated
+  # world must be byte-identical for a given seed, and the tests pinning that
+  # are worth running on every pull request.
+  kbench-unit:
+    name: kbench unit tests (stdlib only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # `shell: bash` and `pipefail`: without them `tee` would hide a failing suite.
+      - name: unittest, with a positive control
+        shell: bash
+        working-directory: scripts/bench
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s kbench/tests -t . 2>&1 | tee /tmp/kbench-unit.log
+          grep -Eq '^Ran [1-9][0-9]* tests' /tmp/kbench-unit.log   # zero tests ran is a failure
