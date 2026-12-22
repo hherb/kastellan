@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -30,7 +30,7 @@ AUDIT = "audit"
 ASK_LIMIT_S = 20 * 60  # the fast lane's own ceiling is 15 minutes
 _STOP_WAIT_S = 30
 _FINALIZE_WAIT_S = 60
-_INSIGHT_WAIT_S = 10
+_SETTLE_WAIT_S = 120
 _POLL_S = 0.2
 _CALL_TIMEOUT_S = 60
 _LOCK = "run.lock"
@@ -49,9 +49,20 @@ class Context:
     program: Path  # kastellan-cli
     env: Mapping[str, str]
     state: Path  # where the audit mirror is
+    artifacts: Path  # the daemon keeps a directory per task here while it works on one
     rows: Path  # where the question's raw audit rows go
     call: Callable = subprocess.run
     say: Callable = print
+    seen: set = field(default_factory=set)  # the names in `artifacts` so far
+
+    def look(self) -> Optional[set]:
+        """The tasks that have a directory now, which are remembered; None if that cannot be told."""
+        try:
+            now = set(os.listdir(str(self.artifacts)))
+        except OSError:
+            return None
+        self.seen.update(now)
+        return now
 
     def cli(self, *args: str) -> subprocess.CompletedProcess:
         return self.call([str(self.program)] + list(args), env=dict(self.env), stdin=subprocess.DEVNULL,
@@ -68,10 +79,11 @@ def select(questions: list, size: str, split: str) -> list:
     return chosen
 
 
-def _ended(child, seconds: float, now, sleep) -> bool:
-    """Wait for the child; False if it still runs after `seconds`."""
+def _ended(child, seconds: float, now, sleep, look=lambda: None) -> bool:
+    """Wait for the child, calling `look` meanwhile; False if it still runs after `seconds`."""
     deadline = now() + seconds
     while child.poll() is None:
+        look()
         if now() >= deadline:
             return False
         sleep(_POLL_S)
@@ -100,21 +112,55 @@ def _cancel(ctx: Context, task_id: int) -> None:
     ctx.say("  " + said)
 
 
-def _await_rows(ctx: Context, last_id: int, enough, seconds: float, now, sleep) -> list:
-    """The rows after `last_id`, once `enough(rows)` holds or the time is over."""
-    deadline = now() + seconds
+def _await_end(ctx: Context, last_id: int, task_id: int, now, sleep) -> tuple:
+    """(rows after `last_id`, the `task.finalize` payload), once there is one or the time is over."""
+    deadline = now() + _FINALIZE_WAIT_S
     while True:
+        ctx.look()
         rows = audit.rows_after(ctx.state, last_id)
-        if enough(rows) or now() >= deadline:
-            return rows
+        end = audit.finalize_of(rows, task_id)
+        if end is not None or now() >= deadline:
+            return rows, end
         sleep(_POLL_S)
+
+
+def settled(ctx: Context, now=time.monotonic, sleep=time.sleep) -> bool:
+    """Wait until the last task can write nothing more to L1; False if that cannot be confirmed.
+
+    The daemon stores a completed task's insight after it has written `task.finalize`. Two things
+    show that this is over. The audit rows do in most cases (`audit.insight_settled`). And the
+    very last thing the daemon does with a task is to remove its directory in `artifacts`, unless
+    the task saved a file there; that counts only if the directory was seen before, because one
+    that could not be made is missing too. Earlier tasks need no look: the daemon works on one
+    task of a lane at a time.
+    """
+    rows = audit.rows_after(ctx.state, 0)
+    task_id = audit.last_task(rows)
+    if task_id is None:
+        return True
+
+    def over(rows: list) -> bool:
+        there = ctx.look()
+        removed = there is not None and str(task_id) in ctx.seen - there
+        return removed or audit.insight_settled(rows, task_id)
+
+    if not over(rows) and audit.finalize_of(rows, task_id) is None:
+        _cancel(ctx, task_id)  # left over from a run that was cut short, or it did not heed the first
+    deadline = now() + _SETTLE_WAIT_S
+    while not over(rows):
+        if now() >= deadline:
+            return False
+        sleep(_POLL_S)
+        rows = audit.rows_after(ctx.state, 0)
+    return True
 
 
 def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=time.sleep) -> dict:
     """Ask one question, wait for its end, keep its audit rows; returns the answer record.
 
-    The record's `state` is that of the task's `task.finalize` row, "parked" if none came and the
-    task was cancelled, or "timed_out". An interrupt ends the `ask` before it goes on.
+    The record's `state` is that of the task's `task.finalize` row, "parked" if none came until the
+    task was cancelled, or "timed_out". A task that was cancelled is given time to end, so that
+    what it still does is not taken for the next question's. An interrupt ends the `ask` before it goes on.
     """
     last_id = audit.max_id(ctx.state)
     # Files, not pipes: nobody reads while the child runs, and a full pipe would stall it.
@@ -123,7 +169,7 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         child = run([str(ctx.program), "ask", "--classification-floor", "Public", q.text],
                     env=dict(ctx.env), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         try:
-            in_time = _ended(child, ASK_LIMIT_S, now, sleep)
+            in_time = _ended(child, ASK_LIMIT_S, now, sleep, ctx.look)
             if not in_time:
                 _stop(child, now, sleep)
         except BaseException:
@@ -140,20 +186,19 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
     task_id = int(submitted.group(1))
     if not in_time:
         _cancel(ctx, task_id)  # in case `ask` did not get to it
-    rows = _await_rows(ctx, last_id, lambda found: audit.finalize_of(found, task_id) is not None,
-                       _FINALIZE_WAIT_S, now, sleep)
-    end = audit.finalize_of(rows, task_id)
-    if end is None and in_time:
+    rows, end = _await_end(ctx, last_id, task_id, now, sleep)
+    parked = in_time and end is None
+    if parked:
         _cancel(ctx, task_id)
-    if end is not None and end.get("state") == "completed":
-        # Else the L1 row could be written after the next question has emptied L1.
-        rows = _await_rows(ctx, last_id, lambda found: not audit.insight_pending(found, task_id),
-                           _INSIGHT_WAIT_S, now, sleep)
+        rows, end = _await_end(ctx, last_id, task_id, now, sleep)
+    end = end or {}
+    state = "timed_out" if not in_time else "parked" if parked else end.get("state")
+    if state == "completed" and child.returncode != 0:
+        raise RunError("{}: the task completed, but `ask` lost its answer (exit status {}): {}".format(
+            q.id, child.returncode, said.strip()))
 
     text = "".join(json.dumps(row) + "\n" for row in rows)
     replace_file(ctx.rows / (q.id + ".jsonl"), text.encode("utf-8"), 0o600)
-    state = "timed_out" if not in_time else "parked" if end is None else end.get("state")
-    end = end or {}
     return {
         "question_id": q.id, "task_id": task_id, "state": state, "answer": answer,
         "exit_code": child.returncode, "seconds": round(seconds, 3),
@@ -264,11 +309,14 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
 
 
 def _check_same(before: dict, now: dict) -> None:
-    """Refuse to continue a run with another model, other binaries or other prompts."""
+    """Refuse to continue a run with anything that decides its answers or its times changed."""
     differences = []
-    if before.get("model") != now["model"]:
-        differences.append("the model was {}, now it is {}".format(before.get("model"), now["model"]))
-    for name, what in (("binaries_sha256", "binaries"), ("prompts_sha256", "prompt files")):
+    for name in ("model", "live_mode", "live_was_active"):
+        if before.get(name) != now[name]:
+            differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
+    # Only the names: a setting that is masked shows no difference in any case.
+    for name, what in (("settings", "settings"), ("binaries_sha256", "binaries"),
+                       ("prompts_sha256", "prompt files")):
         old, new = before.get(name) or {}, now[name]
         changed = sorted(f for f in set(old) | set(new) if old.get(f) != new.get(f))
         if changed:
@@ -291,12 +339,16 @@ def _alone(p: instance.Paths):
         os.close(handle)
 
 
-def _checked_marker(p: instance.Paths, world_key: str, call, env: Mapping[str, str]) -> str:
-    if running(p, "daemon") is None:
+def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]) -> str:
+    """The instance's marker, once it is certain that this is still the instance `up` recorded."""
+    pid = running(p, "daemon")
+    if pid is None:
         raise RunError("the benchmark's daemon does not run; see {}".format(p.logs / "daemon.log"))
+    if pid != found["pids"]["daemon"]:
+        raise RunError("another daemon runs now (pid {}, not {})".format(pid, found["pids"]["daemon"]))
     marker = instance.marker(p, call, env)
-    if marker != world_key:
-        raise RunError("the instance holds the world {}, not {}; the run stops here".format(marker, world_key))
+    if marker != found["world_key"]:
+        raise RunError("the instance holds the world {}, not {}".format(marker, found["world_key"]))
     return marker
 
 
@@ -321,7 +373,7 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                 size, count or "some", skill, split, have))
 
     with guard.interrupts(), _alone(p):
-        marker = _checked_marker(p, found["world_key"], call, env)
+        marker = _checked_marker(p, found, call, env)
         described = _describe(p, found, world_dir, run_dir, size, split, questions, marker, call, env, clock)
         if resume:
             _check_same(json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8")), described)
@@ -331,17 +383,26 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
         for name in (ANSWERS, AUDIT):
             (run_dir / name).mkdir(exist_ok=True)
 
-        ctx = Context(p.bin / "kastellan-cli", instance.cli_env(p, env), p.state, run_dir / AUDIT, call, say)
+        ctx = Context(p.bin / "kastellan-cli", instance.cli_env(p, env), p.state, p.artifacts,
+                      run_dir / AUDIT, call, say)
         for number, q in enumerate(questions, 1):
             record_file = run_dir / ANSWERS / (q.id + ".json")
             title = "{}/{} {}: ".format(number, len(questions), q.id)
             if record_file.exists():
                 say(title + "has a record; skipped")
                 continue
-            marker = _checked_marker(p, found["world_key"], call, env)
+            marker = _checked_marker(p, found, call, env)
+            confirmed = settled(ctx, now, sleep)
             empty_l1(ctx)
             record = ask_one(q, ctx, popen, now, sleep)
-            record["marker"] = marker
+            if record["state"] != "completed":
+                try:
+                    _checked_marker(p, found, call, env)
+                except RunError as error:
+                    # Not the model's failure. Without a record, --resume asks the question again.
+                    raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
+                        q.id, error)) from None
+            record.update(marker=marker, l1_cleanup_confirmed=confirmed)
             _write_json(record_file, record)
             say(title + "{state}, {seconds:.0f} s".format(**record))
     return 0

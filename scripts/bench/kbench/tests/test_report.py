@@ -106,6 +106,11 @@ class ReportTest(unittest.TestCase):
         self.write_run(live_mode="beside-live")
         self.assertIn(score.BESIDE_LIVE, score.markdown(score.report(self.dir)[0]))
 
+    def test_beside_a_live_core_that_did_not_run_the_notice_is_left_out(self):
+        for active, stated in ((False, False), (None, True)):
+            self.write_run(live_mode="beside-live", live_was_active=active)
+            self.assertEqual(score.BESIDE_LIVE in score.markdown(score.report(self.dir)[0]), stated)
+
     def test_report_never_contains_an_answer_key(self):
         def no_key_in_the_files():
             score.save(self.dir, score.report(self.dir)[0])

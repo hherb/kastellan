@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kbench.audit import finalize_of, insight_pending, max_id, rows_after, tool_calls
+from kbench.audit import finalize_of, last_task, max_id, rows_after, tool_calls
 
 
 def row(number, action="x", actor="core", **payload):
@@ -58,14 +58,9 @@ class AuditTest(unittest.TestCase):
         self.write("2026-12-23", [row(8, body="one\u2028two\u0085three")])
         self.assertEqual(max_id(self.d), 8)
 
-    def test_an_insight_is_pending_until_the_daemon_reports_it(self):
-        given = row(1, "plan.formulate", "agent", task_id=9, l1_insight="i")
-        self.assertTrue(insight_pending([given], 9))
-        self.assertFalse(insight_pending([given], 8))
-        for action in ("l1.promoted", "l1.injection_blocked"):
-            self.assertFalse(insight_pending([given, row(2, action, "scheduler")], 9))
-        # Only the last plan's insight is stored.
-        self.assertFalse(insight_pending([given, row(2, "plan.formulate", task_id=9, l1_insight=None)], 9))
+    def test_the_last_task_is_the_one_with_the_highest_id(self):
+        self.assertEqual(last_task(rows_after(self.d, 0)), 9)
+        self.assertIsNone(last_task([row(1), row(2, task_id=None)]))
 
 
 if __name__ == "__main__":

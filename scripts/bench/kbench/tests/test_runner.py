@@ -49,13 +49,17 @@ class Case(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.env = {"HOME": str(self.tmp / "h"), "KBENCH_HOME": str(self.tmp / "bench"), "USER": "u"}
         self.p = instance.paths(self.env)
-        for made in (self.p.state, self.p.run, self.p.prompts, self.p.worlds / WORLD, self.tmp / "rows"):
+        for made in (self.p.state, self.p.artifacts, self.p.run, self.p.prompts, self.p.worlds / WORLD, self.tmp / "rows"):
             made.mkdir(parents=True)
         self.clock = Clock()
         self.children, self.cli_calls, self.said, self.l1 = [], [], [], []
         self.ids = 0
-        self.ctx = Context(self.p.bin / "kastellan-cli", {}, self.p.state, self.tmp / "rows", self.call,
-                           self.said.append)
+        self.on_cancel = lambda task_id: None
+        self.ctx = self.context(self.call)
+
+    def context(self, call):
+        return Context(self.p.bin / "kastellan-cli", {}, self.p.state, self.p.artifacts, self.tmp / "rows",
+                       call, self.said.append)
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -76,6 +80,8 @@ class Case(unittest.TestCase):
         elif args[:3] == ["memory", "l1", "remove"]:
             self.l1 = [row for row in self.l1 if str(row[0]) != args[3]]
             out = "removed id={}\n".format(args[3])
+        elif args[:2] == ["tasks", "cancel"]:
+            self.on_cancel(int(args[2]))
         return CompletedProcess(argv, 0, out, "")
 
     def audit(self, action, actor="scheduler", **payload):
@@ -84,7 +90,11 @@ class Case(unittest.TestCase):
             log.write(json.dumps({"id": self.ids, "actor": actor, "action": action, "payload": payload,
                                   "ts": "t"}) + "\n")
 
-    def fake_ask(self, *, exit_code=0, stdout="AUD 1,284.37\n", finalize="completed", ends=True, dies_of=None,
+    def finalize(self, task_id, state, **more):
+        self.audit("task.finalize", **dict({"task_id": task_id, "state": state, "plan_count": 1,
+                                            "total_llm_calls": 3, "total_dispatch_calls": 1}, **more))
+
+    def fake_ask(self, *, insight=None, exit_code=0, stdout="AUD 1,284.37\n", finalize="completed", ends=True, dies_of=None,
                  stderr="ask: submitted task {} (lane=fast); waiting for completion\u2026\n", on_poll=None):
         """A Popen whose child ends at once, or (`ends=False`) only by the signal `dies_of`."""
         case = self
@@ -102,9 +112,10 @@ class Case(unittest.TestCase):
                     kwargs["stdout"].write(stdout.encode("utf-8"))
                     self.returncode = exit_code
                     case.audit("mail.search", "tool:mail")
+                case.audit("task.running", task_id=self.task)
                 if finalize:
-                    case.audit("task.finalize", task_id=self.task, state=finalize, total_llm_calls=3,
-                               total_dispatch_calls=1)
+                    case.audit("plan.formulate", "agent", task_id=self.task, plan_count=1, l1_insight=insight)
+                    case.finalize(self.task, finalize)
 
             def poll(self):
                 if on_poll:
@@ -151,7 +162,7 @@ class AskTest(Case):
             "seconds": 0.0, "llm_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
         self.assertEqual(self.children[0].text, Q.text)
         rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
-        self.assertEqual([row["id"] for row in rows], [2, 3])
+        self.assertEqual([row["id"] for row in rows], [2, 3, 4, 5])
         self.assertEqual(self.cli_calls, [])
 
     def test_the_state_is_the_one_the_task_was_finalized_with(self):
@@ -168,7 +179,7 @@ class AskTest(Case):
         def call(argv, **kwargs):
             raise TimeoutExpired(argv, kwargs["timeout"])
 
-        self.ctx = Context(self.ctx.program, {}, self.ctx.state, self.ctx.rows, call, self.said.append)
+        self.ctx = self.context(call)
         self.assertEqual(self.ask(self.fake_ask(finalize=None))["state"], "parked")
         self.assertIn("TimeoutExpired", self.said[0])
 
@@ -205,16 +216,129 @@ class AskTest(Case):
         with self.assertRaisesRegex(RunError, "db connect failed"):
             self.ask(self.fake_ask(exit_code=1, stderr="ask: db connect failed: x\n", finalize=None))
 
-    def test_waits_for_the_insight_that_is_stored_after_the_task_ended(self):
+    def test_a_completed_task_whose_ask_lost_the_answer_is_no_result(self):
+        with self.assertRaisesRegex(RunError, "mail.one.*exit status 1"):
+            self.ask(self.fake_ask(exit_code=1, stdout=""))
+
+    def test_the_end_of_a_cancelled_task_is_waited_for(self):
+        """Parked or timed out: rows it still writes are its own, not the next question's."""
+        for ends, state in ((True, "parked"), (False, "timed_out")):
+            cancelled = []
+
+            def sleep(seconds):
+                self.clock.sleep(seconds)
+                if cancelled and self.clock.time > cancelled[0] + 5:
+                    self.audit("mail.search", "tool:mail")
+                    self.finalize(cancelled.pop() and len(self.children) + 6, "cancelled")
+
+            self.on_cancel = lambda task_id: cancelled.append(self.clock.time)
+            rec = ask_one(Q, self.ctx, self.fake_ask(ends=ends, finalize=None), self.clock.now, sleep)
+            self.assertEqual((rec["state"], rec["llm_calls"]), (state, 3))
+            self.assertEqual(rec["tool_calls"], {"mail.search": 2 if ends else 1})
+            self.assertIn("task.finalize", (self.tmp / "rows" / "mail.one.jsonl").read_text())
+
+
+class SettledTest(Case):
+    """Whether the last task can still write to L1."""
+
+    def settled(self, sleep=None):
+        return runner.settled(self.ctx, self.clock.now, sleep or self.clock.sleep)
+
+    def plan(self, **changes):
+        self.audit("plan.formulate", "agent", **dict({"task_id": 7, "plan_count": 1, "l1_insight": "i"}, **changes))
+
+    def test_with_no_task_or_no_insight_there_is_nothing_to_wait_for(self):
+        self.assertTrue(self.settled())
+        self.audit("task.running", task_id=7)
+        self.plan(l1_insight=None)
+        self.finalize(7, "completed")
+        self.assertTrue(self.settled())
+        self.assertEqual((self.clock.time, self.cli_calls), (0, []))
+
+    def test_a_task_that_did_not_complete_stores_no_insight(self):
+        self.audit("task.running", task_id=7)
+        self.plan()
+        self.finalize(7, "failed")
+        self.assertTrue(self.settled())
+
+    def test_an_insight_is_waited_for_however_slow(self):
+        for number, action in ((7, "l1.promoted"), (8, "l1.injection_blocked")):
+            self.audit("task.running", task_id=number)
+            self.plan(task_id=number)
+            self.finalize(number, "completed")
+            began = self.clock.time
+
+            def sleep(seconds):
+                self.clock.sleep(seconds)
+                if self.clock.time > began + 40 and self.last != number:
+                    self.last = number
+                    self.audit(action, task_id=number)
+
+            self.last = None
+            self.assertTrue(self.settled(sleep))
+            self.assertGreater(self.clock.time, began + 40)
+
+    def test_an_insight_refused_without_a_row_is_settled_when_the_daemon_removes_the_tasks_directory(self):
+        self.audit("task.running", task_id=7)
+        self.plan()
+        self.finalize(7, "completed")
+        (self.p.artifacts / "7").mkdir()
+
         def sleep(seconds):
             self.clock.sleep(seconds)
-            if self.clock.time > 2 and self.ids == 3:
-                self.audit("l1.promoted")
+            if self.clock.time > 20 and (self.p.artifacts / "7").exists():
+                (self.p.artifacts / "7").rmdir()
 
-        self.audit("plan.formulate", "agent", task_id=7, l1_insight="i")
-        with mock.patch.object(runner.audit, "max_id", lambda state: 0):
-            ask_one(Q, self.ctx, self.fake_ask(), self.clock.now, sleep)
-        self.assertIn("l1.promoted", (self.tmp / "rows" / "mail.one.jsonl").read_text())
+        self.assertTrue(self.settled(sleep))
+        self.assertGreater(self.clock.time, 20)
+
+    def test_what_proves_nothing_is_not_taken_for_the_end(self):
+        cases = {
+            "insight, no row": {},
+            "a plan row cut short, so without the key": {"l1_insight": None, "cut": True},
+            "an earlier plan's row": {"l1_insight": None, "plan_count": 0},
+        }
+        for number, (name, changes) in enumerate(cases.items(), 7):
+            self.audit("task.running", task_id=number)
+            row = dict({"task_id": number, "plan_count": 1, "l1_insight": "i"}, **changes)
+            if row.pop("cut", False):
+                del row["l1_insight"]
+            self.audit("plan.formulate", "agent", **row)
+            self.finalize(number, "completed")
+            self.audit("l1.promoted", task_id=number - 1)
+            before = self.clock.time
+            self.assertFalse(self.settled(), name)  # and no directory was ever seen
+            self.assertLess(self.clock.time - before, 200)
+
+    def test_a_directory_that_holds_a_file_stays_and_proves_nothing(self):
+        self.audit("task.running", task_id=7)
+        self.plan()
+        self.finalize(7, "completed")
+        (self.p.artifacts / "7").mkdir()
+        self.assertFalse(self.settled())
+
+    def test_the_directory_is_noticed_while_the_ask_runs(self):
+        def on_poll(child):
+            place = self.p.artifacts / "7"
+            if self.clock.time < 3:
+                place.mkdir(exist_ok=True)
+            elif child.returncode is None:
+                place.rmdir()
+                child.returncode = 0
+                self.plan()
+                self.finalize(7, "completed")
+
+        self.ask_with(self.fake_ask(ends=False, finalize=None, on_poll=on_poll))
+        self.assertTrue(self.settled())
+
+    def ask_with(self, fake):
+        return ask_one(Q, self.ctx, fake, self.clock.now, self.clock.sleep)
+
+    def test_a_task_still_running_from_an_earlier_run_is_cancelled(self):
+        self.audit("task.running", task_id=7)
+        self.on_cancel = lambda task_id: self.finalize(task_id, "cancelled")
+        self.assertTrue(self.settled())
+        self.assertEqual(self.cli_calls, [["tasks", "cancel", "7"]])
 
 
 class L1Test(Case):
@@ -228,7 +352,7 @@ class L1Test(Case):
         for done, pattern in ((CompletedProcess([], 0, "none\n", ""), "heading"),
                               (CompletedProcess([], 0, HEAD + "x\n", ""), "are left"),
                               (CompletedProcess([], 1, "", "no database"), "no database")):
-            ctx = Context(self.ctx.program, {}, self.ctx.state, self.ctx.rows, lambda argv, **kw: done, print)
+            ctx = self.context(lambda argv, **kw: done)
             with self.assertRaisesRegex(RunError, pattern):
                 runner.empty_l1(ctx)
 
@@ -242,7 +366,7 @@ class RunTest(Case):
         (self.p.prompts / "sub" / "a.md").write_text("prompt")
         self.found = {
             "world_key": WORLD, "world_dir": str(self.world), "model": "m", "live_mode": "beside-live",
-            "live_was_active": True, "binaries_sha256": {"kastellan": "d1"},
+            "live_was_active": True, "pids": {"daemon": 77}, "binaries_sha256": {"kastellan": "d1"},
             "settings": {"KASTELLAN_LLM_LOCAL_MODEL": "m", "KASTELLAN_LLM_FRONTIER_API_KEY": "hush"}}
         self.write_instance()
         self.markers = []
@@ -317,6 +441,75 @@ class RunTest(Case):
             self.go()
         self.assertFalse(self.runs.exists())
 
+    def test_an_instance_that_fails_during_a_question_leaves_no_record_of_it(self):
+        """The daemon gone, another daemon, or no Postgres: never the model's failure."""
+        for name, broken in (("gone", lambda: self.pids.append(None)), ("another", lambda: self.pids.append(78)),
+                             ("no marker", lambda: self.markers.append(None))):
+            for state in (None, "failed"):
+                self.dir = self.runs / "{}-{}".format(name, state)
+                self.pids, self.markers, count = [], [], len(self.children)
+                self.patch(runner, "running", lambda p, _: self.pids[-1] if self.pids else 77)
+                good, bad = self.fake_ask(), self.fake_ask(finalize=state, exit_code=1)
+
+                def ask(argv, **kwargs):
+                    if len(self.children) == count + 1:
+                        broken()
+                        return bad(argv, **kwargs)
+                    return good(argv, **kwargs)
+
+                with self.assertRaisesRegex(RunError, "instance failed while mail.two was asked"):
+                    self.go(fake=ask)
+                self.assertEqual(sorted(self.records()), ["mail.one"])
+                self.assertIn("mail.two has no record", score.report(self.dir)[1])
+                # Once it is up again, the question is asked again.
+                self.pids, self.markers = [], []
+                self.go(resume=True)
+                self.assertEqual(score.report(self.dir)[1], [])
+
+    def test_an_instance_lost_at_the_last_question_is_no_record_either(self):
+        good, bad = self.fake_ask(), self.fake_ask(finalize=None)
+
+        def ask(argv, **kwargs):
+            if len(self.children) == 2:
+                self.patch(runner, "running", lambda p, name: None)
+                return bad(argv, **kwargs)
+            return good(argv, **kwargs)
+
+        with self.assertRaises(RunError):
+            self.go(fake=ask)
+        self.assertEqual(sorted(self.records()), ["mail.one", "mail.two"])
+
+    def test_l1_is_emptied_only_after_the_last_tasks_insight_is_stored(self):
+        real, seen, pending = self.fake_ask(insight="i"), [], []
+
+        def ask(argv, **kwargs):
+            seen.append(list(self.l1))
+            pending.append(self.clock.time)
+            return real(argv, **kwargs)
+
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            if pending and self.clock.time > pending[0] + 30:
+                pending.clear()
+                self.l1.append((len(seen), "late"))
+                self.audit("l1.promoted", task_id=len(self.children) + 6)
+
+        runner.run(self.p, self.world, self.dir, "quick", "dev", False, env=self.env, call=self.call,
+                   popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
+        self.assertEqual(seen, [[], [], []])
+        self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
+        self.assertEqual(len(score.report(self.dir)[0]["notices"]), 2)
+
+    def test_a_clean_up_that_cannot_be_confirmed_is_noted_with_the_next_question(self):
+        first, rest = self.fake_ask(insight="i"), self.fake_ask()
+        self.go(fake=lambda argv, **kw: (first if not self.children else rest)(argv, **kw))
+        self.assertEqual({name: r["l1_cleanup_confirmed"] for name, r in self.records().items()},
+                         {"mail.one": True, "mail.two": False, "mail.three": True})
+        made, reasons = score.report(self.dir)
+        self.assertEqual(reasons, [])
+        self.assertIn("L1 clean-up before mail.two could not be confirmed", made["notices"])
+        self.assertIn("L1 clean-up before mail.two could not be confirmed", score.markdown(made))
+
     def test_the_run_goes_on_after_a_parked_question(self):
         self.go(fake=self.fake_ask(finalize=None))
         self.assertEqual([r["state"] for r in self.records().values()], ["parked"] * 3)
@@ -364,12 +557,30 @@ class RunTest(Case):
             self.assertEqual(self.children, [])
 
         self.write_instance(model="other")
-        refused("the model was m, now it is other")
+        refused("model was m, now it is other")
         self.write_instance(model="m", binaries_sha256={"kastellan": "d2"})
         refused("binaries differ: kastellan")
         self.write_instance(binaries_sha256={"kastellan": "d1"})
         (self.p.prompts / "new.md").write_text("x")
         refused("prompt files differ: new.md")
+
+    def test_resume_refuses_another_live_mode(self):
+        self.go()
+        self.write_instance(live_mode="stop-live")
+        with self.assertRaisesRegex(lifecycle.Refused, "live_mode was beside-live, now it is stop-live"):
+            self.go(resume=True)
+
+    def test_resume_refuses_when_the_live_core_was_active_and_now_is_not(self):
+        self.go()
+        self.write_instance(live_was_active=False)
+        with self.assertRaisesRegex(lifecycle.Refused, "live_was_active was True, now it is False"):
+            self.go(resume=True)
+
+    def test_resume_refuses_other_settings_and_names_their_keys(self):
+        self.go()
+        self.write_instance(settings=dict(self.found["settings"], KASTELLAN_PLANNER_MODE="other"))
+        with self.assertRaisesRegex(lifecycle.Refused, "these settings differ: KASTELLAN_PLANNER_MODE"):
+            self.go(resume=True)
 
     def test_resume_takes_the_newest_run_of_the_same_world_size_and_split(self):
         for name, world_key, split in (("20261222T01-a", "w", "dev"), ("20261222T02-b", "w", "dev"),

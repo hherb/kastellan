@@ -74,13 +74,15 @@ def report(run_dir: Path) -> tuple:
         reasons.append("the world's questions cannot be read from {}".format(run["world_dir"]))
         questions = {}
 
-    lines, markers = [], {run["marker_at_start"]}
+    lines, markers, unconfirmed = [], {run["marker_at_start"]}, []
     for ident in run["questions"]:
         record = _read(run_dir / ANSWERS / (ident + ".json"))
         if record is None:
             reasons.append("{} has no record".format(ident))
             continue
         markers.add(record.get("marker"))
+        if record.get("l1_cleanup_confirmed") is False:
+            unconfirmed.append("L1 clean-up before {} could not be confirmed".format(ident))
         line = {"id": ident, "skill": None, "verdict": None, "points": None, "state": record.get("state")}
         line.update((name, record.get(name)) for name in _NUMBERS)
         lines.append(line)
@@ -110,7 +112,7 @@ def report(run_dir: Path) -> tuple:
 
     made = {name: run.get(name) for name in ("run_id", "world_key", "size", "split", "model", "live_mode",
                                              "commit", "dirty")}
-    made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else [])
+    made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
 

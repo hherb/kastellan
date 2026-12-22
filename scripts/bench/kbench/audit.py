@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-# What the daemon writes about an insight the planner gave with its last plan.
+# What the daemon writes about an insight a task's last plan gave.
 _INSIGHT_ENDINGS = ("l1.promoted", "l1.injection_blocked")
 
 
@@ -56,15 +56,28 @@ def tool_calls(rows: list) -> dict:
     return counts
 
 
-def insight_pending(rows: list, task_id: int) -> bool:
-    """Whether the task's last plan gave an insight whose L1 row is not reported yet.
+def last_task(rows: list) -> Optional[int]:
+    """The highest id of a task that any row names."""
+    ids = [_payload(row).get("task_id") for row in rows]
+    return max((number for number in ids if isinstance(number, int)), default=None)
 
-    The daemon stores an insight after it has written `task.finalize`.
+
+def insight_settled(rows: list, task_id: int) -> bool:
+    """Whether the rows prove that the task will not write to L1 any more.
+
+    The daemon stores the insight of a completed task's last plan after `task.finalize`. So either
+    the task did not complete, or its last plan gave none, or a row says what became of it. An
+    insight the daemon refuses for its form, or cannot store, leaves no row: False then.
     """
-    given = False
-    for row in rows:
-        if row.get("action") == "plan.formulate" and _payload(row).get("task_id") == task_id:
-            given = _payload(row).get("l1_insight") is not None
-        elif row.get("action") in _INSIGHT_ENDINGS:
-            given = False
-    return given
+    end = finalize_of(rows, task_id)
+    if end is None:
+        return False
+    if end.get("state") != "completed":
+        return True
+    own = [(row.get("action"), _payload(row)) for row in rows if _payload(row).get("task_id") == task_id]
+    if any(action in _INSIGHT_ENDINGS for action, _ in own):
+        return True
+    plans = [payload for action, payload in own if action == "plan.formulate"]
+    # A row that was too long lacks the key; `null` is written when there is no insight.
+    return bool(plans) and plans[-1].get("plan_count") == end.get("plan_count") \
+        and plans[-1].get("l1_insight", "unknown") is None
