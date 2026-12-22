@@ -82,3 +82,117 @@ KASTELLAN_DATA_DIR=$B/pg/data kastellan-cli ask "…"
   their keys are set. The benchmark's set-up step has to provide all of it.
 - Never run `kastellan-cli install`, `uninstall` or `matrix …` for the bench instance: they act on the live units
   and the live Matrix store whatever `KASTELLAN_DATA_DIR` says.
+
+## A second localmail
+
+**Verdict.** It works, with no change to localmail or Kastellan. A second localmail (commit `24636e5`, server 0.3.0)
+ran beside the live one with its own config, database, attachment root, port, certificate and key, and took a
+50-message mbox pair. Kastellan's debug mail worker returned the right messages, bodies and PDF text from it, both
+directly over loopback HTTP and through the egress proxy with TLS interception, and the live shape gate passed against
+it. Import plus extraction plus embedding took about 5.4 s for 50 messages and 6 min for 5 000 (measured, not
+extrapolated), nearly all of it CPU embedding. The benchmark design has to allow for four search behaviours listed
+under the table: an exclusive `date_to`, filters on the `Date:` header, PDF text that keywords cannot find, and rank
+searches that never come back empty.
+
+### Recipe
+
+Everything is under `B=~/.local/share/kastellan-bench/localmail`; Postgres is the bench cluster (18.7, pgvector 0.8.7
+available), over its unix socket. No separate cluster was needed.
+
+```bash
+# $B/config.toml (0600)
+[database]
+dsn = "postgresql:///localmail_bench?host=<bench pg>/data/sockets&port=5432&user=<os user>"
+[attachments]
+root = "<B>/attachments"
+[secrets]                        # default is the OS keyring; keep the bench out of it
+backend = "file"
+file_path = "<B>/secrets.json"
+[serve]
+supervise_daemon = false         # default true: serve would start an IMAP daemon and bind a control socket in XDG_RUNTIME_DIR
+runtime_dir = "<B>/run"
+session_signing_key = "<random, 32+ chars>"   # both keys needed, or /v1/admin/* is not mounted
+state_signing_key = "<random, 32+ chars>"
+[imports]
+roots = ["<B>/mbox"]
+[search]
+fastembed_cache_dir = "<B>/fastembed"
+[mcp]
+enabled = false
+
+# $B/lm.sh: the only way localmail was run (not `uv run`, which may sync the venv)
+exec env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+  LOCALMAIL_CONFIG=$B/config.toml HF_HUB_OFFLINE=1 \
+  ~/src/localmail/.venv/bin/localmail --config "$B/config.toml" "$@"
+
+python3 -I $B/gen_mbox.py $B/mbox                    # inbox.mbox 39 + sent.mbox 11
+createdb -h <bench pg>/data/sockets localmail_bench
+cp -r ~/.cache/fastembed $B/fastembed                # 1.2 GB ONNX model
+$B/lm.sh init-db                                     # 0.8 s; creates the vector extension
+$B/lm.sh add-api-user bench-admin --admin --password-stdin < $B/admin.pw
+$B/lm.sh serve --bind 127.0.0.1 --port 18743 --tls-cert $B/tls/cert.pem --tls-key $B/tls/key.pem &   # makes the cert
+# archive account ($B/make_account.py): POST /v1/auth/login {username,password} -> <token>, then with that bearer
+#   POST /v1/admin/accounts {"name":"bench-archive","email_address":"robin.vale@example.org","auth_method":"archive"}
+$B/lm.sh add-api-key kastellan-bench --grant bench-archive > $B/mail-token && chmod 600 $B/mail-token   # no expiry
+for f in inbox sent; do $B/lm.sh import $B/mbox/$f.mbox --account bench-archive --kind mbox; done
+$B/lm.sh extract-backfill && $B/lm.sh embed-backfill && $B/lm.sh search-status
+
+# shape gate
+KASTELLAN_MAIL_ENDPOINT=https://127.0.0.1:18743 KASTELLAN_MAIL_TOKEN=<key> bash scripts/mail/live-shape-gate.sh
+# worker over stdio; `http` needs a second `serve --port 18744 --no-tls`
+python3 -I $B/drive_worker.py http
+python3 -I $B/drive_worker.py proxied
+```
+
+For a force-routed bench daemon the matching settings should be `KASTELLAN_MAIL_ENDPOINT=https://127.0.0.1:18743`,
+`KASTELLAN_MAIL_TOKEN_FILE=<B>/mail-token` and `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA={"127.0.0.1":"<B>/tls/cert.pem"}`.
+That is read from `core/src/install/plan.rs`; the bench daemon was not run against this localmail. The CA map is keyed
+by host only, so it would also apply to any other worker allowed to reach `127.0.0.1`.
+
+### Questions
+
+| Question | Answer | How it was checked |
+| --- | --- | --- |
+| Does it report `api_minor` >= 6? | Yes, exactly 1.6. | `GET /v1/version` on the bench instance; `mail-live` gate passed (1 test, 0 skips). |
+| How is an archive account created without an IMAP login? | `POST /v1/admin/accounts` with `auth_method: "archive"` and an admin's bearer token (no CSRF token on that path). localmail's own `create_account()` called from Python also works. The README's CLI route (`auth_method = "archive"` in `config.toml`, then `add-account`) fails config validation. | HTTP route used for the 50-message database, the Python function for the 5 000-message one; the README route was run and gave two pydantic errors (`imap_host` required; `auth_method` must be `password` or `oauth2`). |
+| Is the received date taken from the `From ` line, and in which zone? | Yes, read as **UTC**. A line holding Sydney wall-clock time is stored 11 h late. A line ending in a numeric offset (`... 2026 +1100`) does not parse and the received date is NULL. | Three probe messages, `messages.internal_date` read from the database; `importer/sources.py`. |
+| Do forwarded duplicates stay two messages? | Yes. Three messages carrying the same PDF (original and two forwards, different Message-IDs) stayed three messages sharing one stored blob. The same Message-ID in both files becomes **one** message in both folders, so 50 mbox entries gave 49 messages. | Import counters (`sent`: inserted=10, skipped_dup=1), blob and label tables, worker search. |
+| Does text come back for a hand-written PDF, and what does a minimal one need? | Yes, exactly, with line breaks. Needed: header, catalog, pages, page, uncompressed content stream, a Type1 Helvetica font in the page's `/Resources`, a trailer with `/Root`, and a `startxref` line. The xref table may be wrong or absent and `/Length` wrong. No `startxref`: error. No font resource: empty text. | Worker `mail.get_attachment_text` on two PDFs; broken variants run through localmail's `LightweightExtractor` (pypdf 6.21.4). In the real pipeline a failed or empty PDF goes on to docling, which was not exercised. |
+| Does search need the embedding model, which one, and does it contend for the GPU? | Yes: without it `serve` starts but every search is a 503, including keyword-only `sort=date`. Model: `embeddinggemma` (300M ONNX, 768 dimensions), run **in-process by fastembed on the CPU**; Ollama is not used. No GPU contention. It does use about 3.6 of 20 cores and 2 GB RAM while embedding. The effect of that on planner speed is not determined (not measured). | Extra instance with an empty model directory; onnxruntime lists no CUDA provider; `nvidia-smi` showed no localmail process during embedding; `ps`. |
+| Time for 50, and for 5 000? | See the next table. | `time` around each command; the 5 000 were really run, in a second database. |
+| Did anything need a change to localmail? | No. The README's archive-account instruction is wrong for this version, but there is a working route. | This run. |
+
+| Step (wall time, includes process start) | 50 entries | 5 000 entries |
+| --- | --- | --- |
+| Import, both files | 0.65 s | 9.6 s |
+| Extraction | 0.32 s (3 PDFs) | 0.73 s (300 PDFs) |
+| Embedding and language detection | 4.5 s (52 chunks) | 5 min 45 s (5 200 chunks, about 15/s) |
+
+The 5 000 are the same 50 repeated 100 times with new Message-IDs and distinct PDFs. Bodies are one short paragraph,
+one chunk each; longer mail makes more chunks and takes longer.
+
+### What else the run showed
+
+- **`date_to` is exclusive.** `date_from` = `date_to` = 2026-11-02 returned nothing although two messages have that
+  date; `date_to` 2026-11-03 found both.
+- **Date filters use the `Date:` header, not the received date**, so a message without that header matches no date
+  filter. The day boundary fell at Sydney midnight, which fits the Postgres session time zone (`Australia/Sydney`
+  here); a reproducible bench should pin that setting.
+- **PDF text is only found by meaning, not by keyword.** A word that occurs only in a PDF (`blackbutt`) gave no hits
+  with `sort=date`. Under the default sort an exact PDF code (`QX7-KLM`) ranked its own message third.
+- **Default-sort searches do not come back empty.** The nonsense query `zzzqqq` returned hits, so a "no such mail"
+  task cannot rely on an empty result.
+- **Worker transport.** Directly against the self-signed HTTPS port the worker fails (`-32002 transport`), as it trusts
+  public roots only. HTTP on loopback works, and so does HTTPS through the egress proxy with the bench certificate as
+  extra CA (localmail's generated certificate was accepted). One proxied request logged `mitm_failed: tunnel copy:
+  Broken pipe` although every call returned a correct answer; the cause is not determined.
+- **How the worker was run.** By hand, with the seccomp profile and Landlock paths core would derive, but without
+  bwrap. `mail_e2e`'s force-routed live test was not run because it starts a Postgres systemd unit.
+- **Default paths to avoid.** `serve` without `--tls-cert`/`--tls-key` uses `~/.config/localmail/tls/`, hence the
+  explicit flags.
+- **`>From ` stays escaped.** Python's `mailbox` writes a body line starting `From ` as `>From `, and localmail stores
+  it that way. Generated bodies should avoid such lines.
+- **Re-import is idempotent:** a second import of `inbox.mbox` inserted 0 and skipped 39.
+
+Left in place: databases `localmail_bench` and `localmail_bench_5k`, and all files under `B` (5 000-message run in
+`B/5k`). The bench `serve` processes are stopped.
