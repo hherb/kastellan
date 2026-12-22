@@ -235,7 +235,8 @@ What works today:
   `python-exec` actually ran cleanly in that task.
 - **Workers.**
   - `shell-exec`: argv-allowlisted execve.
-  - `web-fetch`: HTTPS-only, host-allowlisted, redirect- and size-capped
+  - `web-fetch`: HTTPS to allowlisted hosts (plain HTTP only to
+    operator-declared loopback endpoints), redirect- and size-capped
     readable-text extraction.
   - `web-search`: SearxNG-backed queries.
   - `web-research`: composite search → fetch → ranked passages in one call.
@@ -343,7 +344,7 @@ workers/prelude/       Landlock + seccomp lock-down prelude (worker-side `serve_
 workers/web-common/    shared HTTP/allowlist/proxy-connect/search/fetch/extract lib
                        for net-egress workers
 workers/shell-exec/    argv-allowlisted execve worker
-workers/web-fetch/     HTTPS-only, host-allowlisted fetch + readable-text extraction
+workers/web-fetch/     allowlisted HTTPS (and declared-loopback HTTP) fetch + readable text
 workers/web-search/    SearxNG-backed web.search worker
 workers/web-research/  composite research worker: search → fetch → chunk → rank passages
 workers/mail/          read-only local-mail-archive tools (search/read/attachments)

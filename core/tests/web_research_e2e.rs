@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_research::{web_research_entry, web_research_entry_with_embed};
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_tests_common::{
     backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
     skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
@@ -116,8 +117,13 @@ fn endpoint_off_allowlist_fails_closed() {
     };
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
-        let policy =
-            web_research_entry(env.worker_path.clone(), &env.endpoint, &env.allowlist).policy;
+        let policy = web_research_entry(
+            env.worker_path.clone(),
+            &env.endpoint,
+            &env.allowlist,
+            &LocalEndpoints::default(),
+        )
+        .policy;
         let backend = backend();
         let worker_str = env.worker_path.to_string_lossy().into_owned();
         let spec = WorkerSpec {
@@ -169,8 +175,13 @@ fn real_research_against_searxng() {
     };
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
-        let policy =
-            web_research_entry(env.worker_path.clone(), &env.endpoint, &env.allowlist).policy;
+        let policy = web_research_entry(
+            env.worker_path.clone(),
+            &env.endpoint,
+            &env.allowlist,
+            &LocalEndpoints::default(),
+        )
+        .policy;
         let backend = backend();
         let worker_str = env.worker_path.to_string_lossy().into_owned();
         let spec = WorkerSpec {
@@ -233,6 +244,7 @@ fn real_research_with_hybrid_ranking() {
             Some(&embed_endpoint),
             None, // default model (embeddinggemma)
             &env.allowlist,
+            &LocalEndpoints::default(),
         )
         .policy;
         let backend = backend();

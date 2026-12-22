@@ -4,11 +4,15 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use url::Url;
 
 use crate::allowlist::HostAllowlist;
+#[cfg(feature = "fetch")]
+use crate::fetch::FetchPolicy;
 use crate::http::{HttpGet, RawResponse};
 
 /// Fake transport returning canned responses in FIFO order. `Mutex`-backed so it
@@ -16,16 +20,27 @@ use crate::http::{HttpGet, RawResponse};
 /// single-fetch tests — use `KeyedFakeGet` when a test issues concurrent fetches.
 pub struct FakeGet {
     responses: Mutex<VecDeque<RawResponse>>,
+    calls: AtomicUsize,
 }
 
 impl FakeGet {
     pub fn new(responses: Vec<RawResponse>) -> Self {
-        Self { responses: Mutex::new(responses.into_iter().collect()) }
+        Self {
+            responses: Mutex::new(responses.into_iter().collect()),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many requests (`get` + `post`) reached this transport, so a test can
+    /// assert that a refused hop was never sent.
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
 }
 
 impl HttpGet for FakeGet {
     fn get(&self, _url: &Url) -> Result<RawResponse, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.responses
             .lock()
             .expect("FakeGet mutex poisoned")
@@ -40,6 +55,7 @@ impl HttpGet for FakeGet {
     fn post(&self, _url: &Url, _content_type: &str, _body: &[u8])
         -> Result<RawResponse, String>
     {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.responses
             .lock()
             .expect("FakeGet mutex poisoned")
@@ -99,12 +115,34 @@ pub fn al(entries: &[&str]) -> HostAllowlist {
     HostAllowlist::from_env_json(&json).unwrap()
 }
 
+/// Build a [`LocalEndpoints`] from bare `ip:port` entries.
+pub fn local(entries: &[&str]) -> LocalEndpoints {
+    let json = serde_json::to_string(entries).unwrap();
+    LocalEndpoints::parse(Some(&json)).unwrap()
+}
+
+/// Build a [`FetchPolicy`] from allowlisted hosts and declared local endpoints.
+#[cfg(feature = "fetch")]
+pub fn policy(hosts: &[&str], locals: &[&str]) -> FetchPolicy {
+    FetchPolicy { allowlist: al(hosts), local: local(locals) }
+}
+
 /// A `200 text/plain` response carrying `body`.
 pub fn ok_resp(body: &str) -> RawResponse {
     RawResponse {
         status: 200,
         location: None,
         content_type: "text/plain".to_string(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+/// A `200 text/html` response carrying `body`.
+pub fn html_resp(body: &str) -> RawResponse {
+    RawResponse {
+        status: 200,
+        location: None,
+        content_type: "text/html".to_string(),
         body: body.as_bytes().to_vec(),
     }
 }

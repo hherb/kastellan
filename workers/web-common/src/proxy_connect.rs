@@ -188,9 +188,9 @@ impl ProxyConnectGet {
         match url.scheme() {
             "https" => {
                 let tls = tls_connect(stream, url, Arc::clone(&self.tls)).await?;
-                run_request(tls, url, host, &self.user_agent, method, content_type, body, bearer, max_body).await
+                run_request(tls, url, &self.user_agent, method, content_type, body, bearer, max_body).await
             }
-            "http" => run_request(stream, url, host, &self.user_agent, method, content_type, body, bearer, max_body).await,
+            "http" => run_request(stream, url, &self.user_agent, method, content_type, body, bearer, max_body).await,
             other => Err(format!("unsupported scheme: {other}")),
         }
     }
@@ -340,7 +340,6 @@ async fn tls_connect(
 async fn run_request<IO>(
     io: IO,
     url: &Url,
-    host: &str,
     user_agent: &str,
     method: &str,
     content_type: Option<&str>,
@@ -370,7 +369,7 @@ where
     let mut builder = Request::builder()
         .method(method)
         .uri(&path_and_query)
-        .header(hyper::header::HOST, host)
+        .header(hyper::header::HOST, host_header(url))
         .header(hyper::header::USER_AGENT, user_agent)
         .header(hyper::header::ACCEPT_ENCODING, "identity")
         .header(hyper::header::CONNECTION, "close");
@@ -417,6 +416,17 @@ where
     }
 
     Ok(RawResponse { status, location, content_type, body: body_bytes })
+}
+
+/// The `Host` header for `url`: the host (IPv6 literals keep their brackets),
+/// plus `:port` unless the port is the scheme's default. `Url::port` is `None`
+/// for a default port, so this matches what the direct transport sends.
+fn host_header(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
 }
 
 /// Build the CONNECT request head for `host:port`. Host is passed verbatim

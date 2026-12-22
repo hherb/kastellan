@@ -14,6 +14,7 @@ use crate::prompt_assembly::AdvertisedTool;
 use crate::scheduler::tool_dispatch::HANDOFF_TOOL;
 use crate::scheduler::ToolRegistry;
 use crate::worker_manifest::{ResolveCtx, Resolution, WorkerManifest};
+use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 
 /// Every worker the daemon may register. Adding a worker = add its
 /// `WorkerManifest` impl + one line here. Order is irrelevant (the registry
@@ -167,6 +168,28 @@ fn withhold_kind_mismatches(
         );
     }
     matching.into_iter().map(|r| r.value.clone()).collect()
+}
+
+/// The local endpoints this worker was actually given, read from its own
+/// policy env rather than the daemon's, so a manifest that does not pass the
+/// key on is never advertised as having them.
+fn entry_local_endpoints(
+    tool: &str,
+    entry: &crate::scheduler::tool_dispatch::ToolEntry,
+) -> Vec<String> {
+    let raw = entry
+        .policy
+        .env
+        .iter()
+        .find(|(k, _)| k == LOCAL_ENDPOINTS_ENV)
+        .map(|(_, v)| v.as_str());
+    match LocalEndpoints::parse(raw) {
+        Ok(local) => local.net_entries(),
+        Err(error) => {
+            tracing::error!(tool, %error, "worker env carries unreadable local endpoints");
+            Vec::new()
+        }
+    }
 }
 
 /// Operator-facing warnings about the permitted set that is about to be
@@ -403,6 +426,14 @@ pub fn assemble_registry(
                     allowlist_len = allowlist.len(),
                     "registering tool"
                 );
+                let local_endpoints = entry_local_endpoints(name, &entry);
+                if !local_endpoints.is_empty() {
+                    tracing::info!(
+                        tool = name,
+                        endpoints = ?local_endpoints,
+                        "tool may reach declared local endpoints over plain http"
+                    );
+                }
                 loaded.push(LoadedToolRecord {
                     name: name.to_string(),
                     binary: entry.binary.display().to_string(),
@@ -445,6 +476,7 @@ pub fn assemble_registry(
                     let (live, withheld) = crate::workers::endpoint_guard::partition_dead_rows(
                         &of_declared_kind,
                         &dead_net_entries,
+                        !local_endpoints.is_empty(),
                     );
                     if !withheld.is_empty() {
                         tracing::warn!(
@@ -468,10 +500,19 @@ pub fn assemble_registry(
                 for doc in m.tool_docs() {
                     docs.push(match &declared {
                         Some(Advertisement::Described(kind, entries)) => {
-                            AdvertisedTool::with_allowlist(doc, *kind, entries)
+                            AdvertisedTool::with_allowlist_and_local_endpoints(
+                                doc,
+                                *kind,
+                                entries,
+                                &local_endpoints,
+                            )
                         }
                         Some(Advertisement::Opaque(configured)) => {
-                            AdvertisedTool::with_opaque_allowlist(doc, *configured)
+                            AdvertisedTool::with_opaque_allowlist_and_local_endpoints(
+                                doc,
+                                *configured,
+                                &local_endpoints,
+                            )
                         }
                         None => AdvertisedTool::without_allowlist(doc),
                     });

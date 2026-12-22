@@ -255,7 +255,7 @@ workers/
                     tool_allowlists table (`kastellan-cli tools allowlist`).
   web-common/       [RUST] Shared lib for net-egress workers: HostAllowlist,
                     HttpGet transport, CONNECT-over-UDS proxy connector.
-  web-fetch/        [RUST] HTTPS-only web.fetch (HTML readability / PDF / text).
+  web-fetch/        [RUST] web.fetch: HTTPS, or declared local endpoints (HTML / PDF / text).
   web-search/       [RUST] web.search / web.search_batch against SearxNG.
   web-research/     [RUST] Composite web.research: search → fetch top-N
                     allowlisted pages → chunk → BM25-rank passages, one call.

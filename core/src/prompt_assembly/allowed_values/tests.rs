@@ -279,3 +279,154 @@ fn an_opaque_allowlist_is_neither_empty_nor_unrestricted() {
         "sanity: the third state is not simply 'no line'"
     );
 }
+
+fn web_doc() -> ToolDoc {
+    ToolDoc { name: "web-fetch", method: "web.fetch", summary: "s", params: &[] }
+}
+
+const HOSTS_GLOSS: &str = "(an entry starting with '.' covers that domain and all its subdomains; the leading dot is not part of a hostname you send)";
+
+#[test]
+fn no_local_endpoints_leaves_every_line_byte_identical() {
+    for entries in [v(&[]), v(&["en.wikipedia.org"])] {
+        let plain = AdvertisedTool::with_allowlist(web_doc(), EntryKind::Domain, &entries);
+        let same = AdvertisedTool::with_allowlist_and_local_endpoints(
+            web_doc(),
+            EntryKind::Domain,
+            &entries,
+            &[],
+        );
+        assert_eq!(plain.allowed(), same.allowed());
+    }
+    let opaque = AdvertisedTool::with_opaque_allowlist(web_doc(), 2);
+    let same = AdvertisedTool::with_opaque_allowlist_and_local_endpoints(web_doc(), 2, &[]);
+    assert_eq!(opaque.allowed(), same.allowed());
+}
+
+#[test]
+fn a_local_endpoint_with_no_rows_is_not_described_as_reaching_nothing() {
+    let t = AdvertisedTool::with_allowlist_and_local_endpoints(
+        web_doc(),
+        EntryKind::Domain,
+        &[],
+        &v(&["127.0.0.1:18711"]),
+    );
+    assert_eq!(
+        t.allowed().unwrap(),
+        "no public host is currently permitted; only these are reachable: over plain http (not https), these \
+         local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn hosts_and_local_endpoints_are_one_exclusive_list() {
+    let t = AdvertisedTool::with_allowlist_and_local_endpoints(
+        web_doc(),
+        EntryKind::Domain,
+        &v(&["en.wikipedia.org"]),
+        &v(&["[::1]:18712", "127.0.0.1:18711"]),
+    );
+    assert_eq!(
+        t.allowed().unwrap(),
+        format!(
+            "only these are reachable: over https, these hosts {HOSTS_GLOSS}: `en.wikipedia.org`; and over plain \
+             http (not https), these local addresses: `http://127.0.0.1:18711`, `http://[::1]:18712`"
+        )
+    );
+}
+
+#[test]
+fn an_opaque_allowlist_with_local_endpoints_does_not_say_everything_else_is_refused() {
+    let t = AdvertisedTool::with_opaque_allowlist_and_local_endpoints(
+        web_doc(),
+        2,
+        &v(&["127.0.0.1:18711"]),
+    );
+    assert_eq!(
+        t.allowed().unwrap(),
+        "2 permitted values are configured but none is stored in a form this build can describe, so none can be \
+         listed here; they are still enforced — ask an operator to correct the rows. Besides those, only these \
+         are reachable: over plain http (not https), these local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn a_cap_on_either_list_is_stated_inside_that_list() {
+    let hosts: Vec<String> = (0..ADVERTISED_ALLOWLIST_MAX + 1)
+        .map(|i| format!("h{i:02}.example.org"))
+        .collect();
+    let locals: Vec<String> = (0..ADVERTISED_ALLOWLIST_MAX + 1)
+        .map(|i| format!("127.0.0.1:{}", 20000 + i))
+        .collect();
+    let n = ADVERTISED_ALLOWLIST_MAX;
+    let line = AdvertisedTool::with_allowlist_and_local_endpoints(
+        web_doc(),
+        EntryKind::Domain,
+        &hosts,
+        &locals,
+    )
+    .allowed()
+    .unwrap()
+    .to_string();
+    assert!(
+        line.starts_with(&format!(
+            "only these are reachable: over https, these hosts (showing {n} of {}; an entry starting with '.'",
+            n + 1
+        )),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "; and over plain http (not https), these local addresses (showing {n} of {}): `http://127.0.0.1:",
+            n + 1
+        )),
+        "{line}"
+    );
+    assert!(!line.contains("permitted values"), "{line}");
+}
+
+/// Not reachable with real domain rows (`validate_domain` bounds a host), so
+/// this pins only that the branch fails safe.
+#[test]
+fn over_long_hosts_beside_a_local_endpoint_are_counted_not_listed() {
+    let long = vec!["a".repeat(ADVERTISED_ALLOWLIST_MAX_BYTES)];
+    let t = AdvertisedTool::with_allowlist_and_local_endpoints(
+        web_doc(),
+        EntryKind::Domain,
+        &long,
+        &v(&["127.0.0.1:18711"]),
+    );
+    assert_eq!(
+        t.allowed().unwrap(),
+        "1 permitted values are configured but each is too long to show here; they are still enforced — ask \
+         an operator to shorten them. Besides those, only these are reachable: over plain http (not https), \
+         these local addresses: `http://127.0.0.1:18711`"
+    );
+}
+
+#[test]
+fn no_line_with_a_local_endpoint_keeps_a_claim_the_endpoint_makes_false() {
+    let l = v(&["127.0.0.1:18711"]);
+    for line in [
+        AdvertisedTool::with_allowlist_and_local_endpoints(web_doc(), EntryKind::Domain, &[], &l),
+        AdvertisedTool::with_allowlist_and_local_endpoints(
+            web_doc(),
+            EntryKind::Domain,
+            &v(&["a.example"]),
+            &l,
+        ),
+        AdvertisedTool::with_opaque_allowlist_and_local_endpoints(web_doc(), 3, &l),
+    ]
+    .iter()
+    .map(|t| t.allowed().unwrap().to_string())
+    {
+        for stale in [
+            "reach nothing",
+            "calls will fail",
+            "only these hosts are reachable",
+            "not among them is refused",
+        ] {
+            assert!(!line.contains(stale), "{stale:?} in {line}");
+        }
+    }
+}

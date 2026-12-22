@@ -1,13 +1,16 @@
 //! Host-side manifest + `ToolEntry` constructor for the web-fetch worker.
 //!
-//! Containment caveat: until the egress proxy lands, the host allowlist is
-//! enforced *inside* the worker and matches host **names**, not resolved IPs —
-//! it does not contain SSRF / DNS-rebinding to internal addresses. The
-//! `Net::Allowlist` data built here is populated for the future proxy, which
-//! owns IP-level containment. See `docs/threat-model.md` ("Network egress").
+//! The `Net::Allowlist` built here is what the per-worker egress proxy enforces
+//! under force-routing (the supervised default). The proxy matches `host:port`,
+//! resolves the name itself and owns IP-level containment (SSRF, DNS rebinding).
+//! The worker applies its own per-hop URL rule as well, but that matches host
+//! **names**, not resolved IPs. Without force-routing it is the only check: the
+//! sandbox does not read the allowlist entries. See `docs/threat-model.md`
+//! ("Network egress").
 
 use std::path::PathBuf;
 
+use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 use kastellan_sandbox::{Net, Profile, SandboxPolicy};
 
 use crate::scheduler::ToolEntry;
@@ -29,6 +32,15 @@ use crate::worker_manifest::{
 /// so `[::1]` maps to the well-formed `[::1]:443`.
 pub(crate) fn allowlist_to_net_entries(allowlist: &[String]) -> Vec<String> {
     allowlist.iter().map(|d| format!("{d}:443")).collect()
+}
+
+/// Append the declared local endpoints to a web worker's env, in the JSON form
+/// the worker parses back. Nothing is added when none are declared. Shared with
+/// web-research.
+pub(crate) fn push_local_endpoints_env(env: &mut Vec<(String, String)>, local: &LocalEndpoints) {
+    if !local.is_empty() {
+        env.push((LOCAL_ENDPOINTS_ENV.to_string(), local.to_env_json()));
+    }
 }
 
 /// Tool name the registry keys web-fetch on.
@@ -60,17 +72,29 @@ const MICROVM_WORKER_BIN: &str = "/usr/local/bin/kastellan-worker-web-fetch";
 ///   - mapped to `host:443` entries for `Net::Allowlist`, so the policy is
 ///     correct for the egress proxy. (A wildcard `.domain` keeps its dot —
 ///     `.domain:443` — which the proxy matches as a subdomain suffix, so both
-///     enforcement points agree.) Port 80 is intentionally excluded: the worker
-///     enforces HTTPS-only fetches.
+///     enforcement points agree.) Port 80 is intentionally excluded: these rows
+///     are HTTPS-only.
+///
+/// `local` is the operator's declared loopback `ip:port` endpoints
+/// (`KASTELLAN_WEB_LOCAL_ENDPOINTS`), the one place plain http is allowed. They
+/// are appended to `Net::Allowlist` and passed to the worker in the same env
+/// key; when empty the entry is unchanged.
 ///
 /// Defaults: `Net::Allowlist`, `Profile::WorkerNetClient` (permits `socket(2)`),
 /// `cpu_ms = 10_000`, `mem_mb = 512` (HTML/PDF parsing is heavier than argv
 /// exec), `wall_clock_ms = Some(30_000)`, `SingleUse`. `fs_read` includes the
 /// resolver config files so DNS works under the `--unshare-all` jail.
-pub fn web_fetch_entry(binary: PathBuf, allowlist: &[String]) -> ToolEntry {
+pub fn web_fetch_entry(
+    binary: PathBuf,
+    allowlist: &[String],
+    local: &LocalEndpoints,
+) -> ToolEntry {
     let allow_json =
         serde_json::to_string(allowlist).expect("serializing Vec<String> never fails");
-    let net_entries = allowlist_to_net_entries(allowlist);
+    let mut net_entries = allowlist_to_net_entries(allowlist);
+    net_entries.extend(local.net_entries());
+    let mut env = vec![("KASTELLAN_WEB_FETCH_ALLOWLIST".to_string(), allow_json)];
+    push_local_endpoints_env(&mut env, local);
     let policy = SandboxPolicy {
         fs_read: vec![
             binary.clone(),
@@ -83,7 +107,7 @@ pub fn web_fetch_entry(binary: PathBuf, allowlist: &[String]) -> ToolEntry {
         cpu_ms: 10_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
-        env: vec![("KASTELLAN_WEB_FETCH_ALLOWLIST".to_string(), allow_json)],
+        env,
         cpu_quota_pct: None,
         tasks_max: None,
         proxy_uds: None,
@@ -115,6 +139,7 @@ pub fn web_fetch_entry(binary: PathBuf, allowlist: &[String]) -> ToolEntry {
 /// * `fs_read: vec![]` — the worker has no NIC and does no local DNS (the egress
 ///   proxy resolves host-side), so no `/etc/resolv.conf` etc. The per-instance CA
 ///   is appended to `fs_read` at spawn by `rewrite_worker_policy`.
+/// * `local` endpoints are appended to the net list and the env as in host mode.
 /// * `env` forwards the verbatim allowlist plus `KASTELLAN_MICROVM_DIR` (shared
 ///   image dir) and `KASTELLAN_MICROVM_ROOTFS=web-fetch.ext4` so the backend boots
 ///   the right rootfs. All three ride the #360 `kastellan.env` cmdline token.
@@ -126,10 +151,16 @@ pub fn web_fetch_firecracker_entry(
     binary: PathBuf,
     image_dir: String,
     allowlist: &[String],
+    local: &LocalEndpoints,
 ) -> ToolEntry {
     let allow_json =
         serde_json::to_string(allowlist).expect("serializing Vec<String> never fails");
-    let net_entries = allowlist_to_net_entries(allowlist);
+    let mut net_entries = allowlist_to_net_entries(allowlist);
+    net_entries.extend(local.net_entries());
+    let mut env = vec![("KASTELLAN_WEB_FETCH_ALLOWLIST".to_string(), allow_json)];
+    push_local_endpoints_env(&mut env, local);
+    env.push(("KASTELLAN_MICROVM_DIR".to_string(), image_dir));
+    env.push(("KASTELLAN_MICROVM_ROOTFS".to_string(), "web-fetch.ext4".to_string()));
     let policy = SandboxPolicy {
         fs_read: vec![],
         fs_write: vec![],
@@ -137,11 +168,7 @@ pub fn web_fetch_firecracker_entry(
         cpu_ms: 10_000,
         mem_mb: 512,
         profile: Profile::WorkerNetClient,
-        env: vec![
-            ("KASTELLAN_WEB_FETCH_ALLOWLIST".to_string(), allow_json),
-            ("KASTELLAN_MICROVM_DIR".to_string(), image_dir),
-            ("KASTELLAN_MICROVM_ROOTFS".to_string(), "web-fetch.ext4".to_string()),
-        ],
+        env,
         cpu_quota_pct: None,
         tasks_max: None,
         proxy_uds: None,
@@ -172,12 +199,13 @@ impl WorkerManifest for WebFetchManifest {
         Some(ToolDoc {
             name: TOOL_NAME,
             method: "web.fetch",
-            summary: "Fetch one known https URL and return its readable extracted text. \
+            summary: "Fetch one known URL and return its readable extracted text. \
                       Use when you already have the exact URL; use web.search/web.research \
                       to discover URLs.",
             params: &[ToolParam {
                 name: "url",
-                description: "absolute https URL (http allowed only for loopback)",
+                description: "absolute https URL, or an http URL at a local endpoint the \
+                              operator has declared",
                 required: true,
             }],
         })
@@ -200,6 +228,13 @@ impl WorkerManifest for WebFetchManifest {
         let allowlist =
             kastellan_db::tool_allowlists::allowlist_values(&(ctx.allowlist)(TOOL_NAME));
 
+        // Parsed before any variant is chosen, so no branch can register the
+        // tool with a malformed declaration ignored.
+        let local = match LocalEndpoints::parse((ctx.get_env)(LOCAL_ENDPOINTS_ENV).as_deref()) {
+            Ok(local) => local,
+            Err(e) => return Resolution::Misconfigured { detail: e.to_string() },
+        };
+
         // Firecracker micro-VM mode (Linux) short-circuits host binary discovery:
         // the worker binary lives inside the rootfs image, not on the host.
         // Linux-only — on macOS USE_MICROVM is never read so the `FirecrackerVm`
@@ -213,6 +248,7 @@ impl WorkerManifest for WebFetchManifest {
                     binary,
                     ctx.microvm_image_dir(),
                     &allowlist,
+                    &local,
                 ));
             }
         }
@@ -228,7 +264,7 @@ impl WorkerManifest for WebFetchManifest {
                 };
             }
         };
-        Resolution::Register(web_fetch_entry(binary, &allowlist))
+        Resolution::Register(web_fetch_entry(binary, &allowlist, &local))
     }
 }
 
@@ -334,6 +370,135 @@ mod tests {
         }
     }
 
+    /// The `Net::Allowlist` entries (`Net` itself has no `PartialEq`).
+    fn net_hosts(net: &Net) -> Vec<String> {
+        match net {
+            Net::Allowlist(hosts) => hosts.clone(),
+            other => panic!("expected Net::Allowlist, got {other:?}"),
+        }
+    }
+
+    fn local(json: &str) -> LocalEndpoints {
+        LocalEndpoints::parse(Some(json)).expect("valid declaration")
+    }
+
+    #[test]
+    fn local_endpoints_reach_the_net_policy_and_the_worker_env_verbatim() {
+        let local = local(r#"["127.0.0.1:18711"]"#);
+        let e = web_fetch_entry(PathBuf::from("/bin/w"), &["en.wikipedia.org".into()], &local);
+        assert_eq!(
+            net_hosts(&e.policy.net),
+            ["en.wikipedia.org:443", "127.0.0.1:18711"]
+        );
+        assert!(e.policy.env.contains(&(
+            "KASTELLAN_WEB_LOCAL_ENDPOINTS".into(),
+            r#"["127.0.0.1:18711"]"#.into()
+        )));
+    }
+
+    #[test]
+    fn with_no_local_endpoints_the_entry_is_byte_identical_to_before() {
+        let e = web_fetch_entry(
+            PathBuf::from("/bin/w"),
+            &["en.wikipedia.org".into()],
+            &LocalEndpoints::default(),
+        );
+        assert_eq!(net_hosts(&e.policy.net), ["en.wikipedia.org:443"]);
+        assert_eq!(
+            e.policy.env,
+            vec![(
+                "KASTELLAN_WEB_FETCH_ALLOWLIST".to_string(),
+                r#"["en.wikipedia.org"]"#.to_string()
+            )]
+        );
+    }
+
+    /// Every deployment variant `resolve` can choose: the flags that select it,
+    /// and whether the entry is the micro-VM one. On macOS the micro-VM flag is
+    /// never read, so that row is a second host-entry case there.
+    const VARIANT_FLAGS: &[(&[&str], bool)] =
+        &[(&[], false), (&["KASTELLAN_WEB_FETCH_USE_MICROVM"], cfg!(target_os = "linux"))];
+
+    /// Is this the Firecracker entry? (The backend variant exists only on Linux.)
+    fn is_microvm(entry: &ToolEntry) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(
+            entry.sandbox_backend,
+            Some(kastellan_sandbox::SandboxBackendKind::FirecrackerVm)
+        );
+        #[cfg(not(target_os = "linux"))]
+        return entry.sandbox_backend.is_some();
+    }
+
+    fn resolve_with_local(flags: &[&str], declared: &str) -> Resolution {
+        let get_env = |k: &str| {
+            if k == LOCAL_ENDPOINTS_ENV {
+                Some(declared.to_string())
+            } else if k == BIN_ENV {
+                Some("/opt/web-fetch".to_string())
+            } else {
+                flags.contains(&k).then(|| "1".to_string())
+            }
+        };
+        let exists = |_p: &Path| true;
+        let allowlist = |_t: &str| domain_rows(&["en.wikipedia.org"]);
+        WebFetchManifest.resolve(&ctx(&get_env, &exists, &allowlist))
+    }
+
+    #[test]
+    fn a_declared_key_reaches_every_variant_resolve_can_choose() {
+        for (flags, microvm) in VARIANT_FLAGS {
+            match resolve_with_local(flags, r#"["127.0.0.1:18711"]"#) {
+                Resolution::Register(e) => {
+                    // The row must exercise the variant it names.
+                    assert_eq!(is_microvm(&e), *microvm, "{flags:?}");
+                    assert_eq!(e.broker, None, "{flags:?}");
+                    assert_eq!(
+                        net_hosts(&e.policy.net),
+                        ["en.wikipedia.org:443", "127.0.0.1:18711"],
+                        "{flags:?}"
+                    );
+                    assert!(
+                        e.policy.env.contains(&(
+                            LOCAL_ENDPOINTS_ENV.into(),
+                            r#"["127.0.0.1:18711"]"#.into()
+                        )),
+                        "{flags:?}: {:?}",
+                        e.policy.env
+                    );
+                }
+                other => panic!("{flags:?}: expected Register, got {}", outcome_label(&other)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_key_leaves_the_tool_unregistered_and_says_why() {
+        for (flags, _) in VARIANT_FLAGS {
+            match resolve_with_local(flags, r#"["kb.lan:8080"]"#) {
+                Resolution::Misconfigured { detail } => {
+                    assert!(detail.contains("kb.lan:8080"), "{flags:?}: {detail}");
+                    assert!(detail.contains(LOCAL_ENDPOINTS_ENV), "{flags:?}: {detail}");
+                }
+                other => {
+                    panic!("{flags:?}: expected Misconfigured, got {}", outcome_label(&other))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dead_entry_screen_does_not_flag_a_declared_local_endpoint() {
+        use crate::workers::endpoint_guard::{screen_net_allowlist, NetScreen};
+        let entries = local(r#"["127.0.0.1:18711","[::1]:18712"]"#).net_entries();
+        for force_routed in [false, true] {
+            assert!(matches!(
+                screen_net_allowlist(TOOL_NAME, &entries, force_routed),
+                NetScreen::Ok
+            ));
+        }
+    }
+
     fn outcome_label(r: &Resolution) -> &'static str {
         match r {
             Resolution::Register(_) => "Register",
@@ -381,6 +546,7 @@ mod tests {
             PathBuf::from("/usr/local/bin/kastellan-worker-web-fetch"),
             "/var/lib/kastellan/microvm".to_string(),
             &allowlist,
+            &LocalEndpoints::default(),
         );
         // VM backend, net client, no host paths shared in (the CA is added at spawn).
         assert!(matches!(

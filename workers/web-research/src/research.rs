@@ -4,7 +4,8 @@
 //! Flow: reject empty query → run the configured [`SearchProvider`] (direct
 //! SearxNG endpoint, or the trusted search-broker UDS with zero worker search
 //! egress) → fetch every
-//! allowlisted hit concurrently in bounded waves (`fetch_candidates`,
+//! allowlisted hit (an "allowlisted" hit is one `check_hop` grants: an https:443
+//! allowlisted host or a declared local endpoint) concurrently in bounded waves (`fetch_candidates`,
 //! `MAX_CONCURRENT_FETCHES`) → classify + rank the fetched pages in rank order.
 //! On a 2xx that yields at least one relevant passage the page becomes a source;
 //! any other outcome (off-allowlist, transport/redirect failure, non-2xx status,
@@ -22,9 +23,8 @@ use std::collections::HashMap;
 
 use url::Url;
 
-use kastellan_worker_web_common::allowlist::HostAllowlist;
 use kastellan_worker_web_common::extract::extract;
-use kastellan_worker_web_common::fetch::{drive, FetchError};
+use kastellan_worker_web_common::fetch::{check_hop, drive, FetchError, FetchPolicy};
 use kastellan_worker_web_common::http::HttpGet;
 use kastellan_worker_web_common::parse::Hit;
 use kastellan_worker_web_common::search::SearchError;
@@ -116,17 +116,30 @@ pub enum ResearchError {
     Search(SearchError),
 }
 
-fn short_fetch_reason(e: &FetchError) -> String {
+/// `local_declared` picks the wording of the scheme and port reasons: the planner
+/// is told about declared local endpoints, so with one declared a bare "https
+/// only" would contradict that. With none declared the reasons do not mention them.
+fn short_fetch_reason(e: &FetchError, local_declared: bool) -> String {
     match e {
         // HostDenied/NonHttps can fire on the initial hit URL (hop 0) as well as
         // on a redirect target, so the reason says "target", not "redirect".
+        FetchError::PortDenied(p) if local_declared => {
+            format!("fetch-failed: port {p} refused (https on 443, or a declared local endpoint)")
+        }
         FetchError::PortDenied(p) => format!("fetch-failed: port {p} refused (https on 443 only)"),
         FetchError::HostDenied(h) => format!("fetch-failed: target host {h} off-allowlist"),
+        FetchError::NonHttps(s) if local_declared => format!(
+            "fetch-failed: target scheme {s} not https (plain http only to a declared local endpoint)"
+        ),
         FetchError::NonHttps(s) => format!("fetch-failed: target scheme {s} not https"),
         FetchError::TooManyRedirects => "fetch-failed: too many redirects".to_string(),
         FetchError::MissingLocation => "fetch-failed: redirect without Location".to_string(),
         FetchError::BadUrl(m) => format!("fetch-failed: bad url: {m}"),
         FetchError::Transport(m) => format!("fetch-failed: {m}"),
+        FetchError::Userinfo => "fetch-failed: url carries credentials".to_string(),
+        FetchError::LocalFromPublic(_) => {
+            "fetch-failed: redirect from a public host to a local endpoint refused".to_string()
+        }
     }
 }
 
@@ -181,15 +194,23 @@ struct FetchedPage {
     passages: Vec<String>,
 }
 
-/// Is this hit's host on the content allowlist? (Shared by the candidate filter and
+/// May this hit be fetched under `policy`? (Shared by the candidate filter and
 /// the classify walk so the two can never drift — a hit fetched in phase 1 must be
 /// the same set the classify phase expects.)
-fn hit_allowed(allowlist: &HostAllowlist, hit: &Hit) -> bool {
+fn hit_allowed(policy: &FetchPolicy, hit: &Hit) -> bool {
+    Url::parse(&hit.url).is_ok_and(|url| check_hop(policy, &url).is_ok())
+}
+
+/// The `unfetched` reason for a hit [`hit_allowed`] rejected. A host off the
+/// allowlist (or no usable host) is `off-allowlist`; an allowlisted host refused
+/// for its scheme, port or credentials keeps that specific reason.
+fn refused_hit_reason(policy: &FetchPolicy, hit: &Hit) -> String {
     Url::parse(&hit.url)
         .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .map(|h| allowlist.is_allowed(&h))
-        .unwrap_or(false)
+        .filter(|url| url.host_str().is_some_and(|h| policy.allowlist.is_allowed(h)))
+        .and_then(|url| check_hop(policy, &url).err())
+        .map(|denied| short_fetch_reason(&denied.into(), !policy.local.is_empty()))
+        .unwrap_or_else(|| "off-allowlist".to_string())
 }
 
 /// Phase 1: fetch one allowlisted hit and chunk it into passages. `Err(reason)` on
@@ -197,11 +218,12 @@ fn hit_allowed(allowlist: &HostAllowlist, hit: &Hit) -> bool {
 /// reason strings the caller records in `unfetched`. Pure over the transport seam.
 fn fetch_and_chunk<T: HttpGet>(
     transport: &T,
-    allowlist: &HostAllowlist,
+    policy: &FetchPolicy,
     url: &str,
 ) -> Result<FetchedPage, String> {
     let url = Url::parse(url).map_err(|e| format!("fetch-failed: bad url: {e}"))?;
-    let outcome = drive(transport, allowlist, url).map_err(|e| short_fetch_reason(&e))?;
+    let outcome = drive(transport, policy, url)
+        .map_err(|e| short_fetch_reason(&e, !policy.local.is_empty()))?;
     // `drive` returns any non-3xx terminal response, including 4xx/5xx. An error
     // page (403 bot-challenge, 404, 500) is not a usable source — record it rather
     // than extracting its error HTML into bogus passages.
@@ -221,7 +243,7 @@ fn fetch_and_chunk<T: HttpGet>(
 /// never leaks into the output).
 fn fetch_candidates<T: HttpGet>(
     transport: &T,
-    allowlist: &HostAllowlist,
+    policy: &FetchPolicy,
     candidates: &[(usize, &Hit)],
 ) -> HashMap<usize, Result<FetchedPage, String>> {
     let mut results = HashMap::with_capacity(candidates.len());
@@ -232,7 +254,7 @@ fn fetch_candidates<T: HttpGet>(
                 .map(|(idx, hit)| {
                     let idx = *idx;
                     let url = hit.url.clone();
-                    scope.spawn(move || (idx, fetch_and_chunk(transport, allowlist, &url)))
+                    scope.spawn(move || (idx, fetch_and_chunk(transport, policy, &url)))
                 })
                 .collect();
             for h in handles {
@@ -276,7 +298,7 @@ fn rank_fetched_page(
 pub fn research<T: HttpGet>(
     search: &dyn SearchProvider,
     transport: &T,
-    allowlist: &HostAllowlist,
+    policy: &FetchPolicy,
     embedder: Option<&dyn Embedder>,
     query: &str,
     max_sources: usize,
@@ -315,16 +337,16 @@ pub fn research<T: HttpGet>(
 
     // Run the configured provider (direct SearxNG endpoint or the search-broker
     // UDS); the provider owns its own transport/endpoint/allowlist, so the
-    // fetch `transport` + `allowlist` below are used only for content pages.
+    // fetch `transport` + `policy` below are used only for content pages.
     let hits = search.search(query, SEARCH_COUNT).map_err(ResearchError::Search)?;
 
     // Phase 1: fetch+chunk every allowlisted candidate concurrently.
     let candidates: Vec<(usize, &Hit)> = hits
         .iter()
         .enumerate()
-        .filter(|(_, hit)| hit_allowed(allowlist, hit))
+        .filter(|(_, hit)| hit_allowed(policy, hit))
         .collect();
-    let fetched = fetch_candidates(transport, allowlist, &candidates);
+    let fetched = fetch_candidates(transport, policy, &candidates);
 
     // Phase 2: classify + rank in rank order — output-identical to the sequential
     // loop, including the max_sources-successes break and unfetched ordering.
@@ -334,12 +356,12 @@ pub fn research<T: HttpGet>(
         if sources.len() >= max_sources {
             break;
         }
-        if !hit_allowed(allowlist, hit) {
+        if !hit_allowed(policy, hit) {
             unfetched.push(UnfetchedSource {
                 url: hit.url.clone(),
                 title: hit.title.clone(),
                 snippet: hit.snippet.clone(),
-                reason: "off-allowlist".to_string(),
+                reason: refused_hit_reason(policy, hit),
             });
             continue;
         }
@@ -376,7 +398,7 @@ mod tests {
     use super::*;
     use kastellan_worker_web_common::http::RawResponse;
     use kastellan_worker_web_common::search_provider::DirectSearchProvider;
-    use kastellan_worker_web_common::testing::{al, json_resp, ok_resp, redirect_to, FakeGet, KeyedFakeGet};
+    use kastellan_worker_web_common::testing::{al, json_resp, ok_resp, policy, redirect_to, FakeGet, KeyedFakeGet};
     use crate::embed::FakeEmbedder;
 
     fn endpoint() -> Url {
@@ -424,7 +446,7 @@ mod tests {
             RawResponse { status: 200, location: None,
                 content_type: "text/plain; charset=utf-8".into(), body: page.as_bytes().to_vec() },
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap user namespaces", 3, 3).unwrap();
         assert_eq!(out.sources.len(), 1);
         assert_eq!(out.sources[0].url, "https://docs.example.org/bwrap");
@@ -441,12 +463,120 @@ mod tests {
         // consume a fetch response (FakeGet would run dry otherwise).
         let s = direct_json(&search_json(&[("Evil", "https://evil.test/x")]));
         let t = FakeGet::new(vec![]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "q term", 3, 3).unwrap();
         assert!(out.sources.is_empty());
         assert_eq!(out.unfetched.len(), 1);
         assert_eq!(out.unfetched[0].reason, "off-allowlist");
         assert_eq!(out.unfetched[0].url, "https://evil.test/x");
+    }
+
+    #[test]
+    fn a_local_hit_is_a_source_only_when_its_endpoint_is_declared() {
+        let url = "http://127.0.0.1:18711/a";
+        let run = |locals: &[&str]| {
+            let s = direct_json(&search_json(&[("KB", url)]));
+            let t = FakeGet::new(vec![ok_resp("bwrap namespaces local fact")]);
+            let p = policy(&[], locals);
+            let out = research(&s, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+            (out, t.calls())
+        };
+
+        let (out, calls) = run(&["127.0.0.1:18711"]);
+        assert_eq!(out.sources.len(), 1);
+        assert_eq!(out.sources[0].url, url);
+        assert!(out.unfetched.is_empty());
+        assert_eq!(calls, 1);
+
+        let (out, calls) = run(&[]);
+        assert!(out.sources.is_empty());
+        assert_eq!(out.unfetched.len(), 1);
+        assert_eq!(out.unfetched[0].url, url);
+        assert_eq!(out.unfetched[0].reason, "off-allowlist");
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_public_hit_redirecting_to_a_local_endpoint_is_unfetched_with_its_reason() {
+        let url = "https://docs.example.org/a";
+        let s = direct_json(&search_json(&[("A", url)]));
+        let t = FakeGet::new(vec![
+            redirect_to("http://127.0.0.1:18711/a"),
+            ok_resp("bwrap namespaces local fact"),
+        ]);
+        let p = policy(&["docs.example.org"], &["127.0.0.1:18711"]);
+        let out = research(&s, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+        assert!(out.sources.is_empty());
+        assert_eq!(out.unfetched.len(), 1);
+        assert_eq!(out.unfetched[0].url, url);
+        assert_eq!(
+            out.unfetched[0].reason,
+            "fetch-failed: redirect from a public host to a local endpoint refused"
+        );
+        assert_eq!(t.calls(), 1, "the local endpoint is never requested");
+    }
+
+    #[test]
+    fn a_refused_hit_on_an_allowlisted_host_keeps_its_specific_reason() {
+        // The scheme and port reasons mention local endpoints only when one is declared.
+        let cases: [(&[&str], [&str; 2]); 2] = [
+            (&[], [
+                "fetch-failed: target scheme http not https",
+                "fetch-failed: port 8443 refused (https on 443 only)",
+            ]),
+            (&["127.0.0.1:18711"], [
+                "fetch-failed: target scheme http not https (plain http only to a declared local endpoint)",
+                "fetch-failed: port 8443 refused (https on 443, or a declared local endpoint)",
+            ]),
+        ];
+        for (locals, [scheme, port]) in cases {
+            let s = direct_json(&search_json(&[
+                ("A", "http://docs.example.org/a"),
+                ("B", "https://docs.example.org:8443/b"),
+                ("C", "https://user:pw@docs.example.org/c"),
+                ("D", "http://evil.test/d"),
+                ("E", "http://localhost:18711/e"),
+            ]));
+            let t = FakeGet::new(vec![]);
+            let p = policy(&["docs.example.org"], locals);
+            let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+            let reasons: Vec<&str> = out.unfetched.iter().map(|u| u.reason.as_str()).collect();
+            assert_eq!(reasons, vec![
+                scheme,
+                port,
+                "fetch-failed: url carries credentials",
+                "off-allowlist",
+                "off-allowlist",
+            ], "{locals:?}");
+            assert_eq!(t.calls(), 0);
+        }
+    }
+
+    #[test]
+    fn a_refused_redirect_reason_mentions_local_endpoints_only_when_one_is_declared() {
+        let cases: [(&[&str], &str, &str); 4] = [
+            (&[], "http://docs.example.org/x", "fetch-failed: target scheme http not https"),
+            (&[], "https://docs.example.org:8443/x", "fetch-failed: port 8443 refused (https on 443 only)"),
+            (
+                &["127.0.0.1:18711"],
+                "http://127.0.0.1:18712/x",
+                "fetch-failed: target scheme http not https (plain http only to a declared local endpoint)",
+            ),
+            (
+                &["127.0.0.1:18711"],
+                "https://docs.example.org:8443/x",
+                "fetch-failed: port 8443 refused (https on 443, or a declared local endpoint)",
+            ),
+        ];
+        for (locals, target, reason) in cases {
+            let s = direct_json(&search_json(&[("A", "https://docs.example.org/a")]));
+            let t = FakeGet::new(vec![redirect_to(target)]);
+            let p = policy(&["docs.example.org"], locals);
+            let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+            assert_eq!(out.unfetched.len(), 1, "{target} {locals:?}");
+            assert_eq!(out.unfetched[0].reason, reason, "{target} {locals:?}");
+            assert_eq!(t.calls(), 1);
+        }
     }
 
     #[test]
@@ -462,7 +592,7 @@ mod tests {
             // 302 → itself: drive re-fetches the same host+path until MAX_REDIRECTS.
             ("https://docs.example.org/b", redirect_to("https://docs.example.org/b")),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
         assert_eq!(out.sources.len(), 1, "A should succeed");
         assert_eq!(out.sources[0].url, "https://docs.example.org/a");
@@ -478,7 +608,7 @@ mod tests {
             RawResponse { status: 404, location: None,
                 content_type: "text/plain".into(), body: b"not found".to_vec() },
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
         assert!(out.sources.is_empty());
         assert_eq!(out.unfetched.len(), 1);
@@ -493,7 +623,7 @@ mod tests {
         let t = FakeGet::new(vec![
             ok_resp("completely unrelated cooking recipe content"),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap namespaces sandbox", 3, 3).unwrap();
         assert!(out.sources.is_empty());
         assert_eq!(out.unfetched.len(), 1);
@@ -515,7 +645,7 @@ mod tests {
             ("https://docs.example.org/b", ok_resp("bwrap namespaces two")),
             ("https://docs.example.org/c", ok_resp("bwrap namespaces three")),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap namespaces", 2, 3).unwrap();
         assert_eq!(out.sources.len(), 2);
         let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
@@ -538,7 +668,7 @@ mod tests {
             ("https://docs.example.org/b", ok_resp("bwrap namespaces bravo content")),
             ("https://docs.example.org/c", ok_resp("bwrap namespaces charlie content")),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&sp, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
         let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
         assert_eq!(urls, vec![
@@ -564,7 +694,7 @@ mod tests {
                 content_type: "text/plain".into(), body: b"nope".to_vec() }),
             ("https://docs.example.org/c", ok_resp("bwrap namespaces charlie")),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&sp, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
         let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
         assert_eq!(urls, vec!["https://docs.example.org/a", "https://docs.example.org/c"]);
@@ -582,7 +712,7 @@ mod tests {
             ("B", "https://docs.example.org/b"),
             ("C", "https://docs.example.org/c"),
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let mut seen: Option<Vec<String>> = None;
         for _ in 0..5 {
             // Rebuild the provider each iteration: its FakeGet consumes the one
@@ -606,7 +736,7 @@ mod tests {
     fn empty_query_is_error() {
         let s = direct(vec![]); // never called: empty query returns early
         let t = FakeGet::new(vec![]);
-        let a = al(&["searx.example.org"]);
+        let a = policy(&["searx.example.org"], &[]);
         let err = research(&s, &t, &a, None, "   ", 3, 3).unwrap_err();
         assert!(matches!(err, ResearchError::EmptyQuery));
     }
@@ -617,7 +747,7 @@ mod tests {
         let s = direct(vec![RawResponse { status: 503, location: None,
             content_type: "text/plain".into(), body: Vec::new() }]);
         let t = FakeGet::new(vec![]);
-        let a = al(&["searx.example.org"]);
+        let a = policy(&["searx.example.org"], &[]);
         let err = research(&s, &t, &a, None, "q term", 3, 3).unwrap_err();
         assert!(matches!(err, ResearchError::Search(_)));
     }
@@ -631,7 +761,7 @@ mod tests {
             RawResponse { status: 200, location: None, content_type: "text/plain".into(),
                 body: page.into_bytes() },
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 2).unwrap();
         assert_eq!(out.sources[0].passages.len(), 2, "capped at max_passages");
     }
@@ -650,7 +780,7 @@ mod tests {
             RawResponse { status: 200, location: None,
                 content_type: "text/plain".into(), body: page.as_bytes().to_vec() },
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let query = "sandboxing";
         let emb = FakeEmbedder::new(&[
             ("sandboxing", vec![1.0_f32, 0.0]),
@@ -715,7 +845,7 @@ mod tests {
             RawResponse { status: 200, location: None,
                 content_type: "text/plain".into(), body: page.as_bytes().to_vec() },
         ]);
-        let a = al(&["searx.example.org", "docs.example.org"]);
+        let a = policy(&["searx.example.org", "docs.example.org"], &[]);
         let emb = FakeEmbedder::failing();
         let out = research(&s, &t, &a, Some(&emb), "bwrap namespaces", 3, 3).unwrap();
         assert!(matches!(out.ranking, RankMode::Lexical));

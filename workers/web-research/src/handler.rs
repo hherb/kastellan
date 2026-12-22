@@ -16,7 +16,9 @@ use serde_json::json;
 #[cfg(test)]
 use url::Url;
 
+use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
+use kastellan_worker_web_common::fetch::FetchPolicy;
 use kastellan_worker_web_common::http::{make_get, HttpGet};
 use kastellan_worker_web_common::search::validate_endpoint;
 use kastellan_worker_web_common::search_provider::{
@@ -91,15 +93,16 @@ fn outcome_to_json(query: &str, out: ResearchOutcome) -> serde_json::Value {
 /// direct-endpoint path and the broker path are interchangeable.
 pub struct WebResearchHandler<T: HttpGet> {
     search: Box<dyn SearchProvider>,
-    allowlist: HostAllowlist,
+    policy: FetchPolicy,
     transport: T,
     embedder: Option<Box<dyn Embedder>>,
 }
 
 impl WebResearchHandler<Box<dyn HttpGet>> {
-    /// Build from env: search provider + content allowlist + env-selected
-    /// fetch transport + optional embedder. Fails closed (the worker never
-    /// serves) on a misconfigured direct endpoint or embed endpoint.
+    /// Build from env: search provider + content allowlist + declared local
+    /// endpoints + env-selected fetch transport + optional embedder. Fails closed
+    /// (the worker never serves) on a misconfigured direct endpoint, embed
+    /// endpoint or local-endpoint entry.
     ///
     /// Search-provider selection mirrors web-search: the broker UDS
     /// (`KASTELLAN_SEARCH_BROKER_UDS`, injected by core at spawn) wins over a
@@ -108,7 +111,10 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     pub fn from_env() -> anyhow::Result<Self> {
         let allow_raw =
             std::env::var("KASTELLAN_WEB_RESEARCH_ALLOWLIST").unwrap_or_else(|_| "[]".into());
-        let allowlist = HostAllowlist::from_env_json(&allow_raw)?;
+        // The local endpoints are for content pages only: the search and embed
+        // endpoints keep their own rule and use just the allowlist.
+        let policy =
+            FetchPolicy::from_raw(&allow_raw, std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
 
         // Search source: broker UDS wins; a direct endpoint is validated against
         // the operator allowlist and fails closed (#428) if off-allowlist.
@@ -120,7 +126,7 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                     Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds)))
                 }
                 SearchProviderChoice::Endpoint { endpoint } => {
-                    let url = validate_endpoint(endpoint, &allowlist)
+                    let url = validate_endpoint(endpoint, &policy.allowlist)
                         .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
                     // HostAllowlist is not Clone: parse the JSON a second time for
                     // the provider's own copy (startup-only cost).
@@ -151,21 +157,21 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                 EmbedderChoice::Endpoint { endpoint } => {
                     // The embed endpoint host must be on the same allowlist (fail
                     // closed if the operator forgot to allow it).
-                    let embed_endpoint = validate_endpoint(endpoint, &allowlist)
+                    let embed_endpoint = validate_endpoint(endpoint, &policy.allowlist)
                         .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
                     let embed_transport = make_get("kastellan-web-research/0")?;
                     Some(Box::new(HttpEmbedder::new(embed_transport, embed_endpoint, model)))
                 }
                 EmbedderChoice::None => None,
             };
-        Ok(Self { search, allowlist, transport, embedder })
+        Ok(Self { search, policy, transport, embedder })
     }
 }
 
 impl<T: HttpGet> WebResearchHandler<T> {
     #[cfg(test)]
-    fn with_parts(search: Box<dyn SearchProvider>, allowlist: HostAllowlist, transport: T) -> Self {
-        Self { search, allowlist, transport, embedder: None }
+    fn with_parts(search: Box<dyn SearchProvider>, policy: FetchPolicy, transport: T) -> Self {
+        Self { search, policy, transport, embedder: None }
     }
 }
 
@@ -182,7 +188,7 @@ impl<T: HttpGet> Handler for WebResearchHandler<T> {
         let max_passages = p.max_passages.unwrap_or(DEFAULT_MAX_PASSAGES);
 
         let out = research(
-            &*self.search, &self.transport, &self.allowlist,
+            &*self.search, &self.transport, &self.policy,
             self.embedder.as_deref(), &p.query, max_sources, max_passages,
         ).map_err(research_err_to_rpc)?;
 
@@ -195,7 +201,7 @@ mod tests {
     use super::*;
     use kastellan_worker_web_common::http::RawResponse;
     use kastellan_worker_web_common::search_provider::DirectSearchProvider;
-    use kastellan_worker_web_common::testing::{al, json_resp, stub_broker, FakeGet};
+    use kastellan_worker_web_common::testing::{al, json_resp, policy, stub_broker, FakeGet};
 
     /// Build a handler with a direct search provider over `search_responses` and a
     /// fetch transport over `page_responses`. Search and fetch no longer share one
@@ -210,7 +216,7 @@ mod tests {
                 al(&["searx.example.org", "docs.example.org"]),
                 FakeGet::new(search_responses),
             )),
-            al(&["searx.example.org", "docs.example.org"]),
+            policy(&["searx.example.org", "docs.example.org"], &[]),
             FakeGet::new(page_responses),
         )
     }
@@ -357,7 +363,7 @@ mod tests {
         let page = "bwrap creates user namespaces for sandboxing workers.";
         let mut h = WebResearchHandler::with_parts(
             Box::new(BrokeredSearchProvider::new(sock)),
-            al(&["searx.example.org", "docs.example.org"]),
+            policy(&["searx.example.org", "docs.example.org"], &[]),
             FakeGet::new(vec![RawResponse {
                 status: 200,
                 location: None,

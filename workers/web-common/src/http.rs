@@ -120,6 +120,11 @@ impl ReqwestGet {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .user_agent(user_agent)
+            // Direct means direct: an ambient `HTTP(S)_PROXY`/`ALL_PROXY` must not
+            // re-route a worker's request, least of all a plain-http local one.
+            // The sandbox clears the environment, but this must not rest on that
+            // alone. The egress proxy is a separate transport, not a proxy setting.
+            .no_proxy()
             .build()?;
         Ok(Self { client })
     }

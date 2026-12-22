@@ -28,9 +28,11 @@
 //!
 //! That routing is enforced by the type, not by convention: `allowed` is a
 //! private field and [`render_allowed_values`] is module-private, so the only
-//! constructors that put values on the line ([`AdvertisedTool::with_allowlist`]
-//! and [`AdvertisedTool::with_permitted`]) escape each one;
-//! [`AdvertisedTool::with_opaque_allowlist`] renders a count, no values. A
+//! constructors that put values on the line ([`AdvertisedTool::with_allowlist`],
+//! [`AdvertisedTool::with_permitted`] and
+//! [`AdvertisedTool::with_allowlist_and_local_endpoints`]) escape each one;
+//! [`AdvertisedTool::with_opaque_allowlist`] renders a count, no values (its
+//! local-endpoints sibling adds only the escaped local addresses). A
 //! caller cannot hand the prompt raw `tool_allowlists` text even by mistake.
 //! `with_permitted`'s `lead` is the one unescaped string: callers pass a
 //! compiled-in literal.
@@ -90,6 +92,20 @@ pub const ADVERTISED_ALLOWLIST_MAX_BYTES: usize = 4096;
 /// Separator between rendered entries. Named because its width is part of the
 /// byte accounting in [`select_advertised`].
 const ENTRY_SEPARATOR: &str = ", ";
+
+/// Says what a leading dot on a domain row means. Domain rows are suffix
+/// matchers (`workers/web-common/src/allowlist.rs`): `.example.org` matches the
+/// apex AND every subdomain. Rendered bare, a planner reads it as a literal
+/// hostname and emits `https://.example.org/…` — an invalid host, and a failure
+/// mode this advertisement would have INVENTED. So both halves are stated: what
+/// the dot permits, and that it is not part of any hostname you send.
+const DOT_GLOSS: &str = "an entry starting with '.' covers that domain and all its subdomains; \
+                         the leading dot is not part of a hostname you send";
+
+/// Introduces a line that lists public hosts and local addresses, or local
+/// addresses beside rows that cannot be listed. One exclusive claim covering
+/// everything after it.
+const ONLY_THESE: &str = "only these are reachable";
 
 /// One advertised tool: its compiled-in doc plus, when the worker declares an
 /// operator allowlist, the escaped rendering of the permitted value set.
@@ -156,6 +172,50 @@ impl AdvertisedTool {
     /// planner the restriction is real.
     pub fn with_opaque_allowlist(doc: ToolDoc, configured: usize) -> Self {
         Self { doc, allowed: Some(render_opaque_allowlist(configured)) }
+    }
+
+    /// [`Self::with_allowlist`] for a tool that also has declared loopback
+    /// endpoints. These are not `tool_allowlists` rows, so the rows-only line
+    /// would deny reach the worker has.
+    ///
+    /// `local` holds `ip:port` strings as `LocalEndpoints::net_entries` gives
+    /// them; each is shown as an `http://` URL prefix, under the same caps,
+    /// escaping and quoting as every other advertised value. An empty slice
+    /// gives exactly the [`Self::with_allowlist`] line. Local endpoints exist
+    /// only for [`EntryKind::Domain`].
+    pub fn with_allowlist_and_local_endpoints(
+        doc: ToolDoc,
+        kind: EntryKind,
+        entries: &[String],
+        local: &[String],
+    ) -> Self {
+        debug_assert!(
+            local.is_empty() || kind == EntryKind::Domain,
+            "local endpoints on a non-domain allowlist"
+        );
+        if local.is_empty() || kind != EntryKind::Domain {
+            return Self::with_allowlist(doc, kind, entries);
+        }
+        Self { doc, allowed: Some(render_hosts_and_local(entries, local)) }
+    }
+
+    /// [`Self::with_opaque_allowlist`] for a tool that also has declared
+    /// loopback endpoints; see [`Self::with_allowlist_and_local_endpoints`].
+    pub fn with_opaque_allowlist_and_local_endpoints(
+        doc: ToolDoc,
+        configured: usize,
+        local: &[String],
+    ) -> Self {
+        if local.is_empty() {
+            return Self::with_opaque_allowlist(doc, configured);
+        }
+        let allowed = format!(
+            "{configured} permitted values are configured but none is stored in a form this \
+             build can describe, so none can be listed here; they are still enforced — ask an \
+             operator to correct the rows. Besides those, {ONLY_THESE}: {}",
+            render_local(local)
+        );
+        Self { doc, allowed: Some(allowed) }
     }
 
     /// Advertise a built-in whose permitted values come from a boot-time knob,
@@ -265,6 +325,10 @@ fn render_allowed_values(kind: EntryKind, entries: &[String]) -> String {
         // Deliberately not "the allowlist is empty" — that reads as
         // UNRESTRICTED to a model, inverting the meaning.
         //
+        // A domain tool at zero rows can still have declared local endpoints,
+        // which would make "reach nothing" false. They never reach this
+        // function: [`render_hosts_and_local`] words that case.
+        //
         // The consequence is stated per kind because it genuinely differs, and
         // this line is live on the DGX today for the three domain workers
         // (which sit at zero rows):
@@ -294,18 +358,8 @@ fn render_allowed_values(kind: EntryKind, entries: &[String]) -> String {
     let selection = select_advertised(entries);
 
     let lead = match kind {
-        EntryKind::Argv0 => "argv[0] must be exactly one of",
-        // Domain rows are suffix matchers (`workers/web-common/src/allowlist.rs`):
-        // `.example.org` matches the apex AND every subdomain. Rendered bare, a
-        // planner reads it as a literal hostname and emits `https://.example.org/…`
-        // — an invalid host, and a failure mode this advertisement would have
-        // INVENTED. The gloss states both halves: what the dot permits, and that
-        // it is not part of any hostname you send.
-        EntryKind::Domain => {
-            "only these hosts are reachable (an entry starting with '.' covers that \
-             domain and all its subdomains; the leading dot is not part of a hostname \
-             you send)"
-        }
+        EntryKind::Argv0 => "argv[0] must be exactly one of".to_string(),
+        EntryKind::Domain => format!("only these hosts are reachable ({DOT_GLOSS})"),
     };
 
     if selection.shown.is_empty() {
@@ -337,6 +391,53 @@ fn render_allowed_values(kind: EntryKind, entries: &[String]) -> String {
     } else {
         format!("{lead}: {}", selection.shown.join(ENTRY_SEPARATOR))
     }
+}
+
+/// The line for a domain allowlist beside declared local endpoints (`local`
+/// non-empty): public hosts and local addresses as one exclusive list.
+fn render_hosts_and_local(entries: &[String], local: &[String]) -> String {
+    let local = render_local(local);
+    if entries.is_empty() {
+        return format!("no public host is currently permitted; {ONLY_THESE}: {local}");
+    }
+
+    let selection = select_advertised(entries);
+    if selection.shown.is_empty() {
+        // `validate_domain` bounds a host, so no real domain row gets here.
+        return format!(
+            "{} permitted values are configured but each is too long to show here; they are \
+             still enforced — ask an operator to shorten them. Besides those, {ONLY_THESE}: \
+             {local}",
+            selection.total()
+        );
+    }
+
+    // One parenthesis: the cap's numbers go inside the gloss's.
+    let counts = if selection.withheld.is_empty() {
+        String::new()
+    } else {
+        format!("showing {} of {}; ", selection.shown.len(), selection.total())
+    };
+    format!(
+        "{ONLY_THESE}: over https, these hosts ({counts}{DOT_GLOSS}): {}; and {local}",
+        selection.shown.join(ENTRY_SEPARATOR)
+    )
+}
+
+/// The local-address part of a line: each `ip:port` as an `http://` prefix.
+/// An address is short, so the byte cap cannot leave this list empty.
+fn render_local(local: &[String]) -> String {
+    let urls: Vec<String> = local.iter().map(|entry| format!("http://{entry}")).collect();
+    let selection = select_advertised(&urls);
+    let counts = if selection.withheld.is_empty() {
+        String::new()
+    } else {
+        format!(" (showing {} of {})", selection.shown.len(), selection.total())
+    };
+    format!(
+        "over plain http (not https), these local addresses{counts}: {}",
+        selection.shown.join(ENTRY_SEPARATOR)
+    )
 }
 
 /// Render a permitted set that exists but cannot be worded (see

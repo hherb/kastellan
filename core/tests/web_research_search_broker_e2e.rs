@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use kastellan_core::broker::BrokerKind;
 use kastellan_core::worker_lifecycle::force_route::rewrite_policy_for_broker;
 use kastellan_core::workers::web_research::web_research_search_broker_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::Net;
 
 /// Extract the `host:port` authority from a URL, matching how `net_entries`
@@ -55,7 +56,8 @@ fn brokered_search_policy_has_broker_uds_and_zero_searxng_egress() {
     let searx = "http://127.0.0.1:8888/search";
     let content = vec!["docs.example.org".to_string()];
 
-    let entry = web_research_search_broker_entry(worker, searx, None, None, &content);
+    let local = LocalEndpoints::default();
+    let entry = web_research_search_broker_entry(worker, searx, None, None, &content, &local);
 
     // The manifest declares the broker backend but leaves the UDS unset — core
     // fills it at spawn time. Simulate that rewrite with a placeholder socket.
@@ -243,6 +245,7 @@ async fn brokered_web_research_vm_returns_results_with_zero_egress() {
         None, // no direct embed endpoint
         None, // default embed model (unused without an embed endpoint)
         &content_allowlist,
+        &LocalEndpoints::default(),
     );
 
     // Capture every egress decision so we can assert zero direct SearxNG egress.

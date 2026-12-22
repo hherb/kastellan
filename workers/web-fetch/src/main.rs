@@ -1,5 +1,5 @@
-//! web-fetch: fetch a URL (HTTPS-only, against a host allowlist) and return
-//! extracted readable text over JSON-RPC stdio. GET-only; no caller-supplied
+//! web-fetch: fetch a URL (HTTPS against a host allowlist, or HTTP to a declared
+//! local endpoint) and return extracted readable text over JSON-RPC stdio. GET-only; no caller-supplied
 //! headers/body. Design:
 //! docs/superpowers/specs/2026-06-08-web-fetch-worker-design.md
 

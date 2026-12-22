@@ -25,6 +25,7 @@ use kastellan_core::tool_host::dispatch;
 use kastellan_core::worker_lifecycle::force_route::{DecisionSinkFactory, ForceRoutingConfig};
 use kastellan_core::worker_lifecycle::{SingleUseLifecycle, WorkerLifecycleManager};
 use kastellan_core::workers::web_research::web_research_firecracker_broker_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::SandboxBackends;
 use kastellan_tests_common::microvm::{
     dep_or_skip, host_probes, image_dir, skip_if_no_microvm, skip_unless_ready,
@@ -126,6 +127,7 @@ async fn daemon_force_routes_vm_web_research_through_host_sidecar_and_broker() {
         &embed_endpoint,
         None, // default embed model (embeddinggemma)
         &allowlist,
+        &LocalEndpoints::default(),
     );
 
     // Capture every egress decision so we can assert zero embed egress.

@@ -32,6 +32,7 @@ use std::time::Duration;
 use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_research::web_research_firecracker_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_tests_common::microvm::{
     dep_or_skip, firecracker_backend, host_probes, image_dir, skip_if_no_microvm,
     skip_unless_ready,
@@ -134,6 +135,7 @@ async fn web_research_vm_reaches_proxy_with_ca_delivered() {
         None,
         None,
         &["searx.example.org".to_string(), "example.com".to_string()],
+        &LocalEndpoints::default(),
     );
     entry.policy.proxy_uds = Some(uds_path.clone());
     entry.policy.env.push((

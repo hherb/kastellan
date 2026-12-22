@@ -7,6 +7,11 @@
 //! targets get the allowlisted-literal carve-out in the proxy itself, not
 //! here). Extracted to a pure crate so any future resolve-time or second
 //! consumer shares this one home for the range list and cannot drift.
+//!
+//! [`local_endpoint`] is the one parser for the operator-declared loopback
+//! `ip:port` endpoints the web workers may reach over plain `http`.
+
+pub mod local_endpoint;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

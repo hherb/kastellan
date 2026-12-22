@@ -138,6 +138,29 @@ Two related keys, both in this file:
 - `KASTELLAN_LLM_TIMEOUT_MS` (default `180000`). With thinking on, raise it a
   lot; the reference hosts use `600000`.
 
+## Local web endpoints
+
+`KASTELLAN_WEB_LOCAL_ENDPOINTS` names services on this machine that `web.fetch`
+and `web.research` may reach over plain `http`, such as an offline knowledge
+base. It is a JSON array of literal loopback `ip:port` strings, written bare in
+this file:
+
+```sh
+KASTELLAN_WEB_LOCAL_ENDPOINTS=["127.0.0.1:18711"]
+```
+
+IPv6 is written `["[::1]:18712"]`. Unset or empty declares nothing. A hostname,
+`localhost`, a non-loopback address (private ranges included), port 0, a missing
+port, the IPv4-mapped form (`[::ffff:127.0.0.1]:…`) or anything that is not a
+JSON array of strings rejects the whole key: the daemon then registers neither
+tool and logs `worker misconfigured; skipping` with the reason. A launcher that
+strips the inner double quotes produces such a value.
+
+Declare only read-only services, never one with authority such as Postgres or
+the guard. The other cautions are in the user manual,
+[Local web addresses](../user/manual/04-setup-and-run.md#local-web-addresses-for-example-an-offline-knowledge-base).
+The daemon reads the key at start; see "When it takes effect" below.
+
 ## Python worker environments
 
 The two Python workers find their environments under the installer's share

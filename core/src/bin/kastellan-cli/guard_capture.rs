@@ -47,6 +47,7 @@ use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch_with_sink, spawn_worker, AuditSink, WorkerSpec};
 use kastellan_core::worker_manifest::{discover_binary, ResolveCtx};
 use kastellan_core::workers::web_fetch::web_fetch_entry;
+use kastellan_net_classify::local_endpoint::LocalEndpoints;
 
 /// SHA-256 of the scannable text, lowercase hex.
 ///
@@ -592,7 +593,7 @@ fn fetch_through_worker(url: &str) -> Result<serde_json::Value, String> {
                  workspace or run `kastellan-cli install`"
                     .to_string()
             })?;
-    let entry = web_fetch_entry(worker_path.clone(), &[host]);
+    let entry = web_fetch_entry(worker_path.clone(), &[host], &LocalEndpoints::default());
     let backend = kastellan_sandbox::default_backend();
     let worker_str = worker_path.to_string_lossy().into_owned();
     let spec = WorkerSpec {
