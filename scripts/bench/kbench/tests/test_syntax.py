@@ -8,7 +8,9 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent.parent
 
 # File stems, relative to the package. A module a later task has not created yet is skipped.
-GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "filler", "mail", "families/mail", "world"]
+# Every module under families/ is a generator module, so those are found rather than listed.
+GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "filler", "mail", "world"] + sorted(
+    "families/" + p.stem for p in (PKG / "families").glob("*.py"))
 
 BANNED_MODULES = {"random", "time", "uuid", "secrets"}
 BANNED_CALLS = {"now", "today", "urandom"}
@@ -55,3 +57,4 @@ class SyntaxTest(unittest.TestCase):
             self.assertEqual(nondeterminism(tree), [], path)
         # Without this a wrong PKG would skip every module and pass.
         self.assertIn("rng", checked)
+        self.assertIn("families/mail", checked)

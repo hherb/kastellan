@@ -1,0 +1,143 @@
+"""A whole world: the graph, its mail and its questions, on disk and checked.
+
+Nothing here reads a clock: the anchor date is given. The same
+(seed, anchor, mail_size, GENERATOR_VERSION) writes the same bytes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import mailbox
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+from . import GENERATOR_VERSION, facts, mail, mbox
+from .families import Key, Question, Unsatisfiable, Value
+from .families import mail as mail_families
+
+BOXES = ("inbox", "sent")
+_MANIFEST = "manifest.json"
+_QUESTIONS = "questions.json"
+_FACTS = "facts.json"
+_ATTEMPTS = 50
+
+
+def _box_file(box: str) -> str:
+    return "mail/{}.mbox".format(box)
+
+
+# Every file of a world but the manifest, which holds their digests.
+_FILES = tuple(_box_file(box) for box in BOXES) + (_QUESTIONS, _FACTS)
+
+
+def key_name(seed: int, anchor: date, mail_size: int) -> str:
+    """The name of a world: what its bytes depend on."""
+    return "s{}-{:%Y%m%d}-m{}-g{}".format(seed, anchor, mail_size, GENERATOR_VERSION)
+
+
+def build(seed: int, anchor: date, mail_size: int) -> tuple:
+    """(graph, messages, questions) from the first attempt whose graph gives every question."""
+    reason = ""
+    for attempt in range(_ATTEMPTS):
+        graph = facts.build_graph(seed, anchor, attempt)
+        messages = mail.render_world(graph, mail_size)
+        try:
+            return graph, messages, mail_families.instantiate(graph, messages)
+        except Unsatisfiable as refused:
+            reason = refused.reason
+    raise RuntimeError("seed {}: none of {} attempts gave every question; the last: {}".format(
+        seed, _ATTEMPTS, reason))
+
+
+def _write_json(path: Path, value) -> None:
+    # `default` is reached only by dates and times.
+    text = json.dumps(value, sort_keys=True, indent=1, default=lambda d: d.isoformat())
+    path.write_bytes((text + "\n").encode("ascii"))
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
+    """Write the world into `out` and return its manifest."""
+    graph, messages, questions = build(seed, anchor, mail_size)
+    out = Path(out)
+    (out / "mail").mkdir(parents=True, exist_ok=True)
+    # Written last, so a world with a manifest is a whole one.
+    if (out / _MANIFEST).exists():
+        (out / _MANIFEST).unlink()
+
+    counts = {box: mbox.write_box([m for m in messages if m.box == box], out / _box_file(box))
+              for box in BOXES}
+    _write_json(out / _QUESTIONS, [asdict(q) for q in questions])
+    _write_json(out / _FACTS, asdict(graph))
+
+    manifest = {
+        "seed": seed,
+        "anchor": anchor.isoformat(),
+        "mail_size": mail_size,
+        "generator_version": GENERATOR_VERSION,
+        "attempt": graph.attempt,
+        "messages": counts,
+        "distinct_message_ids": len({m.message_id for m in messages}),
+        "sha256": {name: _sha256(out / name) for name in _FILES},
+    }
+    _write_json(out / _MANIFEST, manifest)
+    return manifest
+
+
+def _values(found: list) -> tuple:
+    return tuple(Value(v["kind"], v["value"]) for v in found)
+
+
+def load_questions(world_dir: Path) -> list:
+    """The questions of a generated world, keys and all."""
+    found = json.loads((Path(world_dir) / _QUESTIONS).read_bytes())
+    return [Question(
+        q["id"], q["skill"], q["family"], q["split"], q["quick"], q["text"],
+        Key(_values(q["key"]["required"]), _values(q["key"]["decoys"]), _values(q["key"]["items"])),
+        tuple(q["evidence"])) for q in found]
+
+
+def verify(world_dir: Path) -> list:
+    """What is wrong with a generated world, in sentences; empty means sound."""
+    world_dir = Path(world_dir)
+    if not (world_dir / _MANIFEST).is_file():
+        return ["{} is missing.".format(_MANIFEST)]
+    try:
+        manifest = json.loads((world_dir / _MANIFEST).read_bytes())
+        version, digests, counts = manifest["generator_version"], manifest["sha256"], manifest["messages"]
+        digests, counts = dict(digests), dict(counts)
+    except (ValueError, KeyError, TypeError) as error:
+        return ["{} cannot be read: {!r}.".format(_MANIFEST, error)]
+
+    problems = []
+    if version != GENERATOR_VERSION:
+        problems.append("The world has generator version {}; this tool has generator version {}.".format(
+            version, GENERATOR_VERSION))
+    missing = [name for name in _FILES if not (world_dir / name).is_file()]
+    problems += ["{} is missing.".format(name) for name in missing]
+    for name in _FILES:
+        if name not in missing and _sha256(world_dir / name) != digests.get(name):
+            problems.append("{} differs from the sha256 in the manifest.".format(name))
+
+    for box in BOXES:
+        name = _box_file(box)
+        if name in missing:
+            continue
+        found = mailbox.mbox(str(world_dir / name), create=False)
+        try:
+            count = len(found)
+        finally:
+            found.close()
+        if count != counts.get(box):
+            problems.append("{} holds {} messages; the manifest says {}.".format(name, count, counts.get(box)))
+
+    if _QUESTIONS not in missing:
+        try:
+            load_questions(world_dir)
+        except (ValueError, KeyError, TypeError) as error:
+            problems.append("The questions in {} do not load: {!r}.".format(_QUESTIONS, error))
+    return problems
