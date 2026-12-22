@@ -16,7 +16,9 @@ scoring were changed the same day; see
 ["After the whole-branch review"](#after-the-whole-branch-review-generator-version-2) for what and why, and for the run
 with version 2. The two do not compare.
 
-Keys and answers for this seed are left out on purpose: this note is public and seed 11 will be scored again.
+Keys and answers for this seed are left out on purpose: this note is public. Since 2026-12-23 seed 11 is a
+development seed, for showing that the tool works and never for comparing models; see
+["Generator versions 3 and 4"](#generator-versions-3-and-4-2026-12-23), which also has the newest run.
 
 ## What was run
 
@@ -227,6 +229,9 @@ kbench would record a finished task as `parked`, which scores `failed`.
 
 ### Left open after the fixes were reviewed
 
+**All three were closed on 2026-12-23; see ["Generator versions 3 and 4"](#generator-versions-3-and-4-2026-12-23).** The text
+below is as it was written.
+
 The fixes were reviewed once more. Three things were found that are **not** fixed at the time of writing. They are
 small, but the first and second change what a result means, and the third matters before the branch is made public.
 
@@ -246,6 +251,160 @@ small, but the first and second change what a result means, and the third matter
   of the note, not yet of the code. Before the branch is pushed, either the examples are replaced by invented
   values or seed 11 is treated as spent, like seed 900001. Two tests also build seed 11's world, and a failure of
   one would print a decoy into a public CI log; they should use another seed.
+
+## Generator versions 3 and 4 (2026-12-23)
+
+The three open points above were closed in one change, which made generator version 3. That change was reviewed
+and run, the review found more, and the fixes made version 4 the same day. **A world's name ends in its version
+(`-g4`). Results of versions 1, 2, 3 and 4 are not comparable with each other.**
+
+### Version 3: the three open points
+
+| What changed | Why |
+| --- | --- |
+| On the question that has no answer, a reference in **any** form makes the answer `wrong`: five or more letters and digits with a digit among them and every letter a capital, with or without `-`, `/` or `_` between them, or a number of six or more digits. A date or a time is not one | Only references written the way the generator writes them were seen. A made-up one in another form scored `right` |
+| Every mail that carries a fact has a **shadow**: a mail from the same organisation whose subject begins with the fact mail's subject and whose body ends by quoting the fact mail's body, both with the values left out. A full date is moved to another day of the same month that is no date of the facts | A quoted phrase is one filter in localmail, and phrases such as "your bill" were only in mail with facts (72 against 0 in 5 000 mails). A filler template of its own for each phrase would never be complete; quoting levels every phrase at once |
+| The shadow of a mail the reader sent is itself sent mail, to the same organisation | Mail sent to an organisation of the facts had no counterpart: 4 against 0 |
+| A bill's shadow has an attachment whose name ends in the same `bill-<year>-<month>.pdf` | localmail finds an attachment by any part of its name, and that part was only in bills |
+| The tests level every phrase of one to three words in subject and body, every part of an attachment's name, and the recipient, on seven worlds | The earlier test knew single words and a list of subject beginnings |
+| Every seed below 100, and seed 900001, is a **development seed**. The report says so in a notice | The tests build seeds below 100, so a failing test can print their values into a public CI log. Two example values in the code were answers of seed 11; they are replaced by invented ones |
+
+Eight deliberate faults were put into the new code one at a time; the tests caught each.
+
+### The run with version 3
+
+The same command with `--anchor 2026-12-22`, at commit `72d1cb11` with a clean tree, the same binaries, model and
+settings as the version 2 run, again **beside the live daemon**. Run directory `20261222T132857-quick-s11` (UTC),
+exit 0, report valid, about 29 minutes in all. The live core had the same process id, `NRestarts=0` and `active` before and
+after. The report carries the new notice that the seed is a development seed. This is the only run on a version 3
+world.
+
+| Question | Verdict | Seconds | Planner calls |
+| --- | --- | --- | --- |
+| `mail.one_fact` | right | 40 | 3 |
+| `mail.newest_of_kind` | wrong | 42 | 4 |
+| `mail.currently_due` | incomplete | 921 | 19 |
+| **Mean points** | 0.167 | | |
+
+Each verdict was read against its key, the fact graph and the audit rows, and all three hold:
+
+- **`one_fact`: right.** The due date and nothing else.
+- **`newest_of_kind`: wrong, and it is the mistake the question is built for.** The newest bill of that supplier has
+  no PDF; its amount stands in the mail's body. The model searched with "has an attachment" only, so it never saw
+  that bill, and gave the difference between the two bills before it. That number is the question's listed wrong
+  value. The two attachments it read were real bills, not shadows. The same question was `right` with version 2:
+  one run, one model, so this says nothing about version 3 against version 2.
+- **`currently_due`: incomplete.** A total that is neither the right one nor one of the listed wrong ones. Two sifts,
+  104 attachments read. The task passed the daemon's 15-minute limit by 21 s and ended `completed`.
+
+| Phase, new world of 5 000 messages | Time |
+| --- | --- |
+| Pre-check, six requests, all passed on the first ask | 129 s |
+| Generate | under 1 s |
+| `up` | about 10 min: import 10 s, text extraction 3 s, embedding 584 s; nothing pending |
+| Three questions | 16 min 43 s |
+
+Embedding took 584 s (519 s with version 2, 366 s with version 1). The quoted bodies make the filler longer; what
+else ran on the machine was not measured.
+
+### The review of version 3
+
+One reviewer with no part in the change worked in a checkout of its own.
+
+- **The answers still follow from the mail.** It wrote its own reader for the mail files, which knows nothing of the
+  generator or of shadows and reads quoted text as if its sender had said it. For 22 worlds (seeds 101 to 120 at 600
+  messages, two of them also at 5 000) it derived all 176 answers from the question text and the mail alone; all
+  176 agree with the keys. No shadow states an amount, a place, a numbered invoice or booking, or a date that a fact
+  mail states. Seeds 101 to 120 are spent by this.
+- **Single filters that still found facts alone**, each fixed in version 4 below: the word `AUD`; a date bound at
+  the old end of the mailbox; in a small world the sender of a forwarded invoice; a bill's whole file name in a text
+  search; a subject filter with `_` wildcards for the form of an invoice number. A world too small for all its
+  shadows was written without them.
+- **The reference rule** missed a reference joined to a word (`Ref-X7K9QZ`) and one after a month's name
+  (`DEC-48213`), and took a date written as one number (`20261222`) for a reference. Fixed in version 4. What is
+  still missed or wrongly taken is listed in the README under "Reading a report".
+
+### Version 4: what the review found
+
+| What changed | Why |
+| --- | --- |
+| A value that is left out loses only its letters and digits: `__-_____`, `AUD _,___.__` | The shadow left out the currency with the amount, so the word `AUD` was in one mail of a world outside a PDF: the newest bill of one supplier, which a quick question rests on. Keeping the length and the marks also levels a subject filter written with `_` wildcards, which localmail passes on as "any one character" |
+| A shadow is sent on the day of its message | It was up to ten days away and never older than 18 months, while the oldest bills are older. "Before" that day returned up to four bills and nothing else. With the same day, no span of dates holds a fact mail without its shadow |
+| The first personal threads are with whoever forwarded an invoice | At 600 messages, about one world in four had a forwarder who wrote nothing else, so "from that person" returned the forwarded invoice alone |
+| A shadow's file name has a space before its last word: `how-to-read-a bill-2026-11.pdf` | In a text search Postgres takes `bill-2026-11.pdf` for one word and does not find it inside a longer hyphenated name. Checked on the benchmark's own Postgres |
+| `generate` refuses a size without room for a shadow of every fact mail (below about 245 messages) and says the size that fits | Such a world was written with some shadows missing, and named like a levelled one |
+| A reference joined to a word counts; a month's name before more than four digits is no date; a date as one number is no reference | The findings above |
+
+Four things still set the facts apart, and have to: an invoice number or booking reference, the name of a place,
+the digits of an amount, and the day in a full date. Filler that had them would state a fact that a question counts.
+**Not levelled, and known:** two filters together (every shadow says "Every particular is left out", so a phrase of
+the facts with those words excluded finds the facts alone), and a phrase that runs from the end of a subject into the
+sender's address, which localmail searches as one text.
+
+**What was checked for version 4.** 601 unit tests pass under Python 3.12 and 3.13; Python 3.9 runs only in CI.
+Eleven deliberate faults in the new code were each caught by a test other than the pinned bytes. The reviewer's
+reader, run again on 22 new version-4 worlds of the same seeds, derives 176 of 176 answers.
+
+**The reviewer then went over the fixes.** The answers again: 176 of 176 on 22 new worlds. Its search found no
+single filter that returns more facts than filler on 15 worlds (subject and body phrases of up to 12 words, every
+part of a subject, sender, recipient or file name, every single day and span of days, the forwarders, subject
+filters with wildcards), down to the smallest world that is not refused. Of its 42 deliberate faults in the new
+code the tests caught 34 without the pinned bytes; the rest were three missing tests, one dead branch and four
+faults that change nothing. It also found:
+
+- **A fault in the fix itself:** a date written as one number was cut out of the text before the tokens were read,
+  so `BK-20261115` lost its long part and was no reference any more. Fixed: only a token that is such a date and no
+  more is exempt. That last fix, and a rule for a reference of several parts joined to a word (`Booking-AB-1234`),
+  were checked by tests, four more deliberate faults and the reviewer's list of probes. **Nobody reviewed them
+  after that.**
+- **Two phrases that still find facts alone**, both confirmed on Postgres and left: localmail searches the names of
+  attachments twice over, as written and split into words, so `"bill-2026-11.pdf bill"` finds bills and no shadow;
+  and the one invoice of a world that carries a second attachment is found by `"pdf ticket"`. An agent would have
+  to know the mail server's index to write either. They are in the README's known limits.
+- **Kept on purpose:** a blank shows how long its value was, which for 12 of the 48 places tells which place it
+  was. The shadow's message is in the same day's mail and says it outright.
+- In 16 of 22 worlds the newest "your bill for …" mail of the supplier a question asks about is a shadow, sent
+  later on the day of the bill. It states no amount and says that every particular is left out. A reader who
+  takes the newest hit without opening it gets nothing; that makes the question harder, not ambiguous.
+
+### The run with version 4
+
+The same command at commit `6524b100` with a clean tree, the same binaries, model and settings, **beside the live
+daemon**. Run directory `20261222T141743-quick-s11` (UTC), exit 0, report valid, about 31 minutes in all. The live
+core had the same process id, `NRestarts=0` and `active` before and after.
+
+| Question | Verdict | Seconds | Planner calls |
+| --- | --- | --- | --- |
+| `mail.one_fact` | right | 39 | 3 |
+| `mail.newest_of_kind` | right | 137 | 6 |
+| `mail.currently_due` | incomplete | 926 | 18 |
+| **Mean points** | 0.667 | | |
+
+Each verdict was read against its key and the audit rows, and all three hold:
+
+- **`one_fact`: right.** The due date and nothing else.
+- **`newest_of_kind`: right.** This time the model searched without the attachment filter, read the newest bill's
+  body and the PDF of the bill before it, and gave their difference.
+- **`currently_due`: incomplete.** It gives a subtotal of three unpaid invoices and says that it could not finish.
+  Neither the right total nor a listed wrong one is in it. Two sifts, 40 attachments read; the task passed the
+  daemon's 15-minute limit by 26 s and ended `completed`.
+
+Pre-check 168 s, all six requests passed on the first ask; embedding 584 s; three questions 18 min 22 s. No row is
+missing from this run's audit mirror.
+
+**The last run on each generator version, side by side** (the same model, all beside the live daemon): `one_fact`
+right four times; `newest_of_kind` incomplete, right, wrong, right; `currently_due` incomplete four times, three of
+them at the daemon's time limit. The worlds differ, so this is not a comparison of versions. It does show how much
+one question moves from run to run.
+
+### The audit mirror loses rows
+
+**In the version 3 run the mirror lost a row again, and this time it is proven that the row exists.** The mirror
+file of that run has no row 67. The daemon's database has it: `task.submitted`, written by the CLI 64 microseconds before the
+scheduler's `task.running` (row 68), which the file does have. The mirror fetches "every id above the last one
+seen", so a row that becomes visible after a row with a higher id is never fetched. Filed as
+[issue 1096](https://github.com/hherb/kastellan/issues/1096). It did no harm here; a lost `task.finalize` would make
+kbench record a finished task as `parked`, which scores `failed`.
 
 ## What plan 3 must know
 
@@ -292,8 +451,11 @@ small, but the first and second change what a result means, and the third matter
   is as before: a false value that is not on the decoy list is only `incomplete`, so whoever writes a family has to list
   the likely wrong ones. A new kind of identifier needs a shape in `facts.py`.
 - **"There is none" needs a tool call to be `right`.** A family of plan 3 without an answer gets the same rule for free.
-- **Filler must not be told from the facts by one filter.** Whatever marks a fact's page (its source, a word, an
-  attachment) must also be on pages without facts; `tests/test_filler.py` does this for mail and is the pattern.
+  Give its key `ANY_REFERENCE` among its shapes, and a reference of any form in the answer is `wrong`.
+- **Filler must not be told from the facts by one filter.** Whatever marks a fact's page (its source, a word, a
+  phrase, an attachment or a part of its name) must also be on pages without facts; `tests/test_filler.py` does this
+  for mail and is the pattern. Quoting the fact's page with its values left out (`shadow.py`) levels every phrase at
+  once; a template per phrase does not.
 - **A change of the generator's output needs a new `GENERATOR_VERSION`.** A test pins the bytes and says so.
 - **The answer-rule sentence is a fingerprint.** It stands word for word at the end of every mail question
   (`ANSWER_RULE` in `scripts/bench/kbench/families/__init__.py`). Plan 5's leak check must look for it, as whoever has it
