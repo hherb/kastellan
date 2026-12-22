@@ -270,6 +270,25 @@ class GraphTest(unittest.TestCase):
             with self.assertRaisesRegex(facts.CannotBuild, "no invoice was due long enough ago"):
                 facts.build_graph(11, ANCHOR)
 
+    def test_fact_dates_are_every_day_the_facts_name_and_the_days_about_the_anchor(self):
+        taken = facts.fact_dates(G)
+        for inv in G.invoices:
+            for day in (inv.issued, inv.due, inv.paid_on, inv.reminder_on):
+                if day:
+                    self.assertIn(day, taken)
+        for bill in G.bills:
+            self.assertIn(bill.issued, taken)
+        for booking in G.bookings:
+            for day in (booking.booked_on,) + booking.reminders + tuple(leg.depart.date() for leg in booking.legs):
+                self.assertIn(day, taken)
+        for offset in range(-3, 4):
+            self.assertIn(ANCHOR + timedelta(days=offset), taken)
+        self.assertNotIn(ANCHOR + timedelta(days=4), taken - {d for b in G.bookings for leg in b.legs
+                                                             for d in [leg.depart.date()]}
+                         - {i.due for i in G.invoices})
+        self.assertNotIn(None, taken)
+        self.assertEqual(facts.fact_dates(G), taken)
+
     def test_dates_are_aware_and_graph_is_frozen(self):
         self.assertIs(G.bookings[0].legs[0].depart.tzinfo, timezone.utc)
         with self.assertRaises(dataclasses.FrozenInstanceError):

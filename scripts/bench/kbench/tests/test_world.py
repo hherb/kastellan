@@ -27,8 +27,8 @@ FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "qu
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
 PINNED = (3, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
-    "mail/inbox.mbox": "7a152f01d2a265ab85d1bba34f876902a19599a45399b2e1c9ab5db155721385",
-    "mail/sent.mbox": "f8caa0f945e40a67cf6c5fc0ea4aff47437125cc19f9f93edf77522a53b6ce32",
+    "mail/inbox.mbox": "82c7106824406a78e1fae539fa70a4fc9229605597d8d62f530562c4b8c4b8a4",
+    "mail/sent.mbox": "778b8dc3772a10b57a19c57fe768962c912fb0ff873f9bde12955e2a881fec23",
     "questions.json": "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b",
 })
 

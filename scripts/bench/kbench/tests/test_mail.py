@@ -6,7 +6,7 @@ import unittest
 from collections import Counter
 from datetime import date, timedelta
 
-from kbench import facts, mail, mbox, pdf
+from kbench import facts, mail, mbox, pdf, shadow
 
 ANCHOR = date(2026, 12, 22)
 G = facts.build_graph(11, ANCHOR)
@@ -137,7 +137,7 @@ class MailTest(unittest.TestCase):
         n = sum(m.role == "noise" for m in big)
         self.assertTrue(0.80 <= n / 5000 <= 0.90)
         self.assertEqual(sum(m.role == "personal" for m in big), 500)
-        noise = Counter(m.sender for m in big if m.role == "noise")
+        noise = Counter(m.sender for m in big if m.role == "noise" and m.box == "inbox")
         self.assertEqual(set(noise), {address(o) for o in G.orgs})
         from_fact_organisations = sum(noise[address(o)] for o in G.orgs if o.kind != "noise")
         self.assertTrue(0.15 <= from_fact_organisations / n <= 0.30, from_fact_organisations)
@@ -172,10 +172,10 @@ class MailTest(unittest.TestCase):
             self.assertIsNone(BOOKING_REF.search(text), text)
             self.assertNotIn("AUD", text)
             for sender, name in organisations.items():
-                if m.sender != sender:
+                if sender not in (m.sender, m.to):
                     self.assertNotIn(name, text)
             if m.role == "noise":
-                self.assertIn(m.sender, senders)
+                self.assertIn(m.sender if m.box == "inbox" else m.to, senders)
 
     def test_filler_names_no_place(self):
         place = re.compile(r"\b(?:{})\b".format("|".join(map(re.escape, facts.PLACES))), re.IGNORECASE)
@@ -343,6 +343,33 @@ class MailTest(unittest.TestCase):
         for m in MS:
             if m.role in SIGNAL_ROLES and m.role != "invoice_sent":
                 self.assertEqual((m.box, m.to), ("inbox", address(G.me)))
+
+    def test_every_message_with_a_fact_has_a_shadow_that_quotes_it(self):
+        taken = facts.fact_dates(G)
+        noise = [m for m in MS if m.role == "noise"]
+        signal = [m for m in MS if m.role in SIGNAL_ROLES]
+        self.assertGreater(len(signal), 100)
+        for m in signal:
+            quote = "".join("\n> " + line if line else "\n>" for line in shadow.redact(m.body, taken).rstrip("\n").split("\n"))
+            head = shadow.redact(m.subject, taken)
+            found = [n for n in noise if n.body.endswith(quote + "\n") and n.subject.startswith(head)]
+            self.assertTrue(found, m.subject)
+            # Close to it in time; one more may quote the same words, where two messages read alike.
+            self.assertLessEqual(min(abs((n.when.date() - m.when.date()).days) for n in found), 10 + 4)
+            for n in found:
+                self.assertTrue(n.attachments)
+                # From the organisation the fact is about, or to it where the reader wrote the message.
+                if m.role == "invoice_sent":
+                    self.assertEqual((n.box, n.sender, n.to), ("sent", m.sender, m.to))
+                else:
+                    self.assertEqual((n.box, n.to), ("inbox", address(G.me)))
+                    self.assertTrue([o for o in G.orgs if o.kind != "noise" and n.sender == address(o)
+                                     and o.name in m.sender + m.subject])
+
+    def test_noise_without_a_message_to_shadow_quotes_nothing(self):
+        quoting = sum("\n> " in m.body for m in BIG if m.role == "noise")
+        self.assertEqual(quoting, sum(m.role in SIGNAL_ROLES for m in BIG))
+        self.assertFalse([m for m in BIG if m.role == "personal" and "\n>" in m.body])
 
     def test_no_body_line_starts_with_From(self):
         for seed in (11, 3, 27):

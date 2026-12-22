@@ -257,6 +257,11 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
 - A word that occurs only inside a PDF is not found by keyword in localmail
   ([hherb/localmail#475](https://github.com/hherb/localmail/issues/475)); the questions are built so that none depends
   on it.
+- **The mailbox is levelled against one filter, not against two.** Whatever selects the mail that carries facts by
+  one sender, one recipient, one word, one phrase of up to three words in a subject or a body, or one part of an
+  attachment's name selects at least as much mail that carries none (`tests/test_filler.py`). Four things do set the
+  facts apart, and have to: an invoice number or booking reference, the name of a place, an amount, and the day in a
+  full date. Two filters together are not tested, and nor is a phrase that runs from a subject into a body.
 - **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
   skills stay unlisted while untrusted; an approved or pinned one would carry over from one question to the next.
 - Never run `kastellan-cli install`, `uninstall` or `matrix` for this instance: they act on the live one. For any

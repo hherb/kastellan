@@ -331,6 +331,21 @@ def _bookings(stream: Stream, anchor: date, orgs: list, invoices: list) -> list:
     return out
 
 
+def fact_dates(graph: Graph) -> frozenset:
+    """Every day the facts name, and the days within the window about the anchor.
+
+    Filler that states a full date takes one that is not among these, so that no date in filler is a
+    value of a key or reads as "this week".
+    """
+    days = [graph.anchor + timedelta(days=offset) for offset in range(-_WINDOW, _WINDOW + 1)]
+    for inv in graph.invoices:
+        days += [inv.issued, inv.due, inv.paid_on, inv.reminder_on]
+    days += [bill.issued for bill in graph.bills]
+    for booking in graph.bookings:
+        days += [booking.booked_on] + list(booking.reminders) + [leg.depart.date() for leg in booking.legs]
+    return frozenset(day for day in days if day is not None)
+
+
 def build_graph(seed: int, anchor: date, attempt: int = 0) -> Graph:
     """The graph for (seed, anchor, attempt). A higher attempt gives a different one."""
     def stream(kind: str) -> Stream:

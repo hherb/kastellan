@@ -1,13 +1,14 @@
 """The fact graph rendered as mail.
 
 The signal messages carry the facts and their traps; personal threads and noise
-(templates in `filler`) fill the world up to the size asked for. Every signal message has the id
-`msg_id` gives for its fact, so an answer key can name the messages it rests on.
+(templates in `filler` and `shadow`) fill the world up to the size asked for. Every signal message
+has the id `msg_id` gives for its fact, so an answer key can name the messages it rests on.
 
 The mail server's keyword search does not look inside PDFs, so whatever a
 question could start from is also in a subject, a sender, a body or a file name.
-Noise and personal mail hold no identifier and no amount. They do have attachments, the words of
-the signal mail and its senders (`shadow`), or one filter would find the few messages that matter.
+Noise and personal mail hold no identifier and no amount. They do have attachments, the words and
+phrases of the signal mail, its senders and its recipients (`shadow`), or one filter would find the
+few messages that matter.
 """
 from __future__ import annotations
 
@@ -16,14 +17,12 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 
 from . import pdf, shadow
-from .facts import Bill, Booking, CannotBuild, Graph, Invoice
+from .facts import Bill, Booking, CannotBuild, Graph, Invoice, fact_dates
 from .filler import ATTACHED_THREADS, NOISE, PAPERS, SLOTS, THREAD_PAPERS, THREADS
+from .forms import MONTHS as _MONTHS
+from .forms import fmt_amount, fmt_date  # noqa: F401  (used here, and by name from other modules)
 from .mbox import Message
 from .rng import Stream
-
-# Spelled out because strftime's names follow the locale.
-_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-           "November", "December")
 
 # Messages are timed between these two, both included, in minutes from midnight UTC.
 _FIRST_MINUTE = 9 * 60
@@ -46,16 +45,6 @@ _SHADOW_DAYS = 10  # a shadow is at most this far from its message
 
 _SLOT = re.compile(r"\{(\w+)\}")
 _MONTH_YEAR = re.compile(r"\b(?:" + "|".join(_MONTHS) + r") [0-9]{4}\b")
-
-
-def fmt_amount(cents: int) -> str:
-    """The one form in which a mail states an amount: "AUD 1,284.37". For cents >= 0."""
-    return "AUD {:,}.{:02d}".format(cents // 100, cents % 100)
-
-
-def fmt_date(d: date) -> str:
-    """The one form in which a mail states a date: "14 December 2026"."""
-    return "{} {} {}".format(d.day, _MONTHS[d.month - 1], d.year)
 
 
 def msg_id(role: str, key: str, n: int = 0) -> str:
@@ -260,40 +249,47 @@ def _personal_messages(graph: Graph, count: int) -> list:
     return out
 
 
-def _shadowed(graph: Graph, m: Message, stream: Stream) -> tuple:
-    """(role, organisation, day, months, stamp) of the shadow of a message with a fact."""
+def _shadowed(graph: Graph, m: Message, stream: Stream, taken) -> tuple:
+    """(role, organisation, day, months, stamp, what it quotes) of the shadow of a message with a fact."""
     org = next(o for o in graph.orgs if o.name in m.sender + m.to + m.subject)
     age = (graph.anchor - m.when.date()).days + stream.below(2 * _SHADOW_DAYS + 1) - _SHADOW_DAYS
     day = graph.anchor - timedelta(days=min(max(age, _NEWEST_AGE), _OLDEST_AGE))
     # The same months, whenever the shadow itself is sent, or a month would tell the two apart.
     named = list(dict.fromkeys(_MONTH_YEAR.findall(m.subject + "\n" + m.body))) or [_month(m.when.date())]
-    return m.role, org, day, " and ".join(named), _stamp(m.when)
+    # The message's own subject and body with every value left out, or a phrase would tell the two apart.
+    like = (shadow.redact(m.subject, taken), shadow.redact(m.body, taken))
+    return m.role, org, day, " and ".join(named), _stamp(m.when), like
 
 
 def _noise_messages(graph: Graph, count: int, signal: list) -> list:
-    """`count` messages from organisations: first a shadow for each message with a fact, then any."""
+    """`count` messages from (or, for a few shadows, to) organisations: first a shadow for each message
+    with a fact, then any."""
     stream = Stream(graph.seed, "noise#{}".format(graph.attempt))
     key = "{}#{}".format(graph.seed, graph.attempt)
     noisy = [o for o in graph.orgs if o.kind == "noise"]
     of_facts = [o for o in graph.orgs if o.kind != "noise"]
     shadows = stream.shuffle([m for m in signal if m.role in shadow.ROLES])
-    to = _address(graph.me)
+    taken = fact_dates(graph)
+    me = _address(graph.me)
     out = []
     for i in range(count):
         attachments = ()
         like = None
         if i < len(shadows):
-            like = _shadowed(graph, shadows[i], stream)
+            like = _shadowed(graph, shadows[i], stream, taken)
             org, day = like[1:3]
         else:
             org = stream.pick(of_facts if stream.below(_FACT_ORG_SHARE) == 0 else noisy)
             day = graph.anchor - timedelta(days=_NEWEST_AGE + stream.below(_OLDEST_AGE - _NEWEST_AGE + 1))
             if org.kind != "noise" and stream.below(2):
-                like = (stream.pick(shadow.BY_KIND[org.kind]), org, day, _month(day), _stamp(day))
+                # In the likeness of that organisation's mail, but of no message: nothing is quoted.
+                like = (stream.pick(shadow.BY_KIND[org.kind]), org, day, _month(day), _stamp(day), None)
+        # The shadow of a message the reader sent is itself sent, to the same organisation.
+        sent = bool(like) and like[0] in shadow.SENT_ROLES
         if like:
-            role, _, _, months, stamp = like
+            role, _, _, months, stamp, quoted = like
             subject, body, attachments = shadow.write(role, org, months, stamp, stream.pick(SLOTS["topic"]),
-                                                      stream.pick)
+                                                      stream.pick, like=quoted, me=graph.me.name)
         else:
             subject, body = stream.pick(NOISE)
             values = _slots(stream, subject, body)
@@ -304,7 +300,8 @@ def _noise_messages(graph: Graph, count: int, signal: list) -> list:
                 body += "\nAttached: {}, {}.\n".format(called, _month(day))
                 attachments = _paper(stem, "{}: {}".format(org.name, title), day, stream.pick(SLOTS["topic"]))
         out.append(Message(
-            box="inbox", message_id=msg_id("noise", key, i), sender=_address(org), to=to, subject=subject,
+            box="sent" if sent else "inbox", message_id=msg_id("noise", key, i),
+            sender=me if sent else _address(org), to=_address(org) if sent else me, subject=subject,
             when=_at(stream, day), body=body, attachments=attachments, role="noise"))
     return out
 
