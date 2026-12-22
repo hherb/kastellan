@@ -8,7 +8,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent.parent
 
 # File stems, relative to the package. A module a later task has not created yet is skipped.
-GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "mail", "families/mail", "world"]
+GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "filler", "mail", "families/mail", "world"]
 
 BANNED_MODULES = {"random", "time", "uuid", "secrets"}
 BANNED_CALLS = {"now", "today", "urandom"}

@@ -1,7 +1,7 @@
 """The fact graph rendered as mail.
 
 The signal messages carry the facts and their traps; personal threads and noise
-fill the world up to the size asked for. Every signal message has the id
+(templates in `filler`) fill the world up to the size asked for. Every signal message has the id
 `msg_id` gives for its fact, so an answer key can name the messages it rests on.
 
 The mail server's keyword search does not look inside PDFs, so whatever a
@@ -11,10 +11,12 @@ Noise and personal mail hold no identifier and no amount.
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime, time, timedelta, timezone
 
 from . import pdf
 from .facts import Bill, Booking, Graph, Invoice
+from .filler import NOISE, SLOTS, THREADS
 from .mbox import Message
 from .rng import Stream
 
@@ -32,81 +34,7 @@ _OLDEST_AGE = 546
 
 _PERSONAL_SHARE = 10  # one message in this many
 
-# (subject, opening message, answers in turn). No places, dates, amounts or codes.
-_THREADS = (
-    ("Dinner this weekend?",
-     "Are you free for dinner this weekend? I was thinking of trying that {dish} recipe.",
-     ("That sounds lovely. Shall I bring {thing}?",
-      "Yes please, {thing} would be perfect.",
-      "Done. See you then.")),
-    ("Photos from the {outing}",
-     "I finally sorted the photos from the {outing}. Remind me to show you the funny ones.",
-     ("Please do! I still laugh about the {mishap}.",
-      "The {mishap} is in there, do not worry.",
-      "Excellent. I will put the kettle on.")),
-    ("Can I borrow your {tool}?",
-     "Could I borrow your {tool} for a few days? Mine has given up.",
-     ("Of course. It is in the shed, come by whenever suits.",
-      "Thank you, I will look after it.",
-      "No rush bringing it back.")),
-    ("Book recommendation",
-     "I have just finished a very good {genre} novel you would enjoy. Want it next?",
-     ("Yes, I need something new to read.",
-      "I will drop it round with {thing}.",
-      "You are too kind.")),
-    ("Help with the {chore}",
-     "Any chance of a hand with the {chore}? Many hands and all that.",
-     ("Happy to. I can manage a morning.",
-      "Brilliant. Lunch is on me.",
-      "In that case I will stay the afternoon too.")),
-    ("How is the {plant} going?",
-     "How is the {plant} I gave you? Mine is looking a bit sorry for itself.",
-     ("Thriving, surprisingly. Try less water.",
-      "I will. I may have been too keen.",
-      "Bring it over if it gets worse.")),
-)
-
-_SLOTS = {
-    "dish": ("mushroom risotto", "fish pie", "lentil soup", "lamb stew", "vegetable curry", "apple crumble"),
-    "thing": ("a salad", "some bread", "dessert", "the good cheese", "a bottle of something", "biscuits"),
-    "outing": ("picnic", "garden party", "beach walk", "quiz night", "choir concert", "working bee"),
-    "mishap": ("runaway umbrella", "collapsing chair", "seagull incident", "burnt sausages", "muddy dog"),
-    "tool": ("hedge trimmer", "ladder", "wheelbarrow", "sewing machine", "drill", "pasta maker"),
-    "genre": ("detective", "science fiction", "historical", "adventure", "comic"),
-    "chore": ("fence", "garage clear-out", "compost heap", "bookshelves", "gutter clearing"),
-    "plant": ("lemon tree", "fern", "tomato seedling", "succulent", "rosemary"),
-    "topic": ("slow cooking", "winter gardens", "local history", "beginner crafts", "night skies",
-              "house plants", "board games", "bird watching", "sourdough", "watercolours", "tide pools",
-              "mending clothes"),
-    "event": ("open day", "members evening", "swap meet", "workshop", "story hour", "demonstration",
-              "tasting", "guided tour"),
-    "goods": ("gift sets", "seasonal favourites", "everyday basics", "new arrivals", "clearance items",
-              "starter kits", "staff picks"),
-    "percent": ("10", "15", "20", "25", "30"),
-    "change": ("opening hours", "privacy notice", "membership terms", "loyalty program", "website",
-               "contact preferences"),
-}
-
-# Newsletters, offers and notifications: (subject, body).
-_NOISE = (
-    ("{org} newsletter: {topic}",
-     "Hello,\n\nThis issue is all about {topic}. We also look back at our last {event}\n"
-     "and share a few {goods} our team has been enjoying.\n\nWarm wishes,\n{org}\n"),
-    ("What's new: {topic} and more",
-     "Dear reader,\n\nOur next {event} has a theme of {topic}. Everyone is welcome,\n"
-     "so bring a friend along.\n\n{org}\n"),
-    ("{percent} percent off {goods}",
-     "For a short time, take {percent} percent off our {goods}.\nAsk at the counter or look online.\n\n"
-     "{org}\n\nTo stop these offers, reply with unsubscribe.\n"),
-    ("An invitation to our {event}",
-     "You are invited to our {event}. Expect {topic}, friendly faces\n"
-     "and {percent} percent off {goods} on the day.\n\n{org}\n"),
-    ("We have updated our {change}",
-     "This is an automated notification.\n\nWe have updated our {change}. There is nothing you need to do.\n\n"
-     "{org}\n"),
-    ("Reminder: our {event} is coming up",
-     "Just a note that our {event} on {topic} is coming up soon.\nSpaces are limited.\n\n{org}\n"),
-)
+_SLOT = re.compile(r"\{(\w+)\}")
 
 
 def fmt_amount(cents: int) -> str:
@@ -259,9 +187,14 @@ def _signal_messages(graph: Graph) -> list:
 
 
 def _slots(stream: Stream, *templates: str) -> dict:
-    """A value for each slot the templates name, drawn in the order of `_SLOTS`."""
-    return {name: stream.pick(values) for name, values in _SLOTS.items()
-            if any("{" + name + "}" in template for template in templates)}
+    """A value for each slot the templates name, drawn in the order they first appear."""
+    names = dict.fromkeys(name for template in templates for name in _SLOT.findall(template))
+    return {name: stream.pick(SLOTS[name]) for name in names if name in SLOTS}
+
+
+def _capital(text: str) -> str:
+    """The text with a capital first letter, for a slot that opens a subject."""
+    return text[:1].upper() + text[1:]
 
 
 def _personal_messages(graph: Graph, count: int) -> list:
@@ -270,11 +203,11 @@ def _personal_messages(graph: Graph, count: int) -> list:
     key = "{}#{}".format(graph.seed, graph.attempt)
     out: list = []
     while len(out) < count:
-        subject, opening, answers = stream.pick(_THREADS)
+        subject, opening, answers = stream.pick(THREADS)
         length = 2 + stream.below(len(answers))
         texts = (opening,) + answers[:length - 1]
         values = _slots(stream, subject, *texts)
-        subject = subject.format(**values)
+        subject = _capital(subject.format(**values))
         contact = stream.pick(graph.contacts)
         i_start = stream.below(2)
         # One message a day, the last of them old enough.
@@ -287,7 +220,7 @@ def _personal_messages(graph: Graph, count: int) -> list:
                 box="sent" if mine else "inbox", message_id=msg_id("personal", key, len(out)),
                 sender=_address(sender), to=_address(to), subject=("Re: " if turn else "") + subject,
                 when=_at(stream, graph.anchor - timedelta(days=age - turn)),
-                body=_text(text.format(**values), sender.name.split()[0]), role="personal"))
+                body=_text(_capital(text.format(**values)), sender.name.split()[0]), role="personal"))
     return out
 
 
@@ -299,13 +232,13 @@ def _noise_messages(graph: Graph, count: int) -> list:
     out = []
     for i in range(count):
         org = stream.pick(senders)
-        subject, body = stream.pick(_NOISE)
+        subject, body = stream.pick(NOISE)
         values = _slots(stream, subject, body)
         values["org"] = org.name
         age = _NEWEST_AGE + stream.below(_OLDEST_AGE - _NEWEST_AGE + 1)
         out.append(Message(
             box="inbox", message_id=msg_id("noise", key, i), sender=_address(org), to=to,
-            subject=subject.format(**values), when=_at(stream, graph.anchor - timedelta(days=age)),
+            subject=_capital(subject.format(**values)), when=_at(stream, graph.anchor - timedelta(days=age)),
             body=body.format(**values), role="noise"))
     return out
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
+from collections import Counter
 from datetime import date, timedelta
 
 from kbench import facts, mail, mbox, pdf
@@ -13,6 +14,12 @@ MS = mail.render_world(G, 600)
 
 INVOICE_NUMBER = re.compile(r"[A-Z]{2}-[0-9]{5}")
 BOOKING_REF = re.compile(r"[A-Z]{2}[0-9]-[A-Z]{3}")
+BIG = mail.render_world(G, 5000)
+FILLER = [m for m in BIG if m.role in ("noise", "personal")]
+
+# Words of the signal mail that filler must use too, so no one of them singles the signal out.
+DISTRACTORS = ("invoice", "bill", "booking", "ticket", "receipt", "payment", "order", "statement", "due", "total")
+
 SIGNAL_ROLES = ("invoice", "invoice_fwd", "invoice_reminder", "invoice_receipt", "invoice_sent", "bill",
                 "booking", "booking_copy", "booking_reminder")
 
@@ -105,7 +112,7 @@ class MailTest(unittest.TestCase):
 
     def test_every_message_is_between_0900_and_1500_utc(self):
         minutes = set()
-        for m in mail.render_world(G, 5000):
+        for m in BIG:
             self.assertEqual(m.when.utcoffset(), timedelta(0))
             self.assertEqual((m.when.second, m.when.microsecond), (0, 0))
             minute = m.when.hour * 60 + m.when.minute
@@ -152,18 +159,41 @@ class MailTest(unittest.TestCase):
 
     def test_noise_and_personal_carry_no_identifier_and_no_amount(self):
         identifiers = [i.number for i in G.invoices] + [b.ref for b in G.bookings]
-        checked = 0
-        for m in mail.render_world(G, 5000):
-            if m.role not in ("noise", "personal"):
-                continue
-            checked += 1
+        organisations = [o.name for o in G.orgs if o.kind != "noise"]
+        noise_senders = {address(o) for o in G.orgs if o.kind == "noise"}
+        self.assertGreater(len(FILLER), 4000)
+        for m in FILLER:
             text = every_text(m)
             for identifier in identifiers:
                 self.assertNotIn(identifier, text)
             self.assertIsNone(INVOICE_NUMBER.search(text), text)
             self.assertIsNone(BOOKING_REF.search(text), text)
             self.assertNotIn("AUD", text)
-        self.assertGreater(checked, 4000)
+            for name in organisations:
+                self.assertNotIn(name, text)
+            if m.role == "noise":
+                self.assertIn(m.sender, noise_senders)
+
+    def test_filler_names_no_place(self):
+        place = re.compile(r"\b(?:{})\b".format("|".join(map(re.escape, facts.PLACES))), re.IGNORECASE)
+        for m in FILLER:
+            self.assertIsNone(place.search(m.subject + "\n" + m.body), m.subject + "\n" + m.body)
+
+    def test_noise_subjects_are_varied(self):
+        subjects = Counter(m.subject for m in BIG if m.role == "noise")
+        self.assertGreaterEqual(len(subjects), 1500)
+        self.assertLessEqual(max(subjects.values()), 25, subjects.most_common(3))
+
+    def test_personal_subjects_are_varied(self):
+        # A reply does not count as a subject of its own.
+        subjects = {re.sub(r"^Re: ", "", m.subject) for m in BIG if m.role == "personal"}
+        self.assertGreaterEqual(len(subjects), 150)
+
+    def test_filler_uses_the_words_of_the_signal_mail(self):
+        for word in DISTRACTORS:
+            whole = re.compile(r"\b{}\b".format(word), re.IGNORECASE)
+            found = sum(bool(whole.search(m.subject + "\n" + m.body)) for m in FILLER)
+            self.assertGreaterEqual(found, 40, word)
 
     def test_amounts_and_dates_have_one_form(self):
         self.assertEqual(mail.fmt_amount(128437), "AUD 1,284.37")
