@@ -159,8 +159,8 @@ They differ from the plan's text or add to it. The operator may overrule each.
 - **The tap in front of an `https` model server** is untested.
 - **The fixtures are requests as this host's settings shaped them.** Only the model name and the thinking switch are
   replaced; a server that refuses some other field would fail the pre-check for a reason that is not the model's.
-- **The CI job `kbench-unit`**, since the review with one leg for the runner's Python and one for 3.9, has not run on
-  GitHub.
+- **The CI job `kbench-unit`**, since the review with one leg for the runner's Python and one for 3.9, had not run on
+  GitHub when this was written. It has since: see "What the pull request's first checks found" below.
 - **One unplanned call to the live CLI** was made during development, `kastellan-cli tasks --help`. It answered
   "unknown subcommand" and read nothing.
 
@@ -405,6 +405,29 @@ scheduler's `task.running` (row 68), which the file does have. The mirror fetche
 seen", so a row that becomes visible after a row with a higher id is never fetched. Filed as
 [issue 1096](https://github.com/hherb/kastellan/issues/1096). It did no harm here; a lost `task.finalize` would make
 kbench record a finished task as `parked`, which scores `failed`.
+
+### What the pull request's first checks found
+
+The pull request (1097) was the first time GitHub ran anything of this tool.
+
+- **The 3.9 leg of `kbench-unit` failed in eight seconds without running a test.** `setup-python` has no Python 3.9
+  for Ubuntu 26.04, which `ubuntu-latest` now is. The leg names `ubuntu-24.04`, the newest image that has one; it
+  needs another source of 3.9 when that image is retired. With that, both legs ran the whole suite: 3.9.25 and the
+  runner's 3.14.4, read from the job logs.
+- **Code scanning said the mail progress line prints a password. It does not.** `localmail.setup` prints
+  `localmail <subcommand>: <seconds>`. The scanner followed the constant then called `_API_KEY`, which holds the name
+  the key is listed under, into the argument list and could not tell the first argument from the second. The
+  subcommand is now a parameter of its own and the constant is `_KEY_NAME`. Nothing that is printed changed.
+- **Code scanning said the tap writes headers from outside unchecked. Part of that was true.** Python's HTTP parser
+  hands a folded header value over with its line breaks in it (`'one\r\n two'`), and the tap wrote it out as it
+  came, to the daemon and to the model server. Only a fold arrives so (tried against the parser): of a line with
+  a bare carriage return in it the parser has already made two headers, which gives the sender nothing it could
+  not have sent as a header of its own. But a proxy must write spaces in place of a fold (RFC 7230, section
+  3.2.4), and `tap.one_line` now does, for names and values in both directions.
+- **`one_line` is two `replace` calls for a reason.** The scanner's rule knows one cure, a `replace` of the line
+  feed. A first version with a regular expression did the same work and left both alerts open.
+
+Four tests were added (607). These two commits were read by no second reader.
 
 ## What plan 3 must know
 
