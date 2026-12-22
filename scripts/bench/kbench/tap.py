@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import itertools
 import json
+import re
 import select
 import socket
 import sys
@@ -26,6 +27,19 @@ _START_WAIT_S = 20
 # These belong to one connection, of which the tap has two. All others pass as they are.
 _OF_THE_CONNECTION = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding",
                       "upgrade"}
+# A line break in a header value, with the blanks on either side of it.
+_FOLD = re.compile(r"[ \t]*[\r\n]+[ \t]*")
+
+
+def one_line(value: str) -> str:
+    """A header value with a space where it was folded onto a new line.
+
+    Python's HTTP parser hands a folded value over with its line breaks in it, and writing it out
+    again would put a line break inside a header line. RFC 7230 (section 3.2.4) tells a proxy to
+    write a space instead. After this no header the tap writes can hold a line break, whatever
+    the other side sent.
+    """
+    return _FOLD.sub(" ", value)
 
 
 def _split(url: str):
@@ -107,7 +121,7 @@ class _Tap(BaseHTTPRequestHandler):
         upstream.putrequest(self.command, self.path, skip_accept_encoding=True)  # it names the new Host
         for name, value in self.headers.items():
             if name.lower() not in _OF_THE_CONNECTION | {"host"}:
-                upstream.putheader(name, value)
+                upstream.putheader(name, one_line(value))
         upstream.endheaders(body or None)
         if self._daemon_left(upstream.sock):
             return  # closing `upstream` tells the model server to stop
@@ -116,7 +130,7 @@ class _Tap(BaseHTTPRequestHandler):
         self.send_response_only(answer.status, answer.reason)
         for name, value in answer.headers.items():
             if name.lower() not in _OF_THE_CONNECTION:
-                self.send_header(name, value)
+                self.send_header(name, one_line(value))
         if size is None:
             self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Connection", "close")

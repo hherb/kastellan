@@ -27,7 +27,7 @@ _HOST = "127.0.0.1"
 _PORT = 18743
 _ACCOUNT = "bench-archive"
 _ADMIN = "bench-admin"
-_API_KEY = "kastellan-bench"
+_KEY_NAME = "kastellan-bench"  # what localmail lists the API key under; the key itself is only in its file
 _FINISHED = "finished.json"
 _WORLD_KEY = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # What `search-status` must show at zero before the mailbox answers as it always will.
@@ -262,10 +262,11 @@ def setup(p, world_dir: Path, run, env: Mapping[str, str], cluster=None, say=pri
     config, token, ca = here / "config.toml", here / "mail-token", here / "tls" / "cert.pem"
     end = instance.MailEndpoint("https://{}:{}".format(_HOST, port(env)), token, ca)
 
-    def lm(*args: str, stdin: str = "") -> str:
+    def lm(subcommand: str, *args: str, stdin: str = "") -> str:
+        # The progress line names the subcommand alone, never one of its arguments or its input.
         began = time.monotonic()
-        out = call(p, config, env, run, *args, stdin=stdin)
-        say("localmail {}: {:.1f} s".format(args[0], time.monotonic() - began))
+        out = call(p, config, env, run, subcommand, *args, stdin=stdin)
+        say("localmail {}: {:.1f} s".format(subcommand, time.monotonic() - began))
         return out
 
     ensure_fastembed(p, env, say)
@@ -293,7 +294,7 @@ def setup(p, world_dir: Path, run, env: Mapping[str, str], cluster=None, say=pri
         _serve(p, config, env, ca)
         email = json.loads((world_dir / "facts.json").read_bytes())["me"]["email"]
         _archive_account(end.url, ca, password, email)
-        procs.replace_file(token, lm("add-api-key", _API_KEY, "--grant", _ACCOUNT).encode("ascii"), 0o600)
+        procs.replace_file(token, lm("add-api-key", _KEY_NAME, "--grant", _ACCOUNT).encode("ascii"), 0o600)
         for box in BOXES:
             counts = lm("import", str(world_dir / "mail" / (box + ".mbox")), "--account", _ACCOUNT,
                         "--kind", "mbox")
