@@ -61,6 +61,27 @@ class DateTest(unittest.TestCase):
                   "December 2026", "you 2 may go", "3 Decimal places", "1.14.12.2026"]:
             self.assertEqual(dates_in(s), set(), s)
 
+    def test_hyphenated_year_first_and_the_14th_forms(self):
+        for s in ["14-Dec-2026", "14-December-2026", "14\u2011Dec\u20112026", "14-12-2026", "2026/12/14",
+                  "December the 14th, 2026", "the 14th of December 2026", "| 14-Dec-2026 |"]:
+            self.assertEqual(dates_in(s), {(2026, 12, 14)}, s)
+        for s in ["December the 14th", "the 14th of December"]:
+            self.assertEqual(dates_in(s), {(None, 12, 14)}, s)
+        self.assertEqual(dates_in("14-12-2026 and 2026-12-14"), {(2026, 12, 14)})
+        self.assertEqual(dates_in("14/12/2026-20/12/2026"), {(2026, 12, 14), (2026, 12, 20)})
+        for s in ["12-14-2026", "31-Feb-2026", "14-Dec-26", "14-12-26", "in December the 3 invoices"]:
+            self.assertEqual(dates_in(s), set(), s)
+
+    def test_identifiers_and_file_names_are_not_dates(self):
+        for s in ["HB-22914", "QX7-KLM", "invoice-HB-22914.pdf", "bill-2026-12.pdf", "ticket-QX7-KLM.pdf"]:
+            self.assertEqual(dates_in(s), set(), s)
+
+    def test_a_decimal_comma_is_deliberately_unread(self):
+        self.assertNotIn(128437, amounts_in("1.284,37"))
+
+    def test_the_first_day_of_a_range_is_deliberately_unread(self):
+        self.assertEqual(dates_in("14-16 December 2026"), {(2026, 12, 16)})
+
     def test_states_a_date_without_a_year(self):
         due = Value("date", "2026-12-14")
         self.assertTrue(states("It is due on 14 December.", due))

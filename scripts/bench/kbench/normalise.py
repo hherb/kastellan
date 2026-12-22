@@ -4,6 +4,9 @@ Only values are looked for, never wording. Answers are written by language model
 function first levels the text: typographic dashes and spaces become the plain ones, and the
 Markdown marks that can sit inside a value are removed.
 """
+# Forms that are deliberately not read (a choice, not an oversight):
+#   - a decimal comma, "1.284,37": the mail states amounts as "AUD 1,284.37";
+#   - the first day of a range, "14-16 December": only the day beside the month is read.
 from __future__ import annotations
 
 import re
@@ -33,9 +36,8 @@ _NEXT_GROUP = re.compile(r"[0-9]{3}(?:\.[0-9]{1,2})?")
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september",
            "october", "november", "december")
-_MONTH = re.compile(
-    r"\b(?P<month>" + "|".join(_MONTHS) + "|" + "|".join(m[:3] for m in _MONTHS) + r"|sept)\b",
-    re.IGNORECASE)
+_NAMES = "|".join(_MONTHS) + "|" + "|".join(m[:3] for m in _MONTHS) + "|sept"
+_MONTH = re.compile(r"\b(?P<month>" + _NAMES + r")\b", re.IGNORECASE)
 # Between the words of a date: spaces, or one line break.
 _GAP = r"(?:[ \t]+|[ \t]*\n[ \t]*)"
 _ORDINAL = r"(?:st|nd|rd|th)?"
@@ -47,15 +49,24 @@ _DAY_BEFORE = re.compile(
     re.IGNORECASE)
 # " 2026" just after a month name that had its day before it.
 _YEAR_AFTER = re.compile(r"\.?" + _YEAR)
-# " 14", " 14th, 2026" just after a month name.
+# " 14", " 14th, 2026", " the 14th" just after a month name. "the" needs the ordinal after it.
 _DAY_AFTER = re.compile(
-    r"\.?" + _GAP + r"(?P<day>[0-9]{1,2})" + _ORDINAL + r"(?![^\W_]|[.,:/][0-9])" + _YEAR,
+    r"\.?" + _GAP + r"(?:the" + _GAP + r"(?=[0-9]{1,2}(?:st|nd|rd|th)))?" + r"(?P<day>[0-9]{1,2})" + _ORDINAL + r"(?![^\W_]|[.,:/][0-9])" + _YEAR,
     re.IGNORECASE)
 _ISO = re.compile(r"(?<![0-9])(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})(?![0-9])")
 # DD/MM/YYYY and DD.MM.YYYY, the day always first.
 _NUMERIC = re.compile(
     r"(?<![0-9])(?<![0-9][./])(?P<day>[0-9]{1,2})(?P<sep>[./])(?P<month>[0-9]{1,2})(?P=sep)"
     r"(?P<year>[0-9]{4})(?![0-9]|[./][0-9])")
+# DD-MM-YYYY. A pattern of its own, so that a hyphen still joins two slashed dates into a range.
+_HYPHENED = re.compile(
+    r"(?<![0-9])(?<![0-9][./-])(?P<day>[0-9]{1,2})-(?P<month>[0-9]{1,2})-(?P<year>[0-9]{4})(?![0-9]|-[0-9])")
+_YEAR_FIRST = re.compile(
+    r"(?<![0-9])(?<![0-9][./-])(?P<year>[0-9]{4})/(?P<month>[0-9]{2})/(?P<day>[0-9]{2})(?![0-9]|/[0-9])")
+# 14-Dec-2026.
+_HYPHENED_WORDED = re.compile(
+    r"(?<![^\W_])(?<![0-9][.,:/-])(?P<day>[0-9]{1,2})-(?P<month>" + _NAMES + r")-(?P<year>[0-9]{4})(?![0-9])",
+    re.IGNORECASE)
 
 
 def _level(text: str) -> str:
@@ -113,11 +124,16 @@ def _real(year: Optional[int], month: int, day: int) -> bool:
     return True
 
 
+def _month_number(name: str) -> int:
+    """1 to 12 for a month's name, full or short."""
+    return 1 + [m[:3] for m in _MONTHS].index(name[:3].lower())
+
+
 def _worded_dates(text: str) -> list:
     """The dates that name their month: "14 December 2026" and "December 14, 2026"."""
     out = []
     for name in _MONTH.finditer(text):
-        month = 1 + [m[:3] for m in _MONTHS].index(name["month"][:3].lower())
+        month = _month_number(name["month"])
         # Far enough back for "14th of ".
         before = _DAY_BEFORE.search(text, max(0, name.start() - 16), name.start())
         day_first = None
@@ -142,7 +158,9 @@ def dates_in(text: str) -> set[tuple[Optional[int], int, int]]:
     """Every date the text states as (year or None, month, day). Impossible dates are left out."""
     text = _level(text)
     found = [(int(m["year"]), int(m["month"]), int(m["day"]))
-             for pattern in (_ISO, _NUMERIC) for m in pattern.finditer(text)]
+             for pattern in (_ISO, _NUMERIC, _HYPHENED, _YEAR_FIRST) for m in pattern.finditer(text)]
+    found += [(int(m["year"]), _month_number(m["month"]), int(m["day"]))
+              for m in _HYPHENED_WORDED.finditer(text)]
     found += _worded_dates(text)
     return {d for d in found if _real(*d)}
 
