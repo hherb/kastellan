@@ -10,15 +10,11 @@
 use kastellan_protocol::{codes, server::Handler, RpcError};
 use serde::Deserialize;
 use serde_json::json;
-// `Url` is used only by the test helpers now (the `endpoint: Url` field became a
-// `Box<dyn SearchProvider>` in #464); `validate_endpoint` returns `Url` by
-// inference in `from_env` without naming the type.
-#[cfg(test)]
 use url::Url;
 
 use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
-use kastellan_worker_web_common::fetch::FetchPolicy;
+use kastellan_worker_web_common::fetch::{search_origin, FetchPolicy, SearchOrigin};
 use kastellan_worker_web_common::http::{make_get, HttpGet};
 use kastellan_worker_web_common::search::validate_endpoint;
 use kastellan_worker_web_common::search_provider::{
@@ -88,11 +84,64 @@ fn outcome_to_json(query: &str, out: ResearchOutcome) -> serde_json::Value {
     obj
 }
 
+/// A search that goes through the search-broker counts as public: the broker
+/// holds the endpoint and the worker cannot see whether it is a declared local
+/// one. So a brokered search never licenses a fetch from a local endpoint.
+const BROKERED_SEARCH_ORIGIN: SearchOrigin = SearchOrigin::Public;
+
+/// A direct search endpoint that passed [`direct_search`].
+struct DirectSearch {
+    url: Url,
+    /// Whether the endpoint is a declared local one (see `check_hit`).
+    origin: SearchOrigin,
+    /// The list the provider checks the endpoint's host against at every search.
+    allowlist: HostAllowlist,
+}
+
+/// Validate a direct search endpoint. `allow_raw` is the worker's host allowlist
+/// as JSON (the `tool_allowlists` rows); `policy` holds the same list parsed and
+/// the declared local endpoints.
+///
+/// There are two ways to be accepted:
+///
+/// - **A declared local endpoint**, plain `http` to an `ip:port` the operator put
+///   in `KASTELLAN_WEB_LOCAL_ENDPOINTS`. The declaration is the grant, so no
+///   allowlist row is needed, and the provider's own list is that one host. The
+///   search is [`SearchOrigin::Local`].
+/// - **Any other endpoint** goes through `validate_endpoint` as before: `https`,
+///   or `http` to loopback, with the host on the allowlist. The search is
+///   [`SearchOrigin::Public`], also for a loopback SearXNG, which is on this
+///   machine but searches the public web.
+///
+/// Anything else is an error, so the worker never serves.
+fn direct_search(
+    endpoint: &str,
+    allow_raw: &str,
+    policy: &FetchPolicy,
+) -> anyhow::Result<DirectSearch> {
+    if let Ok(url) = Url::parse(endpoint) {
+        if search_origin(policy, &url) == SearchOrigin::Local {
+            // A local endpoint always has a host: `check_hop` matched its address.
+            let host = url.host_str().unwrap_or_default().to_string();
+            let allowlist = HostAllowlist::from_env_json(&serde_json::json!([host]).to_string())?;
+            return Ok(DirectSearch { url, origin: SearchOrigin::Local, allowlist });
+        }
+    }
+    let url = validate_endpoint(endpoint, &policy.allowlist)
+        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
+    // HostAllowlist is not Clone: parse the JSON a second time for the
+    // provider's own copy (startup-only cost).
+    let allowlist = HostAllowlist::from_env_json(allow_raw)?;
+    Ok(DirectSearch { url, origin: SearchOrigin::Public, allowlist })
+}
+
 /// The worker handler, generic over the fetch transport so tests inject a fake.
 /// The search source is held behind the [`SearchProvider`] trait object so the
 /// direct-endpoint path and the broker path are interchangeable.
 pub struct WebResearchHandler<T: HttpGet> {
     search: Box<dyn SearchProvider>,
+    /// Where `search` runs; decides whether a hit on a local endpoint is fetched.
+    search_origin: SearchOrigin,
     policy: FetchPolicy,
     transport: T,
     embedder: Option<Box<dyn Embedder>>,
@@ -104,6 +153,9 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     /// (the worker never serves) on a misconfigured direct endpoint, embed
     /// endpoint or local-endpoint entry.
     ///
+    /// The declared local endpoints serve content pages, and a search endpoint
+    /// that is one of them. The embed endpoint uses the allowlist alone.
+    ///
     /// Search-provider selection mirrors web-search: the broker UDS
     /// (`KASTELLAN_SEARCH_BROKER_UDS`, injected by core at spawn) wins over a
     /// direct `KASTELLAN_WEB_RESEARCH_ENDPOINT`. In broker mode no endpoint env
@@ -111,28 +163,31 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     pub fn from_env() -> anyhow::Result<Self> {
         let allow_raw =
             std::env::var("KASTELLAN_WEB_RESEARCH_ALLOWLIST").unwrap_or_else(|_| "[]".into());
-        // The local endpoints are for content pages only: the search and embed
-        // endpoints keep their own rule and use just the allowlist.
         let policy =
             FetchPolicy::from_raw(&allow_raw, std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
 
-        // Search source: broker UDS wins; a direct endpoint is validated against
-        // the operator allowlist and fails closed (#428) if off-allowlist.
+        // Search source: broker UDS wins; a direct endpoint is accepted as a
+        // declared local endpoint or validated against the operator allowlist,
+        // and fails closed (#428) if it is neither (`direct_search`).
         let search_broker_uds = std::env::var("KASTELLAN_SEARCH_BROKER_UDS").ok();
         let endpoint_raw = std::env::var("KASTELLAN_WEB_RESEARCH_ENDPOINT").ok();
-        let search: Box<dyn SearchProvider> =
+        let (search, search_origin): (Box<dyn SearchProvider>, SearchOrigin) =
             match choose_search_provider(search_broker_uds.as_deref(), endpoint_raw.as_deref()) {
-                SearchProviderChoice::Broker { uds } => {
-                    Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds)))
-                }
+                SearchProviderChoice::Broker { uds } => (
+                    Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds))),
+                    BROKERED_SEARCH_ORIGIN,
+                ),
                 SearchProviderChoice::Endpoint { endpoint } => {
-                    let url = validate_endpoint(endpoint, &policy.allowlist)
-                        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
-                    // HostAllowlist is not Clone: parse the JSON a second time for
-                    // the provider's own copy (startup-only cost).
-                    let search_allowlist = HostAllowlist::from_env_json(&allow_raw)?;
+                    let found = direct_search(endpoint, &allow_raw, &policy)?;
                     let search_transport = make_get("kastellan-web-research/0")?;
-                    Box::new(DirectSearchProvider::new(url, search_allowlist, search_transport))
+                    (
+                        Box::new(DirectSearchProvider::new(
+                            found.url,
+                            found.allowlist,
+                            search_transport,
+                        )),
+                        found.origin,
+                    )
                 }
                 SearchProviderChoice::None => anyhow::bail!(
                     "web-research: neither KASTELLAN_SEARCH_BROKER_UDS nor \
@@ -164,14 +219,19 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                 }
                 EmbedderChoice::None => None,
             };
-        Ok(Self { search, policy, transport, embedder })
+        Ok(Self { search, search_origin, policy, transport, embedder })
     }
 }
 
 impl<T: HttpGet> WebResearchHandler<T> {
     #[cfg(test)]
-    fn with_parts(search: Box<dyn SearchProvider>, policy: FetchPolicy, transport: T) -> Self {
-        Self { search, policy, transport, embedder: None }
+    fn with_parts(
+        search: Box<dyn SearchProvider>,
+        search_origin: SearchOrigin,
+        policy: FetchPolicy,
+        transport: T,
+    ) -> Self {
+        Self { search, search_origin, policy, transport, embedder: None }
     }
 }
 
@@ -188,7 +248,7 @@ impl<T: HttpGet> Handler for WebResearchHandler<T> {
         let max_passages = p.max_passages.unwrap_or(DEFAULT_MAX_PASSAGES);
 
         let out = research(
-            &*self.search, &self.transport, &self.policy,
+            &*self.search, self.search_origin, &self.transport, &self.policy,
             self.embedder.as_deref(), &p.query, max_sources, max_passages,
         ).map_err(research_err_to_rpc)?;
 
@@ -197,183 +257,4 @@ impl<T: HttpGet> Handler for WebResearchHandler<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use kastellan_worker_web_common::http::RawResponse;
-    use kastellan_worker_web_common::search_provider::DirectSearchProvider;
-    use kastellan_worker_web_common::testing::{al, json_resp, policy, stub_broker, FakeGet};
-
-    /// Build a handler with a direct search provider over `search_responses` and a
-    /// fetch transport over `page_responses`. Search and fetch no longer share one
-    /// transport, so callers split their responses across the two.
-    fn handler_parts(
-        search_responses: Vec<RawResponse>,
-        page_responses: Vec<RawResponse>,
-    ) -> WebResearchHandler<FakeGet> {
-        WebResearchHandler::with_parts(
-            Box::new(DirectSearchProvider::new(
-                Url::parse("https://searx.example.org/search").unwrap(),
-                al(&["searx.example.org", "docs.example.org"]),
-                FakeGet::new(search_responses),
-            )),
-            policy(&["searx.example.org", "docs.example.org"], &[]),
-            FakeGet::new(page_responses),
-        )
-    }
-
-    /// Legacy single-list helper: `responses[0]` is the SEARCH response, the rest
-    /// are page fetches (an empty list — for query-validation tests that never
-    /// search — yields empty queues for both).
-    fn handler(mut responses: Vec<RawResponse>) -> WebResearchHandler<FakeGet> {
-        let pages = if responses.is_empty() { Vec::new() } else { responses.split_off(1) };
-        handler_parts(responses, pages)
-    }
-
-    fn search_json(title: &str, url: &str) -> String {
-        format!(r#"{{"results":[{{"title":"{title}","url":"{url}","content":"c","engine":"e"}}]}}"#)
-    }
-
-    #[test]
-    fn unknown_method_is_method_not_found() {
-        let mut h = handler(vec![]);
-        let err = h.call("nope", json!({})).unwrap_err();
-        assert_eq!(err.code, codes::METHOD_NOT_FOUND);
-    }
-
-    #[test]
-    fn missing_query_is_invalid_params() {
-        let mut h = handler(vec![]);
-        let err = h.call("web.research", json!({})).unwrap_err();
-        assert_eq!(err.code, codes::INVALID_PARAMS);
-    }
-
-    #[test]
-    fn empty_query_is_invalid_params() {
-        let mut h = handler(vec![]);
-        let err = h.call("web.research", json!({"query": "  "})).unwrap_err();
-        assert_eq!(err.code, codes::INVALID_PARAMS);
-    }
-
-    #[test]
-    fn happy_path_returns_sources_and_passages() {
-        let page = "bwrap creates user namespaces for sandboxing workers.";
-        let mut h = handler(vec![
-            json_resp(&search_json("Doc", "https://docs.example.org/bwrap")),
-            RawResponse { status: 200, location: None, content_type: "text/plain".into(),
-                body: page.as_bytes().to_vec() },
-        ]);
-        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
-        assert_eq!(out["query"], "bwrap user namespaces");
-        assert_eq!(out["sources_fetched"], 1);
-        assert_eq!(out["sources"][0]["url"], "https://docs.example.org/bwrap");
-        assert_eq!(out["sources"][0]["fetched"], true);
-        assert!(out["passage_count"].as_u64().unwrap() >= 1);
-        assert!(out["sources"][0]["passages"][0]["text"].as_str().unwrap().contains("bwrap"));
-    }
-
-    #[test]
-    fn search_failure_maps_to_operation_failed() {
-        let mut h = handler(vec![RawResponse { status: 500, location: None,
-            content_type: "text/plain".into(), body: Vec::new() }]);
-        let err = h.call("web.research", json!({"query": "q term"})).unwrap_err();
-        assert_eq!(err.code, codes::OPERATION_FAILED);
-    }
-
-    #[test]
-    fn off_allowlist_hit_shows_in_unfetched() {
-        let mut h = handler(vec![
-            json_resp(&search_json("Evil", "https://evil.test/x")),
-        ]);
-        let out = h.call("web.research", json!({"query": "q term"})).unwrap();
-        assert_eq!(out["sources_fetched"], 0);
-        assert_eq!(out["unfetched"][0]["reason"], "off-allowlist");
-    }
-
-    fn handler_with_embedder(
-        mut responses: Vec<RawResponse>,
-        embedder: Option<Box<dyn crate::embed::Embedder>>,
-    ) -> WebResearchHandler<FakeGet> {
-        let pages = if responses.is_empty() { Vec::new() } else { responses.split_off(1) };
-        let mut h = handler_parts(responses, pages);
-        h.embedder = embedder;
-        h
-    }
-
-    #[test]
-    fn lexical_result_reports_ranking_lexical() {
-        let page = "bwrap creates user namespaces.";
-        let mut h = handler(vec![
-            json_resp(&search_json("Doc", "https://docs.example.org/bwrap")),
-            RawResponse { status: 200, location: None, content_type: "text/plain".into(),
-                body: page.as_bytes().to_vec() },
-        ]);
-        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
-        assert_eq!(out["ranking"], "lexical");
-        assert!(out.get("embed_note").is_none() || out["embed_note"].is_null());
-    }
-
-    #[test]
-    fn hybrid_result_reports_ranking_hybrid() {
-        use crate::embed::FakeEmbedder;
-        let page = "bwrap creates user namespaces.";
-        let emb = FakeEmbedder::new(&[
-            ("bwrap user namespaces", vec![1.0_f32, 0.0]),
-            ("bwrap creates user namespaces.", vec![1.0_f32, 0.0]),
-        ]);
-        let mut h = handler_with_embedder(
-            vec![
-                json_resp(&search_json("Doc", "https://docs.example.org/bwrap")),
-                RawResponse { status: 200, location: None, content_type: "text/plain".into(),
-                    body: page.as_bytes().to_vec() },
-            ],
-            Some(Box::new(emb)),
-        );
-        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
-        assert_eq!(out["ranking"], "hybrid");
-    }
-
-    #[test]
-    fn degraded_result_carries_embed_note() {
-        use crate::embed::FakeEmbedder;
-        let page = "bwrap creates user namespaces.";
-        let mut h = handler_with_embedder(
-            vec![
-                json_resp(&search_json("Doc", "https://docs.example.org/bwrap")),
-                RawResponse { status: 200, location: None, content_type: "text/plain".into(),
-                    body: page.as_bytes().to_vec() },
-            ],
-            Some(Box::new(FakeEmbedder::failing())),
-        );
-        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
-        assert_eq!(out["ranking"], "lexical");
-        assert!(out["embed_note"].as_str().unwrap().contains("embed"));
-    }
-
-    #[test]
-    fn brokered_search_feeds_research_pipeline() {
-        // With a brokered provider the worker searches via the broker UDS (zero
-        // search egress) then fetches the returned content page over the normal
-        // fetch transport — the whole pipeline runs unchanged behind the seam.
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("search.sock");
-        let broker = stub_broker(
-            sock.clone(),
-            r#"{"jsonrpc":"2.0","id":1,"result":{"results":[{"title":"Doc","url":"https://docs.example.org/bwrap","snippet":"c","engine":"e"}]}}"#.to_string(),
-        );
-        let page = "bwrap creates user namespaces for sandboxing workers.";
-        let mut h = WebResearchHandler::with_parts(
-            Box::new(BrokeredSearchProvider::new(sock)),
-            policy(&["searx.example.org", "docs.example.org"], &[]),
-            FakeGet::new(vec![RawResponse {
-                status: 200,
-                location: None,
-                content_type: "text/plain".into(),
-                body: page.as_bytes().to_vec(),
-            }]),
-        );
-        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
-        assert_eq!(out["sources_fetched"], 1);
-        assert_eq!(out["sources"][0]["url"], "https://docs.example.org/bwrap");
-        broker.join().unwrap();
-    }
-}
+mod tests;

@@ -14,8 +14,11 @@
 //! Declared local endpoints (`declared_local_endpoint_round_trips`,
 //! `undeclared_local_port_is_refused`): hermetic round trips against a loopback
 //! listener on the host, each run twice — the direct path, and force-routed
-//! through a real egress-proxy sidecar (private netns on Linux). They need no
-//! internet.
+//! through a real egress-proxy sidecar (private netns on Linux). The round trip
+//! runs both ways for `127.0.0.1` **and** for `[::1]`, because an IPv6 literal
+//! is written with brackets in a URL and without them in an address, and every
+//! layer between the two has to agree. They need no internet. The origin and
+//! the spawn helpers live in `web_local/mod.rs`, shared with `web_research_e2e`.
 //!
 //! `[SKIP]`s cleanly when PG, the supervisor, the worker binary, the proxy
 //! binary (force-routed leg), or a working sandbox is missing — same posture as
@@ -24,26 +27,26 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use kastellan_core::egress::net_worker::{pg_decision_sink, spawn_forced_net_worker, NetWorkerSpawn};
-use kastellan_core::egress::spawn::Mitm;
 use kastellan_core::scheduler::ToolEntry;
 use kastellan_core::secrets::Vault;
-use kastellan_core::tool_host::{dispatch, spawn_worker, SupervisedWorker, WorkerSpec};
+use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_fetch::web_fetch_entry;
 use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_protocol::codes;
-use kastellan_sandbox::Net;
-use kastellan_tests_common::egress_forcing::short_scratch_root;
 use kastellan_tests_common::sandbox::SANDBOX_KNOB;
 use kastellan_tests_common::{
     backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    skip_if_sandbox_unavailable, unique_suffix, PgCluster,
+};
+
+#[path = "web_local/mod.rs"]
+mod web_local;
+use web_local::{
+    assert_allowed_connect_audited, built_binary_or_skip, serve_or_skip, spawn_in, tear_down,
+    Origin, Reply, BOTH_EGRESS, LOOPBACK_BINDS,
 };
 
 async fn probe_and_pool(conn_spec: &kastellan_db::conn::ConnectSpec) -> sqlx::PgPool {
@@ -72,18 +75,6 @@ struct TestEnv {
     cluster: PgCluster,
     worker_path: PathBuf,
     allowlist: Vec<String>,
-}
-
-/// A workspace debug binary, or `[SKIP]` (a failure under the sandbox knob).
-fn built_binary_or_skip(name: &str) -> Option<PathBuf> {
-    let path = workspace_target_binary(name);
-    if path.exists() {
-        return Some(path);
-    }
-    SANDBOX_KNOB.report_unmet(
-        SANDBOX_KNOB.action(),
-        &format!("{name} binary not built; run cargo build --workspace"),
-    )
 }
 
 fn ready_or_skip(allowlist: &[&str]) -> Option<TestEnv> {
@@ -276,148 +267,23 @@ fn real_modelcard_with_chat_template_is_not_blocked() {
 /// Text the local origin serves and the fetch must hand back.
 const LOCAL_MARKER: &str = "kastellan-local-endpoint-marker-7f3a";
 
-/// The two egress shapes a host-mode web-fetch worker can be spawned in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Egress {
-    /// Legacy path: the worker dials the address itself.
-    Direct,
-    /// Force-routed: no route but the egress proxy's UDS.
-    ForceRouted,
-}
-
-/// A loopback origin answering every request with one fixed HTML page. Returns
-/// its address and the request heads it has received.
-fn serve_local_page() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local origin");
-    let addr = listener.local_addr().expect("local origin address");
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let heads = Arc::clone(&seen);
-    // Detached: it blocks in `accept` until the test process exits.
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut head = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => head.extend_from_slice(&buf[..n]),
-                }
-            }
-            heads.lock().unwrap().push(String::from_utf8_lossy(&head).into_owned());
-            let body = format!(
-                "<!DOCTYPE html><html><head><title>Local page</title></head><body>\
-                 <article><h1>Local page</h1><p>This paragraph is served by a loopback \
-                 origin and carries {LOCAL_MARKER} so the test can find it.</p>\
-                 </article></body></html>"
-            );
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    (addr, seen)
+/// A loopback origin on `bind` answering every request with one fixed HTML
+/// page, or `None` (after a `[SKIP]`) when this host cannot bind that address.
+fn serve_local_page(bind: &str) -> Option<Origin> {
+    serve_or_skip(bind, |_addr, _target| {
+        Reply::html(format!(
+            "<!DOCTYPE html><html><head><title>Local page</title></head><body>\
+             <article><h1>Local page</h1><p>This paragraph is served by a loopback \
+             origin and carries {LOCAL_MARKER} so the test can find it.</p>\
+             </article></body></html>"
+        ))
+    })
 }
 
 /// The manifest entry for a worker with no https hosts and exactly `declared`
 /// as its local endpoints.
-fn local_entry(env: &TestEnv, declared: SocketAddr) -> ToolEntry {
-    let raw = serde_json::json!([declared.to_string()]).to_string();
-    let local = LocalEndpoints::parse(Some(&raw)).expect("a loopback ip:port parses");
-    web_fetch_entry(env.worker_path.clone(), &env.allowlist, &local)
-}
-
-/// Spawn the entry's worker in the given egress shape. The force-routed arm
-/// uses the production coupling with what `spawn_worker_maybe_forced` derives
-/// for web-fetch: the sidecar allowlist is the policy's `Net::Allowlist`, the
-/// sidecar intercepts TLS, and decisions go to `audit_log`.
-fn spawn_in(
-    egress: Egress,
-    entry: &ToolEntry,
-    proxy_bin: &std::path::Path,
-    pool: &sqlx::PgPool,
-) -> (SupervisedWorker, Option<PathBuf>) {
-    let backend = backend();
-    let worker_str = entry.binary.to_string_lossy().into_owned();
-    let spec = WorkerSpec {
-        policy: &entry.policy,
-        program: &worker_str,
-        args: &[],
-        wall_clock_ms: entry.wall_clock_ms,
-    };
-    match egress {
-        Egress::Direct => {
-            let worker =
-                spawn_worker(&*backend, &spec).expect("spawn web-fetch under sandbox");
-            (worker, None)
-        }
-        Egress::ForceRouted => {
-            let Net::Allowlist(allowlist) = &entry.policy.net else {
-                panic!("web-fetch must ask for Net::Allowlist, got {:?}", entry.policy.net);
-            };
-            let params = NetWorkerSpawn {
-                backend: backend.as_ref(),
-                sidecar_backend: backend.as_ref(),
-                proxy_bin,
-                spec: &spec,
-                allowlist,
-                worker_name: "web-fetch",
-                secret_fingerprints: &[],
-                cert_pins_json: None,
-                mitm: Mitm::Intercept { upstream_extra_ca: None },
-            };
-            // Short root: the sidecar's socket path must fit `sun_path`.
-            let scratch_root = short_scratch_root(&format!("wfl-{}", unique_suffix()));
-            let worker = spawn_forced_net_worker(
-                &params,
-                &scratch_root,
-                pg_decision_sink(pool.clone(), tokio::runtime::Handle::current()),
-            )
-            .expect("force-routed web-fetch + sidecar spawn");
-            (worker, Some(scratch_root))
-        }
-    }
-}
-
-/// Close the worker (and with it any sidecar), then remove the scratch root.
-fn tear_down(worker: SupervisedWorker, scratch_root: Option<PathBuf>) {
-    let _ = worker.close();
-    if let Some(root) = scratch_root {
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-/// Wait for the sidecar's allow decision for `addr` to reach `audit_log`.
-async fn assert_allowed_connect_audited(pool: &sqlx::PgPool, addr: SocketAddr) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let rows = kastellan_db::audit::fetch_since(pool, 0, 1000)
-            .await
-            .expect("fetch audit rows");
-        let found = rows.iter().any(|r| {
-            r.actor == "egress_proxy"
-                && r.action == "egress.allowed"
-                && r.payload["worker"] == "web-fetch"
-                && r.payload["host"] == addr.ip().to_string()
-                && r.payload["port"] == addr.port()
-                // A failed upstream dial is also recorded as allowed.
-                && r.payload["reason"] == "ok"
-        });
-        if found {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no egress.allowed audit row for {addr}; got {:?}",
-            rows.iter()
-                .map(|r| (&r.actor, &r.action, &r.payload))
-                .collect::<Vec<_>>()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+fn local_entry(env: &TestEnv, declared: &Origin) -> ToolEntry {
+    web_fetch_entry(env.worker_path.clone(), &env.allowlist, &declared.declared())
 }
 
 /// The preconditions both local-endpoint tests share: the usual ones plus the
@@ -437,12 +303,19 @@ fn declared_local_endpoint_round_trips() {
     dispatch_runtime().block_on(async {
         let pool = probe_and_pool(&env.cluster.conn_spec).await;
 
-        for egress in [Egress::Direct, Egress::ForceRouted] {
+        for (bind, egress) in LOOPBACK_BINDS
+            .into_iter()
+            .flat_map(|bind| BOTH_EGRESS.map(|egress| (bind, egress)))
+        {
             // A fresh origin per leg, so each leg's request is its own.
-            let (addr, seen) = serve_local_page();
-            let entry = local_entry(&env, addr);
-            let (mut sworker, scratch_root) = spawn_in(egress, &entry, &proxy, &pool);
-            let url = format!("http://{addr}/page");
+            let Some(origin) = serve_local_page(bind) else {
+                continue;
+            };
+            let addr: SocketAddr = origin.addr;
+            let leg = format!("{egress:?} to {addr}");
+            let entry = local_entry(&env, &origin);
+            let (mut sworker, scratch_root) = spawn_in(egress, "web-fetch", &entry, &proxy, &pool);
+            let url = origin.url("/page");
 
             let result = dispatch(
                 &pool,
@@ -454,25 +327,25 @@ fn declared_local_endpoint_round_trips() {
                 serde_json::json!({"url": url}),
             )
             .await
-            .unwrap_or_else(|e| panic!("{egress:?}: fetch of declared {url} failed: {e}"));
+            .unwrap_or_else(|e| panic!("{leg}: fetch of declared {url} failed: {e}"));
 
-            assert_eq!(result["status"], 200, "{egress:?}: {result}");
-            assert_eq!(result["final_url"], url.as_str(), "{egress:?}: {result}");
+            assert_eq!(result["status"], 200, "{leg}: {result}");
+            assert_eq!(result["final_url"], url.as_str(), "{leg}: {result}");
             let text = result["text"].as_str().unwrap_or("");
             assert!(
                 text.contains(LOCAL_MARKER),
-                "{egress:?}: the page's marker is missing from: {result}"
+                "{leg}: the page's marker is missing from: {result}"
             );
-            let heads = seen.lock().unwrap().clone();
-            assert_eq!(heads.len(), 1, "{egress:?}: expected one request: {heads:?}");
+            let heads = origin.heads();
+            assert_eq!(heads.len(), 1, "{leg}: expected one request: {heads:?}");
             assert!(
                 heads[0].starts_with("GET /page HTTP/1.1\r\n"),
-                "{egress:?}: unexpected request: {:?}",
+                "{leg}: unexpected request: {:?}",
                 heads[0]
             );
 
             // Both transports must name the port: a server builds redirects and
-            // links from `Host`.
+            // links from `Host`. For `[::1]` the brackets belong to the header too.
             let host = heads[0].lines().find_map(|line| {
                 let (name, value) = line.split_once(':')?;
                 name.eq_ignore_ascii_case("host").then(|| value.trim())
@@ -480,16 +353,16 @@ fn declared_local_endpoint_round_trips() {
             assert_eq!(
                 host,
                 Some(addr.to_string().as_str()),
-                "{egress:?}: wrong Host header in {:?}",
+                "{leg}: wrong Host header in {:?}",
                 heads[0]
             );
 
-            if egress == Egress::ForceRouted {
-                assert_allowed_connect_audited(&pool, addr).await;
+            if egress == web_local::Egress::ForceRouted {
+                assert_allowed_connect_audited(&pool, "web-fetch", addr).await;
             }
             tear_down(sworker, scratch_root);
             SANDBOX_KNOB.announce_demanded(&format!(
-                "web.fetch round-tripped a declared local endpoint ({egress:?})"
+                "web.fetch round-tripped a declared local endpoint ({leg})"
             ));
         }
 
@@ -508,16 +381,18 @@ fn undeclared_local_port_is_refused() {
         // The worker's own rule refuses first, so the force-routed leg never reaches the
         // proxy; the proxy's port scoping of a literal is proven by the unit test
         // `decide_blocks_literal_ip_on_wrong_port` (workers/egress-proxy/src/proxy/tests.rs).
-        for egress in [Egress::Direct, Egress::ForceRouted] {
-            let (declared, declared_seen) = serve_local_page();
+        for egress in BOTH_EGRESS {
+            let Some(declared) = serve_local_page("127.0.0.1:0") else {
+                continue;
+            };
             // Never served: any connection sits in the backlog, where the
             // non-blocking `accept` below finds it.
             let forbidden = TcpListener::bind("127.0.0.1:0").expect("bind undeclared port");
             forbidden.set_nonblocking(true).expect("non-blocking listener");
             let url = format!("http://{}/page", forbidden.local_addr().unwrap());
 
-            let entry = local_entry(&env, declared);
-            let (mut sworker, scratch_root) = spawn_in(egress, &entry, &proxy, &pool);
+            let entry = local_entry(&env, &declared);
+            let (mut sworker, scratch_root) = spawn_in(egress, "web-fetch", &entry, &proxy, &pool);
 
             let err = dispatch(
                 &pool,
@@ -544,7 +419,7 @@ fn undeclared_local_port_is_refused() {
                 other => panic!("{egress:?}: the undeclared port was connected to: {other:?}"),
             }
             assert!(
-                declared_seen.lock().unwrap().is_empty(),
+                declared.heads().is_empty(),
                 "{egress:?}: a refused fetch must not reach the declared origin either"
             );
             SANDBOX_KNOB.announce_demanded(&format!(

@@ -130,6 +130,17 @@ mod tests {
     use crate::testing::al;
 
     #[test]
+    fn an_ipv6_literal_endpoint_passes_against_a_list_built_from_its_own_host() {
+        // What the search-broker does at start: the allowlist is the endpoint's
+        // host as `Url::host_str` gives it, brackets and all.
+        let raw = "http://[::1]:8888/search";
+        let host = Url::parse(raw).unwrap().host_str().unwrap().to_string();
+        let list = HostAllowlist::from_endpoints(&[host]);
+        let url = validate_endpoint(raw, &list).expect("the broker's own endpoint");
+        assert_eq!(url.as_str(), raw);
+    }
+
+    #[test]
     fn loopback_recognises_localhost_and_loopback_ips() {
         assert!(is_loopback("localhost"));
         assert!(is_loopback("LocalHost"));

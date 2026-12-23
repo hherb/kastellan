@@ -40,7 +40,7 @@ enum HostMatch {
 }
 
 impl HostMatch {
-    /// `host` must already be trimmed + lowercased.
+    /// `host` must already be in the form [`canonical`] gives.
     fn matches(&self, host: &str) -> bool {
         match self {
             HostMatch::Exact(x) => host == x,
@@ -49,10 +49,30 @@ impl HostMatch {
     }
 }
 
+/// The one form a host is compared in: trimmed, lowercased, and an IPv6 literal
+/// as `Ipv6Addr` prints it, without brackets (`[::1]`, `::1` and
+/// `[0:0:0:0:0:0:0:1]` are all `::1`).
+///
+/// The sides of a comparison write an IPv6 literal differently: `Url::host_str`
+/// puts it in brackets, a split `CONNECT` target has none, and an operator may
+/// write either. Without one form, a list built from `[::1]` did not match a
+/// question about `[::1]` (the search-broker refused such an endpoint).
+///
+/// Brackets are taken off only around an address. Around anything else they stay
+/// part of the token, so `[example.com]` never matches the host `example.com`.
+fn canonical(host: &str) -> String {
+    let h = host.trim().to_lowercase();
+    let inner = h.strip_prefix('[').and_then(|rest| rest.strip_suffix(']'));
+    match inner.unwrap_or(&h).parse::<std::net::Ipv6Addr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => h,
+    }
+}
+
 /// Parse a bare host token into a [`HostMatch`]. Returns `None` for empty or
 /// lone-dot tokens (which are skipped).
 fn parse_host(token: &str) -> Option<HostMatch> {
-    let e = token.trim().to_lowercase();
+    let e = canonical(token);
     if e.is_empty() {
         return None;
     }
@@ -135,14 +155,14 @@ impl HostAllowlist {
     /// True iff `host` is permitted by any rule, **ignoring port**. Kept for
     /// back-compat and the literal-IP carve-out.
     pub fn is_allowed(&self, host: &str) -> bool {
-        let h = host.trim().to_lowercase();
+        let h = canonical(host);
         self.rules.iter().any(|r| r.matcher.matches(&h))
     }
 
     /// True iff some rule permits `host` on `port`: the host matches AND the
     /// rule is either port-unconstrained (bare host) or names exactly `port`.
     pub fn is_allowed_endpoint(&self, host: &str, port: u16) -> bool {
-        let h = host.trim().to_lowercase();
+        let h = canonical(host);
         self.rules.iter().any(|r| {
             r.matcher.matches(&h)
                 && match r.port {
@@ -157,7 +177,7 @@ impl HostAllowlist {
     /// port-unconstrained grant in the audit trail instead of letting the
     /// weaker grant pass silently. `false` when no rule matches.
     pub fn is_port_scoped(&self, host: &str) -> bool {
-        let h = host.trim().to_lowercase();
+        let h = canonical(host);
         let mut matched = false;
         for r in &self.rules {
             if r.matcher.matches(&h) {
@@ -328,5 +348,30 @@ mod tests {
             !al.is_allowed("api.example.com"),
             "host-only check must not match the host either — it's a dead rule"
         );
+    }
+
+    #[test]
+    fn a_bracketed_ipv6_literal_matches_however_either_side_writes_it() {
+        // `Url::host_str` gives an IPv6 literal in brackets, a CONNECT line is
+        // split without them, and an operator may write either. The
+        // search-broker builds its list with `from_endpoints` from the bracketed
+        // form and then asks about the bracketed form; before this was levelled
+        // the list held `::1`, the question was `[::1]`, and the broker refused
+        // an IPv6 literal endpoint.
+        for list in [eps(&["[::1]"]), eps(&["::1"]), al(&["[::1]"]), al(&["::1"])] {
+            assert!(list.is_allowed("[::1]"));
+            assert!(list.is_allowed("::1"));
+            assert!(list.is_allowed("[0:0:0:0:0:0:0:1]"), "one address, written in full");
+            assert!(!list.is_allowed("[::2]"));
+        }
+        let scoped = eps(&["[::1]:8888"]);
+        assert!(scoped.is_allowed_endpoint("[::1]", 8888));
+        assert!(scoped.is_allowed_endpoint("::1", 8888));
+        assert!(!scoped.is_allowed_endpoint("[::1]", 8889));
+        assert!(scoped.is_port_scoped("[::1]"));
+        // Brackets mean an address. Around a name they are part of the token,
+        // which then matches no real host.
+        assert!(!al(&["[example.com]"]).is_allowed("example.com"));
+        assert!(!al(&["example.com"]).is_allowed("[example.com]"));
     }
 }

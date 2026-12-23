@@ -206,6 +206,18 @@ enforces the declaration depends on force-routing:
   reached only as the first URL of a fetch or by a redirect from a local
   endpoint: a redirect from a public (`https`, allowlisted) hop to a declared
   endpoint is refused before the endpoint is requested.
+- **Always, for a search hit** (`web.research`): a hit that names a declared
+  endpoint is fetched only when the search itself ran on a declared endpoint,
+  that is, when `KASTELLAN_WEB_RESEARCH_ENDPOINT` is plain `http` to a declared
+  `ip:port` (`check_hit` in
+  [`workers/web-common/src/fetch.rs`](../workers/web-common/src/fetch.rs)).
+  From any other search the hit is listed in `unfetched` with the reason
+  `refused: local endpoint … named by a search that is not a declared local
+  endpoint`, and the endpoint is not requested. A search that runs through the
+  search-broker counts as public, wherever the broker's upstream is: the worker
+  cannot see that address. A search endpoint that is a declared endpoint needs
+  no `tool_allowlists` row, because the declaration is the operator's consent
+  to reach it.
 - **Under force-routing, additionally:** the worker's sandbox gives it no network
   route of its own (kernel-enforced, slice #2), and the egress proxy admits only
   the exact declared literal `ip:port`, through the carve-out of slice #1, and
@@ -224,10 +236,16 @@ Fetched text passes the injection screen like any page. `browser-driver` and
 **Residual risk.** A declared local service is trusted as much as an allowlisted
 website: its text reaches the planner (after the injection screen). The
 operator does not choose the path and query requested there. The agent does, and
-web content can influence it, and a search result that names a declared endpoint
-is fetched by `web.research` without a further planner decision, at whatever path
-and query it carries. A service on which a `GET` has side effects must therefore
-not be declared. The redirect rule above is the worker's own and does not bind a
+web content can influence it: the planner may call `web.fetch` on a local URL it
+read on a public page. A public search can no longer do this on its own, because
+of the search-hit rule above. What the rule leaves open is a **declared search
+service**: its hits are followed to every declared endpoint, at whatever path and
+query they carry, without a further planner decision. Declaring a search
+endpoint therefore states that its results are local. A SearXNG that returns
+public results must not be declared, even though it listens on loopback; declared,
+it would put every other declared endpoint back within reach of a public search
+result. A service on which a `GET` has side effects must not be declared either.
+The redirect rule and the search-hit rule are the worker's own and do not bind a
 compromised worker. The proxy tunnels plain-`http` traffic without
 inspecting it, so the credential-leak scan and SPKI pinning do not apply to
 these requests, and a *compromised* web worker can send arbitrary bytes to a
@@ -356,6 +374,7 @@ Already shipped:
 - `sandbox/tests/linux_smoke.rs::worker_with_low_mem_max_is_oom_killed` — a worker that allocates 256 MiB under `MemoryMax=32M` is OOM-killed by the kernel. Closes the cgroup-resource layer.
 - `web-fetch` attempts a non-allowlisted host → blocked at the egress proxy boundary (`workers/egress-proxy` `decide_blocks_off_allowlist` / `handle_conn_reports_block_for_off_allowlist`), with the worker's own layer-2 refusal pinned by `core/tests/web_fetch_e2e.rs::host_outside_allowlist_is_denied`.
 - `web-fetch` attempts an undeclared port on the address of a declared local endpoint → refused by the worker's own rule, with and without force-routing (`core/tests/web_fetch_e2e.rs::undeclared_local_port_is_refused`; neither leg reaches the proxy). Port scoping of a literal at the proxy itself is pinned by the `workers/egress-proxy` unit test `decide_blocks_literal_ip_on_wrong_port`.
+- `web-research` is handed a search hit that names a declared local endpoint by a search that is not one → listed `unfetched`, the endpoint never requested (`workers/web-research` unit test `a_local_hit_from_a_public_search_is_unfetched_and_never_requested`; the rule itself is `workers/web-common` `a_local_hit_is_allowed_only_from_a_local_search`, and `a_brokered_search_is_public` pins the broker case). The allowing half runs end to end on `[::1]`, with and without force-routing, in `core/tests/web_research_e2e.rs::a_local_search_and_its_pages_round_trip_without_a_row`, which also shows a hit on an undeclared local port is never connected to.
 
 ### Memory-write injection: the agent-raised L1 path
 

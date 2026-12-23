@@ -31,8 +31,20 @@
 //! successfully through the jail. Run with `--ignored` after standing up both
 //! SearxNG and an embedding endpoint (e.g. `ollama serve` with `embeddinggemma`).
 //!
+//! Hermetic test (`a_local_search_and_its_pages_round_trip_without_a_row`): one
+//! loopback origin on `[::1]` is both the search service and the page it names,
+//! declared as a local endpoint and backed by **no** allowlist row. Run twice —
+//! the worker dials the address itself, and force-routed through a real
+//! egress-proxy sidecar. It proves the search-hit rule's allowing half end to
+//! end (a local search may name a page on a declared local endpoint), that a hit
+//! on an undeclared local port is listed in `unfetched` and never connected to,
+//! and that an IPv6 literal survives every layer. The refusing half (a *public*
+//! search naming a local endpoint) is unit-tested in `workers/web-research`,
+//! where the search provider is a fake; it needs no sandbox to be true.
+//!
 //! `[SKIP]`s cleanly when PG, the supervisor, the worker binary, or a working
-//! sandbox is missing — same posture as `web_search_e2e.rs`.
+//! sandbox is missing — same posture as `web_search_e2e.rs`. Under
+//! `KASTELLAN_SANDBOX_REQUIRE_E2E` a missing binary is a failure.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -44,8 +56,16 @@ use kastellan_core::workers::web_research::{web_research_entry, web_research_ent
 use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_tests_common::{
     backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    skip_if_sandbox_unavailable, unique_suffix, PgCluster,
 };
+
+#[path = "web_local/mod.rs"]
+mod web_local;
+use web_local::built_binary_or_skip;
+
+// The hermetic local-search round trip, in its own file to keep this one short.
+#[path = "web_research_e2e/local_search.rs"]
+mod local_search;
 
 async fn probe_and_pool(conn_spec: &kastellan_db::conn::ConnectSpec) -> sqlx::PgPool {
     kastellan_db::probe::run(
@@ -84,11 +104,7 @@ fn ready_or_skip(endpoint: &str, allowlist: &[&str]) -> Option<TestEnv> {
         return None;
     }
     let bin_dir = pg_bin_dir_or_skip()?;
-    let worker_path = workspace_target_binary("kastellan-worker-web-research");
-    if !worker_path.exists() {
-        eprintln!("\n[SKIP] web-research worker binary not built; run cargo build --workspace\n");
-        return None;
-    }
+    let worker_path = built_binary_or_skip("kastellan-worker-web-research")?;
 
     let suffix = unique_suffix();
     let cluster = bring_up_pg_cluster(
