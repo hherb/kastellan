@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from . import guard, instance, l1, lifecycle, live, pg, web, world
+from . import guard, instance, l1, lifecycle, live, pg, score, web, world
 from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
@@ -317,6 +317,12 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                     # Not the model's failure. Without a record, --resume asks the question again.
                     raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
                         q.id, error)) from None
+                # A number other than what was put in place: the question was not asked as the world has
+                # it, and `score` would call the whole report not valid for it. No number is left to `score`.
+                forgotten = score.without_memory(seeded, record, q.skill) if record["l1_rendered"] is not None else None
+                if forgotten:
+                    raise RunError("{}; it has no record, its audit rows are in {}, and --resume asks it again".format(
+                        forgotten, run_dir / AUDIT / (q.id + ".jsonl")))
                 record.update(marker=marker, l1_cleanup_confirmed=confirmed, l1_seeded=seeded)
                 _write_json(record_file, record)
                 say(title + "{state}, {seconds:.0f} s".format(**record))

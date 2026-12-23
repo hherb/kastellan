@@ -199,6 +199,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         "tool_calls": audit.tool_calls(rows), "failed_tool_calls": audit.failed_tool_calls(rows),
         # How many L1 memories the planner was given; None if no plan was made.
         "l1_rendered": audit.l1_rendered(rows),
+        # The sifts and their sorter calls, the failed planner calls, the pages that were not there.
+        "usage": audit.usage(rows),
     }
 
 

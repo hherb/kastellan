@@ -45,6 +45,33 @@ class MemoryTest(RunCase):
         self.go(fake=self.fake_ask(finalize=None))
         self.assertEqual({(r["l1_seeded"], r["l1_rendered"]) for r in self.records().values()}, {(2, None)})
 
+    def test_a_knowledge_question_planned_without_its_memory_stops_the_run_and_gets_no_record(self):
+        """`score` would call the report not valid for it an hour later (issue 1102, item 5)."""
+        self.with_all()
+        real, dropped = self.fake_ask(), []
+
+        def ask(argv, **kwargs):
+            if len(self.children) == 1 and not dropped:  # the second question's first asking
+                dropped.append(self.l1.pop(0))
+            return real(argv, **kwargs)
+
+        with self.assertRaises(RunError) as stopped:
+            self.go(fake=ask, skills=("knowledge",))
+        self.assertIn("knowledge.zone was planned with 1 of the world's 2 memory lines", str(stopped.exception))
+        self.assertIn("--resume", str(stopped.exception))
+        self.assertEqual(sorted(self.records()), ["knowledge.number"])
+        # The rows of the question are kept for whoever looks into it.
+        self.assertTrue((self.dir / "audit" / "knowledge.zone.jsonl").is_file())
+        # `--resume` asks it again, with the memory put back.
+        self.assertEqual(self.go(resume=True, fake=ask, skills=("knowledge",)), 0)
+        self.assertEqual(sorted(self.records()), ["knowledge.number", "knowledge.sum", "knowledge.zone"])
+        self.assertEqual({r["l1_rendered"] for r in self.records().values()}, {2})
+
+    def test_a_question_that_was_never_planned_does_not_stop_the_run(self):
+        self.with_all()
+        self.assertEqual(self.go(fake=self.fake_ask(finalize=None), skills=("plans",)), 0)
+        self.assertEqual({r["l1_rendered"] for r in self.records().values()}, {None})
+
     def test_for_every_question_it_waits_for_the_last_restores_the_memory_and_then_asks(self):
         order = []
 

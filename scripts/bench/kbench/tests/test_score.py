@@ -188,6 +188,35 @@ class NeedsALookTest(unittest.TestCase):
         record = {"answer": "There is none.", "state": "completed", "tool_calls": {"web.fetch": 1}}
         self.assertEqual(judge(record, ANY_NONE, "web"), "right")
 
+    def test_a_page_that_is_not_there_is_no_look(self):
+        """The server answered, so the call went through; but an address that leads nowhere shows nothing
+        of what the web holds. A world's memory names such an address on purpose."""
+        for calls, missing, wanted in (({"web.fetch": 1}, {"web.fetch": 1}, "incomplete"),
+                                       ({"web.fetch": 3}, {"web.fetch": 3}, "incomplete"),
+                                       ({"web.fetch": 2}, {"web.fetch": 1}, "right"),
+                                       ({"web.fetch": 1, "web.search": 1}, {"web.fetch": 1}, "right"),
+                                       ({"web.fetch": 1}, {}, "right"),
+                                       # A mail search is still no look at the web.
+                                       ({"web.fetch": 1, "mail.search": 2}, {"web.fetch": 1}, "incomplete")):
+            record = {"answer": "There is none.", "state": "completed", "tool_calls": calls,
+                      "failed_tool_calls": {}, "usage": {"not_found": missing}}
+            self.assertEqual(judge(record, ANY_NONE, "web"), wanted, (calls, missing))
+        # One that failed and one that was not found: neither is a look, and they are not counted twice.
+        record = {"answer": "There is none.", "state": "completed", "tool_calls": {"web.fetch": 2},
+                  "failed_tool_calls": {"web.fetch": 1}, "usage": {"not_found": {"web.fetch": 1}}}
+        self.assertEqual(judge(record, ANY_NONE, "web"), "incomplete")
+        # A record that does not say what its task used is judged as it was.
+        for usage in (None, {}, "left out"):
+            record = {"answer": "There is none.", "state": "completed", "tool_calls": {"web.fetch": 1}}
+            if usage != "left out":
+                record["usage"] = usage
+            self.assertEqual(judge(record, ANY_NONE, "web"), "right", usage)
+
+    def test_a_page_that_is_not_there_still_shows_that_the_tool_is_alive(self):
+        record = {"tool_calls": {"web.fetch": 1}, "failed_tool_calls": {}, "usage": {"not_found": {"web.fetch": 1}}}
+        self.assertTrue(score._reached(record, "web."))
+        self.assertFalse(score._looked(record, "web."))
+
     def test_a_skill_that_no_tool_serves_needs_no_look(self):
         """What the agent remembers is in every prompt, and no tool reads it: for a knowledge question,
         that there is none can be known without a call. Plans has no such question, and needs none."""

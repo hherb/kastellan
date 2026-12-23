@@ -29,6 +29,10 @@ DEAD = ("no {0} question was answered with a call that went through to a `{1}*` 
 NO_MEMORY = ("{} was planned with {} of the world's {} memory lines in the prompt, so its answer says nothing "
              "about what the agent was told to remember")
 
+# The same three, when the prompt held more lines than the world has.
+OTHER_MEMORY = ("{} was planned with {} memory lines in the prompt where the world has {}, so something else was "
+                "in the agent's memory")
+
 # The line that opens a fenced block, with at most one word of letters after the marks: its language.
 _FENCE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z+#]*[ \t]*$", re.MULTILINE)
 
@@ -89,53 +93,73 @@ def _reached(record: dict, prefix: str) -> bool:
                for method, count in (record.get("tool_calls") or {}).items())
 
 
+def _looked(record: dict, prefix: str) -> bool:
+    """Whether the record holds a call to such a method that went through and came back with something.
+
+    Stricter than `_reached`: a fetch that the server answered with "no such page" went through, and
+    shows the tool alive, but it is no look at what the web holds (`audit.usage`, "not_found"). A world's
+    memory names an address that leads nowhere on purpose, so one such fetch must not make "there is
+    none" right. A record that does not say what its task used (an older run) is judged as it was.
+    """
+    failed = record.get("failed_tool_calls") or {}
+    missing = (record.get("usage") or {}).get("not_found") or {}
+    return any(method.startswith(prefix) and (count or 0) > (failed.get(method) or 0) + (missing.get(method) or 0)
+               for method, count in (record.get("tool_calls") or {}).items())
+
+
 def judge(record: dict, key: Key, skill: str) -> str:
     """The verdict on the answer record of a question of the skill.
 
     That there is no answer cannot be known without a look, so "right" on such a question takes at
-    least one call that went through to a tool of the question's own skill (`LOOKS`). A search of the
-    mail is no look at the web, and a fetch that reached nothing is no look at all.
+    least one call that went through to a tool of the question's own skill (`LOOKS`) and came back
+    with something (`_looked`). A search of the mail is no look at the web, and neither a fetch that
+    failed nor one for a page that is not there is a look at all.
     """
     found = verdict(record.get("answer") or "", key, record.get("state"))
     looks = LOOKS.get(skill, ())
     if found == "right" and not (key.required or key.items) and looks \
-            and not any(_reached(record, prefix) for prefix in looks):
+            and not any(_looked(record, prefix) for prefix in looks):
         return "incomplete"
     return found
 
 
 # The tools that must have been alive for a run to say anything of a skill: for each kind, at least
-# one call that went through, in the record of at least one of the skill's questions. A daemon can
-# advertise a tool while every call to it fails, and a model can answer from what it believes; either
-# way the skill was not measured. A plans question takes the mail and the web. "knowledge" is not
-# here: its questions are answered from what is in the prompt.
+# one call that went through, in any record of the run. A daemon can advertise a tool while every call
+# to it fails; the answers of a skill that needs it then say nothing. A plans question takes the mail
+# and the web. "knowledge" is not here: its questions are answered from what is in the prompt.
 TOOLS = {"mail": ("mail.",), "web": ("web.",), "plans": ("mail.", "web.")}
 # The skills whose keys rest on the world's memory lines.
 _REMEMBERING = ("knowledge", "plans")
 
 
 def _dead(lines: list) -> list:
-    """A reason for every kind of tool that a skill asked about needs and none of its records reached."""
+    """A reason for every kind of tool that a skill asked about needs and no record of the run reached.
+
+    Whether a tool answers is a fact of the instance, so any question's record shows it, of whatever
+    skill. A model that never calls a tool it could have called is then scored on its answers; only
+    where nothing in the whole run shows the tool alive can that not be told from a tool that was dead.
+    """
     reasons = []
     for skill, prefixes in TOOLS.items():
-        asked = [line for line in lines if line["skill"] == skill]
-        reasons += [DEAD.format(skill, prefix) for prefix in prefixes
-                    if asked and not any(_reached(line, prefix) for line in asked)]
+        if any(line["skill"] == skill for line in lines):
+            reasons += [DEAD.format(skill, prefix) for prefix in prefixes
+                        if not any(_reached(line, prefix) for line in lines)]
     return reasons
 
 
-def _without_memory(run: dict, record: dict, skill: str) -> Optional[str]:
+def without_memory(lines: Optional[int], record: dict, skill: str) -> Optional[str]:
     """The reason a record is of a question asked without the world's memory; None if it was asked with it.
 
-    `run.json` says how many lines the world has (`memory_lines`; a run from before there was a memory
-    does not, and has no such rule). A record says how many the planner was given, at the least
-    (`l1_rendered`). A task that ended before any plan was made has no number and no answer, so it says
-    nothing either way; an answer without a number cannot be told, and is not trusted.
+    `lines` is how many lines the world has (`memory_lines` in `run.json`; None for a run from before
+    there was a memory, which has no such rule). A record says how many the planner was given, at the
+    least (`l1_rendered`). A task that ended before any plan was made has no number and no answer, so
+    it says nothing either way; an answer without a number cannot be told, and is not trusted.
     """
-    lines = run.get("memory_lines")
     if lines is None or skill not in _REMEMBERING:
         return None
     rendered = record.get("l1_rendered")
     if rendered == lines or (rendered is None and record.get("state") != "completed"):
         return None
+    if rendered is not None and rendered > lines:
+        return OTHER_MEMORY.format(record.get("question_id"), rendered, lines)
     return NO_MEMORY.format(record.get("question_id"), "an unknown number" if rendered is None else rendered, lines)

@@ -78,6 +78,15 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("l1_count".into(), serde_json::json!(meta.l1_count));'),
+    # What a task used (`audit.usage`): its sifts, its failed planner calls, the pages that were not there.
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", 'pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";'),
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", 'pub(crate) const ACTION_SIFT_FINISHED: &str = "sift.finished";'),
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", '"sorter_calls": sorter_calls,'),
+    ("audit", "core/src/scheduler/notebook/sift/run/rows.rs", '"items": items, "reads": reads,'),
+    ("audit", "core/src/scheduler/notebook/sift/run/rows.rs", '("looked_at", json!(counts.looked_at)),'),
+    ("audit", "core/src/scheduler/inner_loop/llm_failure.rs",
+     'pub(super) const ACTION_FORMULATE_FAILED: &str = "plan.formulate_failed";'),
+    ("audit", "workers/web-fetch/src/handler.rs", '"status": outcome.status,'),
     # An answer the daemon wrote itself has a `plan.formulate` row whose author is "code" and whose
     # prompt held nothing: `l1_rendered` leaves it out by the author.
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("llm_model".into(), serde_json::json!(meta.llm_model));'),

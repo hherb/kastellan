@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kbench.audit import failed_tool_calls, finalize_of, l1_rendered, max_id, rows_after, tool_calls, unsettled
+from kbench.audit import failed_tool_calls, finalize_of, l1_rendered, max_id, rows_after, tool_calls, unsettled, usage
 
 
 def row(number, action="x", actor="core", **payload):
@@ -109,3 +109,48 @@ class AuditTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsageTest(unittest.TestCase):
+    """What a task used beside its planner calls, read from its rows."""
+
+    def test_a_task_without_such_rows_used_nothing(self):
+        nothing = {"sorter_calls": 0, "sifts": 0, "sift_items": 0, "sift_looked_at": 0, "failed_planner_calls": 0,
+                   "not_found": {}}
+        self.assertEqual(usage([]), nothing)
+        self.assertEqual(usage([row(1, "mail.search", "tool:mail", result={"hits": []}), row(2, "plan.formulate")]),
+                         nothing)
+
+    def test_the_sifts_of_a_task_are_added_up(self):
+        rows = [row(1, "sift.started", "scheduler", items=20, reads=20),
+                row(2, "sift.finished", "scheduler", sorter_calls=20, looked_at=20),
+                row(3, "sift.started", "scheduler", items=7, reads=7),
+                row(4, "sift.finished", "scheduler", sorter_calls=2, looked_at=5)]
+        found = usage(rows)
+        self.assertEqual((found["sifts"], found["sift_items"], found["sift_looked_at"], found["sorter_calls"]),
+                         (2, 27, 25, 22))
+
+    def test_a_sift_that_did_not_finish_and_a_count_that_is_no_number_add_nothing(self):
+        rows = [row(1, "sift.started", "scheduler", items=20), row(2, "sift.finished", "scheduler", sorter_calls=None),
+                row(3, "sift.finished", "scheduler", sorter_calls=True, looked_at="4")]
+        found = usage(rows)
+        self.assertEqual((found["sifts"], found["sift_items"], found["sift_looked_at"], found["sorter_calls"]),
+                         (1, 20, 0, 0))
+
+    def test_every_failed_planner_call_is_counted(self):
+        rows = [row(1, "plan.formulate_failed", "agent", retry=False), row(2, "plan.formulate", "agent"),
+                row(3, "plan.formulate_failed", "agent", retry=True)]
+        self.assertEqual(usage(rows)["failed_planner_calls"], 2)
+
+    def test_a_page_that_is_not_there_is_counted_by_the_status_the_server_gave(self):
+        rows = [row(1, "web.fetch", "tool:web-fetch", result={"status": 404, "text": "no such page"}),
+                row(2, "web.fetch", "tool:web-fetch", result={"status": 200, "text": "a page"}),
+                row(3, "web.fetch", "tool:web-fetch", result={"status": 500}),
+                # A long result is cut by the mirror to its length and digest: nothing says how it ended.
+                row(4, "web.fetch", "tool:web-fetch", result={"sha256": "d", "len": 70000}),
+                row(5, "web.fetch", "tool:web-fetch", err={"code": -32000}),
+                row(6, "web.fetch", "tool:web-fetch", result={"status": "404"}),
+                row(7, "web.fetch", "tool:web-fetch", result={"status": True}),
+                # Only a tool's own row counts, whatever another row holds.
+                row(8, "web.fetch", "scheduler", result={"status": 404})]
+        self.assertEqual(usage(rows)["not_found"], {"web.fetch": 2})

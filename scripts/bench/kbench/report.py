@@ -12,10 +12,10 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from . import world
+from . import audit, world
 from .procs import replace_file
-from .runner import ANSWERS, RUN_FILE
-from .score import POINTS, _dead, _without_memory, judge
+from .runner import ANSWERS, AUDIT, RUN_FILE
+from .score import POINTS, _dead, judge, without_memory
 
 NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
 BESIDE_LIVE = "live core was running; times are not comparable"
@@ -25,7 +25,7 @@ TAPPED = "requests went through the recording proxy; times include it"
 DEVELOPMENT_SEED = ("development seed: values of its world may be public (a test builds it, or its questions are recorded); "
                     "do not compare models on it")
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
-_NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls", "failed_tool_calls")
+_NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls", "failed_tool_calls", "usage")
 
 
 class NoRun(Exception):
@@ -39,6 +39,23 @@ def _read(path: Path) -> Optional[dict]:
     except (OSError, ValueError):
         return None
     return found if isinstance(found, dict) else None
+
+
+def _usage_from_rows(rows_file: Path) -> Optional[dict]:
+    """What a task used, from the audit rows the run kept of it; None if they are gone or cannot be read."""
+    try:
+        text = rows_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    rows = []
+    for line in text.split("\n"):  # as `audit._rows` reads the mirror
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return audit.usage(rows)
 
 
 def _questions(world_dir: Path) -> Optional[dict]:
@@ -72,6 +89,8 @@ def report(run_dir: Path) -> tuple:
         if record is None:
             reasons.append("{} has no record".format(ident))
             continue
+        if "usage" not in record:  # a run from before a record said what its task used
+            record["usage"] = _usage_from_rows(run_dir / AUDIT / (ident + ".jsonl"))
         markers.add(record.get("marker"))
         if record.get("l1_cleanup_confirmed") is False:
             unconfirmed.append("L1 clean-up before {} could not be confirmed".format(ident))
@@ -84,7 +103,7 @@ def report(run_dir: Path) -> tuple:
             line["skill"] = questions[ident].skill
             line["verdict"] = judge(record, questions[ident].key, questions[ident].skill)
             line["points"] = POINTS[line["verdict"]]
-            forgotten = _without_memory(run, record, questions[ident].skill)
+            forgotten = without_memory(run.get("memory_lines"), record, questions[ident].skill)
             if forgotten:
                 reasons.append(forgotten)
         elif questions:

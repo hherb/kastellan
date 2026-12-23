@@ -85,6 +85,19 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| planner calls |", report.markdown(made))
         self.assertNotIn("model calls", report.markdown(made))
 
+    def test_a_record_that_does_not_say_what_its_task_used_is_given_it_from_the_rows_the_run_kept(self):
+        """Runs from before 2026-12-24 have no `usage` in a record; their audit rows hold it all the same."""
+        (self.dir / "audit").mkdir()
+        rows = [{"id": 1, "actor": "tool:web-fetch", "action": "web.fetch", "payload": {"result": {"status": 404}}},
+                {"id": 2, "actor": "scheduler", "action": "sift.finished", "payload": {"sorter_calls": 4}}]
+        (self.dir / "audit" / "mail.q1.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows) + '{"id": 3, "half a li')
+        self.answer(2, "x", usage={"sorter_calls": 9, "not_found": {}})
+        used = [line["usage"] for line in report.report(self.dir)[0]["questions"]]
+        self.assertEqual((used[0]["not_found"], used[0]["sorter_calls"]), ({"web.fetch": 1}, 4))
+        self.assertEqual(used[1], {"sorter_calls": 9, "not_found": {}})  # what the record says stands
+        self.assertIsNone(used[2])  # no rows were kept: nothing is known, which is not "nothing was used"
+
     def test_missing_record_makes_the_report_invalid(self):
         (self.dir / "answers" / "mail.q2.json").unlink()
         self.assertEqual(self.reasons(), "mail.q2 has no record")
@@ -217,10 +230,13 @@ class ReportTest(unittest.TestCase):
             self.with_web([{}, {tool: 1}, {}])
             self.assertEqual(self.reasons(), "", tool)
 
-    def test_a_call_to_a_web_tool_for_a_mail_question_does_not_count(self):
+    def test_a_call_to_a_web_tool_for_a_mail_question_shows_the_web_alive(self):
+        """The tool answered, whichever question it was called for; the web questions are then scored on
+        their answers (`test_report_rules` has the rule both ways)."""
         self.with_web([{}, {}, {}])
-        self.answer(1, "Marlow Pty Ltd, AUD 1,284.37", tool_calls={"web.fetch": 3})
         self.assertIn(score.DEAD.format("web", "web."), self.reasons())
+        self.answer(1, "Marlow Pty Ltd, AUD 1,284.37", tool_calls={"web.fetch": 3})
+        self.assertEqual(self.reasons(), "")
 
     def test_a_run_of_the_mail_skill_alone_needs_no_web_call_and_has_no_web_row(self):
         self.with_web([], asked=("mail",))
