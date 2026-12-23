@@ -11,16 +11,18 @@ what Kastellan's `web.search` and `web.research` read.
 """
 from __future__ import annotations
 
+import errno
 import json
 import signal
 import socket
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping, Optional
 from urllib.parse import parse_qs
 
-from . import web, websearch, world
+from . import procs, web, websearch, world
 
 HOST = "::1"
 DEFAULT_PORT = 18712
@@ -31,6 +33,7 @@ _LONGEST_TARGET = 8192
 _TEXT = "text/plain; charset=utf-8"
 _HTML = "text/html; charset=utf-8"
 _JSON = "application/json"
+_START_WAIT_S = 20
 
 
 def base_url(port: int) -> str:
@@ -131,3 +134,50 @@ def serve(world_dir: Path, port: int) -> None:
     finally:
         server.server_close()
     sys.stdout.flush()
+
+
+def check_port(port: int) -> Optional[str]:
+    """Why a server could not listen on `[::1]:port`, in a sentence; None if it could.
+
+    Asked before `up` changes anything. Nothing is left listening.
+    """
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            # As the server itself binds: a port in its wait after a `down` is not in use.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((HOST, port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            return "port {} on [{}] is in use; set KBENCH_WEB_PORT to a free one".format(port, HOST)
+        return ("this host cannot listen on [{}]:{} ({}); the world's web is served on the IPv6 loopback "
+                "address and nowhere else".format(HOST, port, error.strerror or type(error).__name__))
+    return None
+
+
+def start(p, world_dir: Path, port: int, base_env: Mapping[str, str], ready: Callable[[str], bool]) -> str:
+    """Start a server for the world that outlives this process; returns the address it answers at.
+
+    `p` is an `instance.Paths`; `ready` says whether an HTTP server answers at an address
+    (`lifecycle.answers`). `procs.stop_pid(p, "web")` stops it. Its requests are logged in `logs/web.log`.
+    """
+    log, base = p.logs / "web.log", base_url(port)
+    env = {name: base_env[name] for name in ("PATH", "HOME") if name in base_env}
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    # The same command a person would type, so that what `up` serves is what `serve-web` shows.
+    child = procs.launch(p, "web", [sys.executable, "-m", "kbench", "serve-web", "--world", str(world_dir),
+                                    "--port", str(port)], env, log)
+    try:
+        deadline = time.monotonic() + _START_WAIT_S
+        while not ready(base + "/"):
+            if child.poll() is not None:
+                raise RuntimeError("the web server ended with status {}; see {}".format(child.returncode, log))
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the web server did not answer within {} seconds; see {}".format(
+                    _START_WAIT_S, log))
+            time.sleep(0.05)
+        # Again: on macOS `python3` may be a stub that goes on as another program.
+        procs.write_pid(p, "web", child.pid, procs.proc_exe(child.pid) or "")
+    except BaseException:
+        procs.end(child)
+        raise
+    return base

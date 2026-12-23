@@ -2,6 +2,9 @@
 
 A report is made from a run directory and the world's questions alone, so it can be made after
 the instance is gone. It names no question's text, no answer and no value of a key.
+
+The methods of the web tools, by which a call to one is known in a record, are those in
+`core/src/workers/web_fetch.rs`, `web_search.rs` and `web_research.rs` (`tests/test_mirrors.py` pins them).
 """
 from __future__ import annotations
 
@@ -18,6 +21,10 @@ from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE
 
 POINTS = {"right": 1.0, "partial": 0.5, "incomplete": 0.0, "failed": 0.0, "wrong": -0.5}
+# How the name of every method of a web tool begins: "web.fetch", "web.search", "web.research".
+_WEB_METHOD = "web."
+DEAD_WEB = ("no web question was answered with a call to a web tool, so the answers say nothing about the web; "
+            "see the daemon's log for the tools it had")
 
 # The line that opens a fenced block, with at most one word of letters after the marks: its language.
 _FENCE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z+#]*[ \t]*$", re.MULTILINE)
@@ -142,6 +149,8 @@ def report(run_dir: Path) -> tuple:
 
     if not any(line["state"] == "completed" for line in lines):
         reasons.append("no task reached the state completed")
+    if not _web_was_used(lines):
+        reasons.append(DEAD_WEB)
     skills = {}
     for skill, demanded in run["demanded"].items():
         scored = [line for line in lines if line["skill"] == skill]
@@ -166,6 +175,18 @@ def report(run_dir: Path) -> tuple:
         + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
+
+
+def _web_was_used(lines: list) -> bool:
+    """False only if web questions were asked and not one of them was answered with a call to a web tool.
+
+    A daemon can advertise its web tools while every call to them fails before it is made, or a model
+    can answer from what it believes. Either way the run measured nothing of the web skill; one call
+    for one web question is enough to show that the tools were alive.
+    """
+    web = [line for line in lines if line["skill"] == "web"]
+    return not web or any(count and method.startswith(_WEB_METHOD)
+                          for line in web for method, count in (line["tool_calls"] or {}).items())
 
 
 def _is_development_run(run: dict) -> bool:

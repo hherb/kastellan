@@ -94,7 +94,7 @@ def _run(args: argparse.Namespace) -> int:
         run_dir = runner.new_run_dir(runs, args.size, seed)
     guard.quiet(_say)(str(run_dir))
     args.run_dir = run_dir
-    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, say=_say)
+    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, skills=args.skill, say=_say)
 
 
 def _score(args: argparse.Namespace) -> int:
@@ -196,8 +196,13 @@ def _instance_options(parser: argparse.ArgumentParser, mode_required: bool) -> N
                       help="leave the live core running")
 
 
+def _skill_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--skill", action="append", choices=runner.SKILLS,
+                        help="ask only about this skill; may be given more than once. Default: every skill")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="kbench", description="Kastellan mail-world benchmark.")
+    parser = argparse.ArgumentParser(prog="kbench", description="Kastellan benchmark over a generated world.")
     parser.add_argument(
         "--version", action="version", version="kbench generator {}".format(GENERATOR_VERSION)
     )
@@ -235,8 +240,10 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands["run"]
     run.add_argument("--size", choices=sorted(runner.SIZES), required=True)
     run.add_argument("--split", choices=runner.SPLITS, default="dev", help="default: %(default)s")
+    _skill_option(run)
     run.add_argument("--resume", action="store_true",
-                     help="go on with the newest run of the same world, size and split")
+                     help="go on with the newest run of the same world, size and split; the skills must be "
+                          "the same too")
     run.set_defaults(handler=_run)
 
     scored = commands["score"]
@@ -253,6 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
     _world_options(whole)
     _instance_options(whole, mode_required=True)
     whole.add_argument("--size", choices=sorted(runner.SIZES), required=True)
+    _skill_option(whole)
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
     whole.set_defaults(handler=_bench, out=None, split="dev", resume=False, url=None, tap=False)
     return parser

@@ -6,12 +6,14 @@ import functools
 import io
 import json
 import os
+import re
 import signal
 import socket
 import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from unittest import mock
@@ -103,13 +105,17 @@ class Outside(Case):
         self.src = self.tmp / "release"
         self.src.mkdir()
         for name in ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
-                     "kastellan-worker-egress-proxy"):
+                     "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch", "kastellan-worker-web-search",
+                     "kastellan-worker-web-research"):
             (self.src / name).write_text(name)
             (self.src / name).chmod(0o700)
         self.calls, self.active, self.said, self.unsound = [], "active", [], []
         self.handlers = {}
+        self.real_verify = lifecycle.world.verify
         self.patch(lifecycle.world, "verify", lambda world_dir: self.unsound)
         self.patch(lifecycle.localmail, "wait_port_free", lambda number: None)
+        self.web_ports, self.web_problem = [], None
+        self.patch(lifecycle.webserver, "check_port", lambda port: self.web_ports.append(port) or self.web_problem)
         self.daemons, self.load, self.timer, self.asked = set(), "loaded", "inactive", []
         self.silent, self.arms = (), True
         self.patch(live, "_STEADY_S", 0)
@@ -233,6 +239,30 @@ class RefusalTest(Outside):
         self.unsound = ["questions.json is missing."]
         self.refused("questions.json is missing")
 
+    def test_the_web_port_asked_about_is_the_one_the_environment_names(self):
+        self.env["KBENCH_WEB_PORT"] = "20000"
+        self.web_problem = "taken"
+        self.refused("^taken$")
+        self.assertEqual(self.web_ports, [20000])
+
+    def test_a_world_without_its_web_is_refused_and_so_is_one_of_generator_version_4(self):
+        """Not faked: a real world, and the real check of it."""
+        self.patch(lifecycle.world, "verify", self.real_verify)
+        made = self.p.worlds / "s1"
+        lifecycle.world.generate(11, date(2026, 12, 22), made, 600)
+        (made / "web" / "pages.json").unlink()
+        with self.assertRaisesRegex(lifecycle.Refused, "is not sound: web/pages.json is missing."):
+            self.up("stop-live")
+        manifest = json.loads((made / "manifest.json").read_bytes())
+        manifest["generator_version"] = 4
+        (made / "manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(lifecycle.Refused, "The world has generator version 4; this tool has "
+                                                       "generator version {}".format(GENERATOR_VERSION)):
+            self.up("stop-live")
+        self.assertEqual(self.said, [])
+        for argv in self.calls:
+            self.assertIn(argv[2], ("is-active", "show"))
+
     def test_what_can_be_foreseen_is_refused_before_the_live_core_is_stopped(self):
         def busy(number):
             raise lifecycle.localmail.MailError("port in use")
@@ -249,6 +279,22 @@ class RefusalTest(Outside):
         for self.env["KBENCH_MAIL_PORT"] in ("x", "80"):
             self.refused("KBENCH_MAIL_PORT", "stop-live")
         del self.env["KBENCH_MAIL_PORT"]
+
+        for self.env["KBENCH_WEB_PORT"] in ("x", "80"):
+            self.refused("KBENCH_WEB_PORT is '(x|80)', not a port from 1024 to 65535", "stop-live")
+        del self.env["KBENCH_WEB_PORT"]
+
+        # A port that is taken, and a host that has no IPv6 loopback address: what `check_port` said.
+        for self.web_problem in ("port 18712 on [::1] is in use; set KBENCH_WEB_PORT to a free one",
+                                 "this host cannot listen on [::1]:18712 (Cannot assign requested address)"):
+            self.refused("^" + re.escape(self.web_problem) + "$", "stop-live")
+        self.web_problem = None
+        self.assertEqual(set(self.web_ports), {18712})
+
+        for name in ("kastellan-worker-web-fetch", "kastellan-worker-web-search", "kastellan-worker-web-research"):
+            (self.src / name).rename(self.src / "x")
+            self.refused("lacks " + name, "stop-live")
+            (self.src / "x").rename(self.src / name)
 
         (self.h / ".cache" / "fastembed").rmdir()
         self.refused("no embedding model", "stop-live")
@@ -368,7 +414,7 @@ class FailureTest(Outside):
         self.assertIsNone(lifecycle.leftover(self.p))
 
     def assert_each_part_was_named(self):
-        for name in ("daemon", "serve", "Postgres", "live core"):
+        for name in ("daemon", "tap", "web", "serve", "Postgres", "live core"):
             self.assertTrue([line for line in self.said if line.startswith(name + ": ")], name)
 
     def test_a_step_that_fails(self):
@@ -446,7 +492,7 @@ class FailureTest(Outside):
         self.patch(lifecycle, "stop_pid", stop)
         with self.assertRaises(KeyboardInterrupt):
             self.up("stop-live")
-        for name in ("daemon", "serve"):
+        for name in ("daemon", "tap", "web", "serve"):
             self.assertIn("{0}: PROBLEM: {0} is still running".format(name), self.said)
         self.assert_restored()
 
@@ -461,8 +507,8 @@ class FailureTest(Outside):
         self.assertNotIn("systemd-run", [argv[0] for argv in self.calls])
 
 
-class TapTest(Outside):
-    """`up --tap`: the daemon's model address, and what becomes of the tap."""
+class Started(Outside):
+    """An `up` that gets as far as the daemon: the mail server, the web server, the tap and the daemon are faked."""
 
     def setUp(self):
         super().setUp()
@@ -479,6 +525,8 @@ class TapTest(Outside):
             "https://127.0.0.1:1", self.tmp / "token", self.tmp / "ca"))
         self.patch(lifecycle, "_start_daemon", self.start_daemon)
         self.patch(lifecycle.tap, "start", self.start_tap)
+        self.web_started = []
+        self.patch(lifecycle.webserver, "start", self.start_web)
         self.patch(lifecycle, "running", lambda p, name: self.pids.get(name))
         self.patch(lifecycle, "stop_pid", self.stop)
 
@@ -488,6 +536,12 @@ class TapTest(Outside):
         p.tap.mkdir()
         self.pids["tap"] = 78
         return lifecycle.tap.through(url, 9)
+
+    def start_web(self, p, world_dir, port, env, ready):
+        self.order.append("start web")
+        self.web_started.append((p, world_dir, port, env, ready))
+        self.pids["web"] = 79
+        return "http://[::1]:{}".format(port)
 
     def start_daemon(self, p, env, say):
         self.order.append("start daemon")
@@ -502,6 +556,10 @@ class TapTest(Outside):
     def up(self, use_tap=True):
         return lifecycle.up(self.p, self.p.worlds / "s1", self.settings, None, self.src, "beside-live",
                             self.run_fake, env=self.env, say=self.said.append, use_tap=use_tap)
+
+
+class TapTest(Started):
+    """`up --tap`: the daemon's model address, and what becomes of the tap."""
 
     def test_only_the_daemons_model_address_changes(self):
         found = self.up()
@@ -528,7 +586,7 @@ class TapTest(Outside):
     def test_without_it_nothing_changes(self):
         found = self.up(use_tap=False)
         self.assertEqual(self.daemon_env["KASTELLAN_LLM_LOCAL_URL"], "http://127.0.0.1:11434/v1")
-        self.assertEqual((found["tap"], self.order), (False, ["start daemon"]))
+        self.assertEqual((found["tap"], self.order), (False, ["start web", "start daemon"]))
 
     def test_beside_live_and_status_never_open_the_live_configuration(self):
         config = self.h / ".config" / "kastellan"
@@ -561,7 +619,8 @@ class TapTest(Outside):
     def test_down_stops_it_after_the_daemon(self):
         self.up()
         self.assertEqual(self.down(), [])
-        self.assertEqual(self.order, ["start tap", "start daemon", "stop daemon", "stop tap", "stop serve"])
+        self.assertEqual(self.order, ["start web", "start tap", "start daemon",
+                                      "stop daemon", "stop tap", "stop web", "stop serve"])
 
     def test_an_up_that_fails_or_is_interrupted_later_stops_it(self):
         for number, error in enumerate((OSError("x"), KeyboardInterrupt())):
@@ -570,7 +629,8 @@ class TapTest(Outside):
             self.patch(lifecycle, "_start_daemon", mock.Mock(side_effect=error))
             with self.assertRaises((lifecycle.UpError, KeyboardInterrupt)):
                 self.up()
-            self.assertEqual(self.order, ["start tap", "stop daemon", "stop tap", "stop serve"])
+            self.assertEqual(self.order, ["start web", "start tap", "stop daemon", "stop tap", "stop web",
+                                          "stop serve"])
             self.assertEqual(self.pids, {})
 
     def test_the_last_capture_is_moved_aside(self):
@@ -604,7 +664,8 @@ class DownTest(Outside):
     def test_with_nothing_there_each_part_is_named_and_there_is_no_problem(self):
         self.assertEqual(self.down(), [])
         self.assertEqual(self.said, [
-            "daemon: not running", "tap: not running", "serve: not running", "Postgres: not running",
+            "daemon: not running", "tap: not running", "web: not running", "serve: not running",
+            "Postgres: not running",
             "live core: was not stopped by kbench; left alone"])
         self.assertEqual(self.calls, [])
 
@@ -651,7 +712,8 @@ class DownTest(Outside):
         seen = []
         self.patch(lifecycle, "stop_pid", lambda p, name: seen.append(set(self.handlers.values())))
         self.down()
-        self.assertEqual(seen, [{signal.SIG_IGN}] * 3)
+        self.assertEqual(seen, [{signal.SIG_IGN}] * len(lifecycle._PROCESSES))
+        self.assertEqual(len(seen), 4)
 
     def test_says_what_it_waits_for(self):
         self.patch(lifecycle, "running", lambda p, name: 77)
@@ -662,7 +724,7 @@ class DownTest(Outside):
 
     def test_goes_on_after_a_process_that_will_not_stop_and_an_unreadable_one(self):
         def stop(p, name):
-            if name == "tap":
+            if name in ("tap", "web"):
                 return "not running"
             raise {"daemon": StopError("still running"), "serve": KeyboardInterrupt()}[name]
 

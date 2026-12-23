@@ -7,7 +7,9 @@ signal to a process this tool did not start. Starting and stopping are in `lifec
 The names of programs and variables are the daemon's (`tests/test_mirrors.py` pins them). Under `core/src/`:
 `workspace.rs`, `audit_mirror.rs`, `main.rs`, `main/bootstrap.rs`, `workers/mail.rs`,
 `worker_lifecycle/force_route.rs`, and `bin/kastellan-cli/common.rs` for the CLI. The live directories
-follow `workers/interpreter_deps/root.rs`.
+follow `workers/interpreter_deps/root.rs`. The web tools' programs and variables are named in `workers/web_fetch.rs`,
+`workers/web_search.rs` and `workers/web_research.rs`, and the declared local endpoints are read in
+`net-classify/src/local_endpoint.rs`.
 """
 from __future__ import annotations
 
@@ -36,7 +38,14 @@ _RUNS = ".local/state/kastellan/bench"
 _PASS_THROUGH = ("HOME", "USER", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _SETTING_KEY = re.compile(r"KASTELLAN_LLM_[A-Z0-9_]+|KASTELLAN_PLANNER_MODE")
 _REQUIRED_BINARIES = ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
-                      "kastellan-worker-egress-proxy")
+                      "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch",
+                      "kastellan-worker-web-search", "kastellan-worker-web-research")
+# Where the world's web is served: the IPv6 loopback address, which no other service of the benchmark
+# uses, at this port unless KBENCH_WEB_PORT names another. (`webserver` listens there; a test holds
+# the two together.)
+_WEB_HOST = "[::1]"
+_WEB_PORT = 18712
+_WEB_SEARCH = "/search"
 _PG_DIRS = ("/usr/lib/postgresql/*/bin", "/opt/homebrew/opt/postgresql@*/bin")
 
 
@@ -72,6 +81,25 @@ class MailEndpoint:
     url: str
     token_file: Path
     ca_file: Path
+
+
+@dataclass(frozen=True)
+class WebEndpoint:
+    address: str  # "[::1]:18712": what the daemon is told is a local endpoint
+    base: str  # "http://[::1]:18712": every page's address starts with it
+
+
+def web_port(env: Mapping[str, str]) -> int:
+    """The port of the world's web server: KBENCH_WEB_PORT, else 18712."""
+    given = env.get("KBENCH_WEB_PORT") or str(_WEB_PORT)
+    if not re.fullmatch(r"[0-9]{4,5}", given) or not 1024 <= int(given) <= 65535:
+        raise SettingsError("KBENCH_WEB_PORT is {!r}, not a port from 1024 to 65535".format(given))
+    return int(given)
+
+
+def web_endpoint(port: int) -> WebEndpoint:
+    address = "{}:{}".format(_WEB_HOST, port)
+    return WebEndpoint(address, "http://" + address)
 
 
 def _absolute(path: Path) -> Path:
@@ -190,8 +218,13 @@ def cli_env(p: Paths, base_env: Mapping[str, str]) -> dict:
 
 
 def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoint],
-               base_env: Mapping[str, str], model: Optional[str]) -> dict:
-    """The benchmark daemon's whole environment. Nothing else is inherited."""
+               base_env: Mapping[str, str], model: Optional[str], web: Optional[WebEndpoint] = None) -> dict:
+    """The benchmark daemon's whole environment. Nothing else is inherited.
+
+    With `web`, the daemon's three web tools get the world's web and nothing else: the server is declared
+    a local endpoint (so plain http to it is allowed, and only to it), and both search tools are given
+    its search address. No allowlist row exists, so no page of the real web can be fetched.
+    """
     env = cli_env(p, base_env)
     env.update({
         "KASTELLAN_STATE_DIR": str(p.state),
@@ -212,6 +245,10 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
         env["KASTELLAN_MAIL_TOKEN_FILE"] = str(mail.token_file)
         env["KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA"] = json.dumps({"127.0.0.1": str(mail.ca_file)},
                                                                 separators=(",", ":"))
+    if web is not None:
+        env["KASTELLAN_WEB_LOCAL_ENDPOINTS"] = json.dumps([web.address])
+        env["KASTELLAN_WEB_SEARCH_ENDPOINT"] = web.base + _WEB_SEARCH
+        env["KASTELLAN_WEB_RESEARCH_ENDPOINT"] = web.base + _WEB_SEARCH
     for key, value in env.items():
         if "\n" in value or "\0" in value:
             raise SettingsError("the value of {} holds a newline or a NUL character".format(key))

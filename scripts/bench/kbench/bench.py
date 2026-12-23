@@ -30,7 +30,7 @@ def bench(args, precheck, generate, up, run, score, say, complain) -> int:
         code = generate(args)
         if code:
             return code
-    runner.check_ready(instance.paths(os.environ), world_dir, args.size, args.split, os.environ)
+    runner.check_ready(instance.paths(os.environ), world_dir, args.size, args.split, os.environ, args.skill)
     problems = _up_run_down(args, up, run, say, complain)
     # An instance that did not stop cleanly, or a live core not restored, must not look like success.
     return max(score(args), 1 if problems else 0)

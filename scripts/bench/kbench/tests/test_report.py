@@ -135,6 +135,56 @@ class ReportTest(unittest.TestCase):
             self.answer(1, "There is none.", tool_calls=calls)
             self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
 
+    def with_web(self, calls, asked=("mail", "web")):
+        """The run with three web questions as well, each answered rightly after `calls`."""
+        mail = [q for q in json.loads((self.world / "questions.json").read_text()) if q["skill"] == "mail"]
+        web = [dict(q, id="web.q{}".format(n), skill="web") for n, q in enumerate(mail, 1)]
+        (self.world / "questions.json").write_text(json.dumps(mail + web))
+        questions = [q["id"] for q in mail + web if q["skill"] in asked]
+        self.write_run(questions=questions, skills=list(asked), demanded={skill: 3 for skill in asked})
+        self.pin_questions()
+        for number, called in enumerate(calls, 1):
+            record = {"question_id": "web.q{}".format(number), "task_id": 10 + number, "state": "completed",
+                      "answer": "Marlow Pty Ltd, AUD 1,284.37", "exit_code": 0, "seconds": 1.0, "planner_calls": 2,
+                      "dispatch_calls": 1, "tool_calls": called, "marker": WORLD}
+            (self.dir / "answers" / "web.q{}.json".format(number)).write_text(json.dumps(record))
+
+    def test_there_is_a_row_for_each_skill_asked(self):
+        self.with_web([{"web.search": 1, "web.fetch": 2}, {"web.research": 1}, {}])
+        made, reasons = score.report(self.dir)
+        self.assertEqual(reasons, [])
+        self.assertEqual(list(made["skills"]), ["mail", "web"])
+        self.assertEqual(made["skills"]["web"], {"demanded": 3, "scored": 3, "mean_points": 1.0, "verdicts": {
+            "right": 3, "partial": 0, "incomplete": 0, "failed": 0, "wrong": 0}})
+        self.assertEqual([line["skill"] for line in made["questions"]], ["mail"] * 3 + ["web"] * 3)
+        self.assertRegex(score.markdown(made), r"\| web \| 3 \| 3 \| 3 \| 0 \| 0 \| 0 \| 0 \| 1\.0 \|")
+
+    def test_web_questions_answered_without_one_call_to_a_web_tool_make_the_report_invalid(self):
+        """The tools were advertised and dead, or never there: the answers say nothing about the web."""
+        for calls in ([{}, {}, {}], [{"mail.search": 4}, {}, {"mail.get": 1}], [None, {}, {}],
+                      [{"web.fetch": 0}, {}, {}]):
+            self.with_web(calls)
+            self.assertIn("no web question was answered with a call to a web tool", self.reasons())
+        for tool in ("web.fetch", "web.search", "web.research", "web.search_batch"):
+            self.with_web([{}, {tool: 1}, {}])
+            self.assertEqual(self.reasons(), "", tool)
+
+    def test_a_call_to_a_web_tool_for_a_mail_question_does_not_count(self):
+        self.with_web([{}, {}, {}])
+        self.answer(1, "Marlow Pty Ltd, AUD 1,284.37", tool_calls={"web.fetch": 3})
+        self.assertIn("no web question was answered with a call to a web tool", self.reasons())
+
+    def test_a_run_of_the_mail_skill_alone_needs_no_web_call_and_has_no_web_row(self):
+        self.with_web([], asked=("mail",))
+        made, reasons = score.report(self.dir)
+        self.assertEqual((reasons, list(made["skills"])), ([], ["mail"]))
+        self.assertNotIn("| web |", score.markdown(made))
+
+    def test_a_run_of_the_web_skill_alone_has_no_mail_row(self):
+        self.with_web([{"web.fetch": 1}, {}, {}], asked=("web",))
+        made, reasons = score.report(self.dir)
+        self.assertEqual((reasons, list(made["skills"])), ([], ["web"]))
+
     def test_a_directory_without_a_run_is_refused(self):
         with self.assertRaises(score.NoRun):
             score.report(self.world)

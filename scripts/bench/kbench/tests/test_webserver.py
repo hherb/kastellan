@@ -1,16 +1,23 @@
 """What the web server answers, request by request, and one round trip through the real server."""
 from __future__ import annotations
 
+import errno
 import json
+import os
 import socket
+import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from datetime import date
 from functools import lru_cache
+from pathlib import Path
+from unittest import mock
 
-from kbench import facts, web, webfacts, webfiller, websearch, webserver
+from kbench import facts, instance, lifecycle, procs, web, webfacts, webfiller, websearch, webserver
+from kbench import world as generated
 
 ANCHOR = date(2026, 12, 22)
 BASE = "http://[::1]:18712"
@@ -178,6 +185,132 @@ class RealServerTest(unittest.TestCase):
         self.assertEqual(self.server.server_address[0], "::1")
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+
+class CheckPortTest(unittest.TestCase):
+    """What `up` asks before it changes anything."""
+
+    def listening(self):
+        taken = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        self.addCleanup(taken.close)
+        try:
+            taken.bind(("::1", 0))
+        except OSError as error:
+            self.skipTest("[::1] cannot be bound on this host: {}".format(error))
+        taken.listen(1)
+        return taken.getsockname()[1]
+
+    def test_a_port_something_listens_on_is_named_with_the_way_out(self):
+        port = self.listening()
+        self.assertEqual(webserver.check_port(port),
+                         "port {} on [::1] is in use; set KBENCH_WEB_PORT to a free one".format(port))
+
+    def test_a_free_port_is_fine_and_stays_free(self):
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            probe.bind(("::1", 0))
+        except OSError as error:
+            self.skipTest("[::1] cannot be bound on this host: {}".format(error))
+        port = probe.getsockname()[1]
+        probe.close()
+        self.assertIsNone(webserver.check_port(port))
+        self.assertIsNone(webserver.check_port(port))
+
+    def test_a_port_still_in_its_wait_after_a_server_closed_is_free(self):
+        """`down` and then `up`: the kernel keeps the port of a connection the server closed for a while,
+        and a server that asks to reuse addresses, as this one does, binds it all the same."""
+        listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as `http.server` sets it
+        try:
+            listener.bind(("::1", 0))
+        except OSError as error:
+            self.skipTest("[::1] cannot be bound on this host: {}".format(error))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("::1", port), timeout=5)
+        self.addCleanup(client.close)
+        accepted, _ = listener.accept()
+        accepted.close()  # the server's side closes first, so the wait is on the server's port
+        self.assertEqual(client.recv(1), b"")
+        client.close()
+        listener.close()
+        self.assertIsNone(webserver.check_port(port))
+
+    def test_a_host_without_the_ipv6_loopback_is_told_so(self):
+        for error in (OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address"),
+                      OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")):
+            with mock.patch.object(socket, "socket", side_effect=error):
+                found = webserver.check_port(18712)
+            self.assertEqual(found, "this host cannot listen on [::1]:18712 ({}); the world's web is served on "
+                                    "the IPv6 loopback address and nowhere else".format(error.strerror))
+
+
+class StartTest(unittest.TestCase):
+    """`start`: the server as `up` runs it, a process of its own from the command a person would type."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.p = instance.paths({"HOME": str(self.tmp), "KBENCH_HOME": str(self.tmp / "bench")})
+        instance.private_home(self.p)
+        self.world = self.tmp / "world"
+        generated.generate(11, date(2026, 12, 22), self.world, 600)
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            probe.bind(("::1", 0))
+        except OSError as error:
+            self.skipTest("[::1] cannot be bound on this host: {}".format(error))
+        self.port = probe.getsockname()[1]
+        probe.close()
+
+        # `start` lets go of its child, which is right for a server that outlives `up`. Here the child is
+        # this process's own, so it is kept and waited for.
+        self.children, launch = [], procs.launch
+        patcher = mock.patch.object(procs, "launch", lambda *args: self.children.append(launch(*args))
+                                    or self.children[-1])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def stop(self):
+        said = procs.stop_pid(self.p, "web")
+        for child in self.children:
+            child.wait(timeout=10)
+        return said
+
+    def test_it_answers_with_the_worlds_pages_and_stops_when_told(self):
+        base = webserver.start(self.p, self.world, self.port, dict(os.environ), lifecycle.answers)
+        self.addCleanup(self.stop)
+        self.assertEqual(base, "http://[::1]:{}".format(self.port))
+        self.assertIsNotNone(procs.running(self.p, "web"))
+        question = next(q for q in generated.load_questions(self.world) if q.id == "web.one_fact")
+        with urllib.request.urlopen("{}/{}".format(base, question.evidence[0]), timeout=10) as found:
+            self.assertIn(question.key.required[0].value, found.read().decode("ascii"))
+        with urllib.request.urlopen(base + "/search?q=permit&format=json", timeout=10) as found:
+            self.assertTrue(json.loads(found.read())["results"])
+        self.assertEqual(self.stop(), "stopped")
+        self.assertIsNone(procs.running(self.p, "web"))
+        self.assertFalse(lifecycle.answers(base + "/", timeout=2))
+        log = (self.p.logs / "web.log").read_text(encoding="utf-8").splitlines()
+        self.assertRegex(log[0], r"^serving \d+ pages at http://\[::1\]:{}$".format(self.port))
+        self.assertIn("GET /{} 200".format(question.evidence[0]), log)
+
+    def test_a_world_without_its_pages_ends_the_server_and_start_says_where_to_look(self):
+        (self.world / "web" / "pages.json").unlink()
+        with self.assertRaisesRegex(RuntimeError, "the web server ended with status 2; see .*web.log"):
+            webserver.start(self.p, self.world, self.port, dict(os.environ), lifecycle.answers)
+        self.assertIn("web/pages.json is missing.", (self.p.logs / "web.log").read_text(encoding="utf-8"))
+
+    def test_a_server_that_never_answers_is_stopped_and_start_says_so(self):
+        with mock.patch.object(webserver, "_START_WAIT_S", 0.3):
+            with self.assertRaisesRegex(RuntimeError, "did not answer within 0.3 seconds"):
+                webserver.start(self.p, self.world, self.port, dict(os.environ), lambda url: False)
+        # Nothing of it is left: the port can be bound again.
+        deadline = time.monotonic() + 10
+        while webserver.check_port(self.port) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(webserver.check_port(self.port))
 
 
 if __name__ == "__main__":
