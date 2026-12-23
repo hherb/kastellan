@@ -14,7 +14,7 @@ It is a development tool: Python standard library only (3.9 syntax), run from th
 | **mail** | 8 | the mailbox |
 | **web** | 8 | the world's web pages |
 | **knowledge** | 5 | what the agent was told to remember, a fact every model knows, or a calculation |
-| **plans** | 5 | two of the three sources together, so the answer takes several steps |
+| **plans** | 5 | several steps: two of the three sources together, or many messages added up |
 
 The quick size asks three questions of each skill, twelve in all. Confidence intervals and the overnight size are
 planned ([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First runs and what is still
@@ -244,9 +244,12 @@ own `plan.formulate` rows).
 **Knowledge questions**: one of the membership numbers; the date of a call "for me" whose time the question gives
 in UTC, which needs the home time zone; what regular payments add up to between two dates, where one payment fewer
 or more is the listed wrong value; a fact every model knows; and a membership number the user does not have. Whether
-a model searched for what it could have known is not in the verdict; the record's tool calls show it.
+a model searched for what it could have known is not in the verdict; the record's tool calls show it. **The
+benchmark daemon's clock is in UTC on every host** (`KASTELLAN_TIMEZONE=UTC`): each prompt names the current time
+with its zone, and with the host's own zone there the question about "my" date would have one answer in Sydney
+and another in Denver.
 
-**Plans questions** need two sources, and their keys are derived: the sum of an invoice's total in the mail and a
+**Plans questions** take several steps, four of the five across two sources, and their keys are derived: the sum of an invoice's total in the mail and a
 current price on the web; the newest invoice from "the workshop", which only the memory names; the price times a
 number of units where the memory's own address for the price list is dead and the plan has to be replaced; the sum
 of the five to eight most recent bills of one utility; the difference between a line of a PDF in the mail and a
@@ -285,10 +288,12 @@ the ones the run was asked from. Two more rules are about whether a skill was me
   the record of at least one of them, web questions one to a `web.*` method, and plans questions one of each
   (in any of the plans records, not in every one). A daemon can advertise a tool while every call to it fails, and
   a model can answer from what it believes; either way the answers say nothing about the skill. A call that failed
-  does not count. Knowledge has no such rule.
-- **A knowledge or plans question was planned without the memory.** If one of its plans was given fewer memory
-  lines than the world has, or the record of a completed task does not say how many, the report is not valid: the
-  answer says nothing about what the agent was told to remember.
+  does not count. A fetch that the server answered with 404 is no failed call: it went through, and it is not in
+  `failed_tool_calls`. Knowledge has no such rule.
+- **A knowledge or plans question was planned without the memory.** A record holds the smallest number of memory
+  lines any of its plans was given. If that is not the world's number (fewer, or more because something else was
+  in the memory), or the record of a completed task does not say how many, the report is not valid: the answer
+  says nothing about what the agent was told to remember.
 
 Do not quote the numbers of a report that is not valid.
 

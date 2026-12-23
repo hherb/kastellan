@@ -71,6 +71,22 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(l1_rendered([plan(1), plan(2, l1_count=8)]), 8)
         self.assertIsNone(l1_rendered([{"id": 1, "action": "plan.formulate", "payload": "cut"}]))
 
+    def test_the_row_of_an_answer_that_code_wrote_says_nothing_about_the_memory(self):
+        """When a task runs out of time the daemon may write the answer itself, from what was found. That
+        answer gets a `plan.formulate` row too, with no model and no memory in it (`l1_count` 0). It is no
+        plan a model was given a prompt for, so it must not make a question look asked without its memory."""
+        def plan(number, **payload):
+            return row(number, "plan.formulate", "agent", task_id=9, **payload)
+
+        by_code = dict(l1_count=0, llm_model="code", llm_backend="code")
+        self.assertEqual(l1_rendered([plan(1, l1_count=8, llm_model="m"), plan(2, **by_code)]), 8)
+        self.assertEqual(l1_rendered([plan(1, **by_code), plan(2, l1_count=7, llm_model="m")]), 7)
+        # Nothing but the code's own answer: no plan of a model, so no number.
+        self.assertIsNone(l1_rendered([plan(1, **by_code)]))
+        # A model's plan without any memory still counts, whatever the model is called.
+        self.assertEqual(l1_rendered([plan(1, l1_count=8, llm_model="m"), plan(2, l1_count=0, llm_model="m")]), 0)
+        self.assertEqual(l1_rendered([plan(1, l1_count=0, llm_model="coder")]), 0)
+
     def test_a_half_written_last_line_is_ignored(self):
         with open(str(self.d / "audit-2026-12-23.jsonl"), "a") as log:
             log.write(json.dumps(row(8))[:-5])

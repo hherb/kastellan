@@ -78,6 +78,12 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("l1_count".into(), serde_json::json!(meta.l1_count));'),
+    # An answer the daemon wrote itself has a `plan.formulate` row whose author is "code" and whose
+    # prompt held nothing: `l1_rendered` leaves it out by the author.
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("llm_model".into(), serde_json::json!(meta.llm_model));'),
+    ("audit", "core/src/scheduler/notebook/partial.rs",
+     'llm_model: CODE_AUTHOR.into(), llm_backend: CODE_AUTHOR.into(), latency_ms: 0, retry_count: 0, '
+     'assembled_prompt_sha256: String::new(), l0_count: 0, l1_count: 0,'),
     ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
     # A failed call's row: `failed_tool_calls` reads the key.
     ("audit", "core/src/tool_host/post_process.rs", 'Err(text) => payload["err"] = serde_json::Value::String'),
@@ -186,6 +192,7 @@ ENV = {
     "KASTELLAN_WEB_SEARCH_ENDPOINT": ("core/src/workers/web_search.rs",),
     "KASTELLAN_WEB_RESEARCH_ENDPOINT": ("core/src/workers/web_research.rs",),
     "KASTELLAN_PYTHON_EXEC_ENABLE": (PYTHON,),
+    "KASTELLAN_TIMEZONE": ("core/src/main.rs",),
     "KASTELLAN_LLM_LOCAL_URL": (CONFIG,),
     "KASTELLAN_LLM_LOCAL_MODEL": (CONFIG,),
     "KASTELLAN_LLM_EMBEDDING_URL": (CONFIG,),
@@ -277,6 +284,7 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(used - set(ENV), set())
 
     def test_the_named_copies_are_the_same_as_the_sources(self):
+        self.assertEqual(audit.CODE_AUTHOR, rust("CODE_AUTHOR", "core/src/scheduler/notebook/partial.rs"))
         self.assertEqual(live.UNIT, rust("CORE_SERVICE_NAME", "supervisor/src/specs.rs") + ".service")
         self.assertEqual(live._PROGRAM, ".local/lib/kastellan/kastellan")
         stop_s = int(re.search(r"const DEFAULT_TIMEOUT_STOP_SEC: u32 = (\d+);",

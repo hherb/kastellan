@@ -254,6 +254,11 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
     The Python tool is always on, in its default form: its own sandbox, the host's interpreter, the
     standard library only and no network. A settings file cannot turn it off (`_check_key`), so two runs
     of one world never differ in the tools the model is offered.
+
+    The daemon's clock is in UTC on every host. Every prompt names the current time with its zone, and
+    a question that asks for "my" date (`knowledge.preference`) is answered from the user's home zone,
+    which only a memory line gives. With the host's zone in the prompt instead, a model that ignores
+    its memory would be right on a host that happens to lie in the zone of the world.
     """
     env = cli_env(p, base_env)
     env.update({
@@ -265,6 +270,9 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
         "KASTELLAN_L0_RULES_FILE": str(p.seeds / "memory" / "l0_meta_rules.toml"),
         "KASTELLAN_EGRESS_FORCE_ROUTING": "1",
         "KASTELLAN_PYTHON_EXEC_ENABLE": "1",
+        # The daemon tells the planner the time in this zone (`core/src/main.rs`); unset, it is the
+        # host's. A world's dates are counted in UTC, and so is its day.
+        "KASTELLAN_TIMEZONE": "UTC",
     })
     for key, value in settings.items():
         _check_key(key, "settings")

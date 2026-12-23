@@ -5,6 +5,7 @@ This follows Rust code (paths under `core/src/`; `tests/test_mirrors.py` pins th
 - `audit_mirror.rs`: the files' names;
 - `scheduler/audit.rs`, `scheduler/audit/memory_rows.rs`, `scheduler/inner_loop_audit.rs`: the actions and payloads;
 - `tool_host/post_process.rs`: the actor of a tool's row;
+- `scheduler/notebook/partial.rs`: the author named in the row of an answer the daemon wrote itself;
 - `scheduler/runner.rs`: the order in which a lane ends one task and begins the next;
 - `cli_audit/task.rs`: the rows of a task cancelled before it began.
 """
@@ -14,6 +15,9 @@ import json
 from pathlib import Path
 from typing import Optional
 
+# The `llm_model` in the `plan.formulate` row of an answer that no model wrote. When a task runs out of
+# time the daemon can put the answer together itself from what was found; that row holds no prompt.
+CODE_AUTHOR = "code"
 # What the daemon writes about an insight a task's last plan gave.
 _INSIGHT_ENDINGS = ("l1.promoted", "l1.injection_blocked")
 
@@ -87,8 +91,12 @@ def l1_rendered(rows: list) -> Optional[int]:
     leave a memory out of a prompt without saying so anywhere else, so the smallest number is what a
     question can be said to have been asked with. None when no row says: no plan was made, or its
     row was too long to keep the key.
+
+    The row of an answer the daemon wrote itself (`CODE_AUTHOR`) is left out: it has a count of 0
+    because there was no prompt, not because a prompt lacked the memory.
     """
-    counts = [_payload(row).get("l1_count") for row in rows if row.get("action") == "plan.formulate"]
+    plans = [_payload(row) for row in rows if row.get("action") == "plan.formulate"]
+    counts = [plan.get("l1_count") for plan in plans if plan.get("llm_model") != CODE_AUTHOR]
     # `bool` is an `int` in Python, and no count.
     counts = [count for count in counts if isinstance(count, int) and not isinstance(count, bool)]
     return min(counts) if counts else None

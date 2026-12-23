@@ -189,8 +189,22 @@ class EnvTest(Case):
             KASTELLAN_ARTIFACTS_ROOT=str(p.artifacts), KASTELLAN_WORKSPACE_ROOT=str(p.workspace),
             KASTELLAN_PROMPTS_DIR=str(p.prompts),
             KASTELLAN_L0_RULES_FILE=str(p.seeds / "memory" / "l0_meta_rules.toml"),
-            KASTELLAN_EGRESS_FORCE_ROUTING="1", KASTELLAN_PYTHON_EXEC_ENABLE="1",
+            KASTELLAN_EGRESS_FORCE_ROUTING="1", KASTELLAN_PYTHON_EXEC_ENABLE="1", KASTELLAN_TIMEZONE="UTC",
             KASTELLAN_LLM_LOCAL_MODEL="m2"))
+
+    def test_the_daemons_clock_is_in_utc_on_every_host(self):
+        """The daemon tells the planner the time in its own zone, which is the host's unless it is given
+        one. A question about "my" date must not have one answer in Sydney and another in Denver."""
+        for base in (self.base, dict(self.base, TZ="Australia/Sydney", KASTELLAN_TIMEZONE="America/Denver")):
+            env = daemon_env(self.p, {}, None, base, None)
+            self.assertEqual(env["KASTELLAN_TIMEZONE"], "UTC")
+            self.assertNotIn("TZ", env)
+        path = self.tmp / "settings.env"
+        path.write_text("KASTELLAN_TIMEZONE=Australia/Sydney\n")
+        with self.assertRaisesRegex(SettingsError, "KASTELLAN_TIMEZONE"):
+            read_settings(path)
+        with self.assertRaisesRegex(SettingsError, "KASTELLAN_TIMEZONE"):
+            daemon_env(self.p, {"KASTELLAN_TIMEZONE": "Australia/Sydney"}, None, self.base, None)
 
     def test_python_is_on_whatever_else_the_daemon_is_given(self):
         mail = MailEndpoint("https://127.0.0.1:1", self.tmp / "token", self.tmp / "ca")
@@ -209,7 +223,6 @@ class EnvTest(Case):
                 read_settings(path)
             with self.assertRaisesRegex(SettingsError, key):
                 daemon_env(self.p, {key: "0"}, None, self.base, None)
-
 
     def test_absent_pass_through_variables_stay_absent_and_no_model_keeps_the_setting(self):
         env = daemon_env(self.p, {"KASTELLAN_LLM_LOCAL_MODEL": "m1"}, None, {"HOME": "/h"}, None)
