@@ -78,6 +78,11 @@ MIRRORS = (
     ("lifecycle", "core/src/workers/web_fetch.rs", 'const TOOL_NAME: &str = "web-fetch";'),
     ("lifecycle", "core/src/workers/web_search.rs", 'const TOOL_NAME: &str = "web-search";'),
     ("lifecycle", "core/src/workers/web_research.rs", 'const TOOL_NAME: &str = "web-research";'),
+    # A call to a tool of a skill is known by its method: the skill's name, a dot and the rest.
+    ("score", "core/src/workers/mail.rs", 'method: "mail.search",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.get_message",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.list_messages",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.get_attachment_text",'),
     ("score", "core/src/workers/web_fetch.rs", 'method: "web.fetch",'),
     ("score", "core/src/workers/web_search.rs", 'method: "web.search",'),
     ("score", "core/src/workers/web_search.rs", 'pub const WEB_SEARCH_BATCH_METHOD: &str = "web.search_batch";'),
@@ -210,6 +215,15 @@ class MirrorTest(unittest.TestCase):
         for module, file, text in MIRRORS:
             with self.subTest(module=module, file=file, text=text):
                 self.assertTrue(text in squeezed(source(file)))
+
+    def test_every_skill_has_a_tool_whose_method_begins_with_its_name(self):
+        """`score._reached` tells the calls of a skill by that. A skill without such a method could never
+        have a question without an answer scored right."""
+        methods = re.findall(r'"(\w+\.\w+)"', " ".join(text for module, _, text in MIRRORS if module == "score"))
+        self.assertGreater(len(methods), 6)
+        for skill in runner.SKILLS:
+            self.assertTrue([m for m in methods if m.startswith(skill + ".")], skill)
+        self.assertEqual({m.split(".")[0] for m in methods}, set(runner.SKILLS))
 
     def test_every_module_with_a_copy_names_its_source_in_its_docstring(self):
         rows = {(module, file) for module, file, _ in MIRRORS}

@@ -3,8 +3,9 @@
 A report is made from a run directory and the world's questions alone, so it can be made after
 the instance is gone. It names no question's text, no answer and no value of a key.
 
-The methods of the web tools, by which a call to one is known in a record, are those in
-`core/src/workers/web_fetch.rs`, `web_search.rs` and `web_research.rs` (`tests/test_mirrors.py` pins them).
+A call to a tool of a skill is known in a record by its method, whose name begins with the skill's and a
+dot: "mail.search", "web.fetch". The methods are those in `core/src/workers/mail.rs`, `web_fetch.rs`,
+`web_search.rs` and `web_research.rs` (`tests/test_mirrors.py` pins them).
 """
 from __future__ import annotations
 
@@ -21,8 +22,6 @@ from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE
 
 POINTS = {"right": 1.0, "partial": 0.5, "incomplete": 0.0, "failed": 0.0, "wrong": -0.5}
-# How the name of every method of a web tool begins: "web.fetch", "web.search", "web.research".
-_WEB_METHOD = "web."
 DEAD_WEB = ("no web question was answered with a call to a web tool, so the answers say nothing about the web; "
             "see the daemon's log for the tools it had")
 
@@ -68,11 +67,27 @@ def verdict(answer: str, key: Key, state: str) -> str:
     return "partial" if 2 * stated >= len(key.items) else "incomplete"
 
 
-def judge(record: dict, key: Key) -> str:
-    """The verdict on an answer record. That there is no answer cannot be known without a look, so
-    "right" on such a question takes at least one tool call."""
+def _reached(record: dict, skill: str) -> bool:
+    """Whether the record holds a call that went through to a tool of the skill.
+
+    A call that failed shows nothing: with a server down every call is made, recorded and failed. A
+    record from before failures were counted has no `failed_tool_calls`, and each of its calls counts
+    as it did then.
+    """
+    failed = record.get("failed_tool_calls") or {}
+    return any(method.startswith(skill + ".") and (count or 0) > (failed.get(method) or 0)
+               for method, count in (record.get("tool_calls") or {}).items())
+
+
+def judge(record: dict, key: Key, skill: str) -> str:
+    """The verdict on the answer record of a question of the skill.
+
+    That there is no answer cannot be known without a look, so "right" on such a question takes at
+    least one call that went through to a tool of the question's own skill. A search of the mail is no
+    look at the web, and a fetch that reached nothing is no look at all.
+    """
     found = verdict(record.get("answer") or "", key, record.get("state"))
-    if found == "right" and not (key.required or key.items) and not sum((record.get("tool_calls") or {}).values()):
+    if found == "right" and not (key.required or key.items) and not _reached(record, skill):
         return "incomplete"
     return found
 
@@ -142,7 +157,7 @@ def report(run_dir: Path) -> tuple:
         lines.append(line)
         if ident in questions:
             line["skill"] = questions[ident].skill
-            line["verdict"] = judge(record, questions[ident].key)
+            line["verdict"] = judge(record, questions[ident].key, questions[ident].skill)
             line["points"] = POINTS[line["verdict"]]
         elif questions:
             reasons.append("the world has no question {}".format(ident))
@@ -181,18 +196,11 @@ def _web_was_used(lines: list) -> bool:
     """False only if web questions were asked and not one of them was answered with a call to a web tool.
 
     A daemon can advertise its web tools while every call to them fails, or a model can answer from what
-    it believes. Either way the run measured nothing of the web skill; one call that went through, for
-    one web question, is enough to show that the tools were alive. A call that failed shows nothing: with
-    the web server down every call is made, recorded and failed. A record from before failures were
-    counted has no `failed_tool_calls`, and each of its calls counts as it did then.
+    it believes. Either way the run measured nothing of the web skill; one call that went through
+    (`_reached`), for one web question, is enough to show that the tools were alive.
     """
-    def reached_the_web(line: dict) -> bool:
-        failed = line.get("failed_tool_calls") or {}
-        return any(method.startswith(_WEB_METHOD) and (count or 0) > (failed.get(method) or 0)
-                   for method, count in (line["tool_calls"] or {}).items())
-
     web = [line for line in lines if line["skill"] == "web"]
-    return not web or any(reached_the_web(line) for line in web)
+    return not web or any(_reached(line, "web") for line in web)
 
 
 def _is_development_run(run: dict) -> bool:

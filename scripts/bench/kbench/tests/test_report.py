@@ -135,6 +135,30 @@ class ReportTest(unittest.TestCase):
             self.answer(1, "There is none.", tool_calls=calls)
             self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
 
+    def test_that_there_is_none_on_the_web_needs_a_web_call_that_went_through(self):
+        """The report is valid, since another web question reached the web; this one's answer is still no look."""
+        some = Question("web.q1", "web", "web.q1", "dev", True, "?", KEY, ())
+        none = Question("web.q2", "web", "web.q2", "dev", True, "?", Key((), KEY.decoys, (), ("AA9-AAA",)), ())
+        (self.world / "questions.json").write_text(json.dumps([asdict(some), asdict(none)]))
+        self.write_run(questions=["web.q1", "web.q2"], skills=["web"], demanded={"web": 2})
+        self.pin_questions()
+
+        def answer(ident, text, calls, failed):
+            record = {"question_id": ident, "task_id": 1, "state": "completed", "answer": text, "exit_code": 0,
+                      "seconds": 1.0, "planner_calls": 2, "dispatch_calls": 1, "tool_calls": calls,
+                      "failed_tool_calls": failed, "marker": WORLD}
+            (self.dir / "answers" / (ident + ".json")).write_text(json.dumps(record))
+
+        answer("web.q1", "Marlow Pty Ltd, AUD 1,284.37", {"web.fetch": 1}, {})
+        for calls, failed, wanted in (({"mail.search": 3}, {}, "incomplete"),
+                                      ({"web.fetch": 2}, {"web.fetch": 2}, "incomplete"),
+                                      ({"mail.search": 3, "web.search": 1}, {}, "right"),
+                                      ({"web.fetch": 2}, {"web.fetch": 1}, "right")):
+            answer("web.q2", "There is none.", calls, failed)
+            made, reasons = score.report(self.dir)
+            self.assertEqual(reasons, [], (calls, failed))
+            self.assertEqual([line["verdict"] for line in made["questions"]], ["right", wanted], (calls, failed))
+
     def with_web(self, calls, asked=("mail", "web"), failed=None):
         """The run with three web questions as well, each answered rightly after `calls`.
 

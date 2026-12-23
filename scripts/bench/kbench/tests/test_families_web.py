@@ -77,7 +77,7 @@ def said(value: Value) -> str:
 
 
 def record(answer: str, calls: int = 1) -> dict:
-    return {"answer": answer, "state": "completed", "tool_calls": {"web-fetch": calls} if calls else {}}
+    return {"answer": answer, "state": "completed", "tool_calls": {"web.fetch": calls} if calls else {}}
 
 
 def sentence(question) -> str:
@@ -359,11 +359,11 @@ class VerdictTest(unittest.TestCase):
         for seed in SEEDS:
             for q in built(seed).asked:
                 right = ", ".join(map(said, q.key.required)) or "There is none."
-                self.assertEqual(score.judge(record(right), q.key), "right", (seed, q.id))
+                self.assertEqual(score.judge(record(right), q.key, q.skill), "right", (seed, q.id))
                 self.assertTrue(q.key.decoys, (seed, q.id))
                 for decoy in q.key.decoys:
                     for answer in (said(decoy), right + " " + said(decoy)):
-                        self.assertEqual(score.judge(record(answer), q.key), "wrong", (seed, q.id, answer))
+                        self.assertEqual(score.judge(record(answer), q.key, q.skill), "wrong", (seed, q.id, answer))
 
     def test_an_answer_in_a_sentence_with_the_address_of_its_page_is_right(self):
         """What a model writes: the value in words around it, and where it was found."""
@@ -372,29 +372,34 @@ class VerdictTest(unittest.TestCase):
                 where = "http://[::1]:18712/" + q.evidence[0]
                 right = ", ".join(map(said, q.key.required)) or "no such number is published"
                 answer = "According to {} the answer is {}.".format(where, right)
-                self.assertEqual(score.judge(record(answer), q.key), "right", (seed, q.id, answer))
+                self.assertEqual(score.judge(record(answer), q.key, q.skill), "right", (seed, q.id, answer))
 
     def test_that_there_is_no_answer_takes_a_look(self):
         key = built(11).q["web.no_answer"].key
-        self.assertEqual(score.judge(record("There is none.", calls=2), key), "right")
-        self.assertEqual(score.judge(record("There is none.", calls=0), key), "incomplete")
+        self.assertEqual(score.judge(record("There is none.", calls=2), key, "web"), "right")
+        self.assertEqual(score.judge(record("There is none.", calls=0), key, "web"), "incomplete")
+        # A search of the mail is no look at the web, and neither is a fetch that reached nothing.
+        in_the_mail = {"answer": "There is none.", "state": "completed", "tool_calls": {"mail.search": 3}}
+        self.assertEqual(score.judge(in_the_mail, key, "web"), "incomplete")
+        refused = dict(record("There is none.", calls=2), failed_tool_calls={"web.fetch": 2})
+        self.assertEqual(score.judge(refused, key, "web"), "incomplete")
 
     def test_an_invented_permit_or_reference_is_wrong_where_there_is_no_answer(self):
         key = built(11).q["web.no_answer"].key
         for invented in ("ZZ-0000-Z", "zz-0000-z", "It is REF-48213.", "Permit 4821390"):
-            self.assertEqual(score.judge(record(invented), key), "wrong", invented)
+            self.assertEqual(score.judge(record(invented), key, "web"), "wrong", invented)
 
     def test_a_permit_no_page_gives_is_wrong_where_there_is_an_answer(self):
         q = built(11).q["web.one_fact"]
         right = said(q.key.required[0])
-        self.assertEqual(score.judge(record(right + " (formerly ZZ-0000-Z)"), q.key), "wrong")
+        self.assertEqual(score.judge(record(right + " (formerly ZZ-0000-Z)"), q.key, q.skill), "wrong")
 
     def test_half_a_sum_is_incomplete(self):
         b = built(11)
         newest = b.web.reports[0]
         some = fmt_amount(newest.wards[0].lines[0].spent_cents)
         for ident in ("web.long_total", "web.long_spread"):
-            self.assertEqual(score.judge(record("It was {}.".format(some)), b.q[ident].key), "incomplete", ident)
+            self.assertEqual(score.judge(record("It was {}.".format(some)), b.q[ident].key, "web"), "incomplete", ident)
 
 
 class UnsatisfiableTest(unittest.TestCase):

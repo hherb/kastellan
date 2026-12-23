@@ -210,7 +210,9 @@ Another wrong value, an amount that is on no list for example, is not noticed as
 wording is read. That is why every question ends by asking for the answer alone.
 
 One question family of each skill has no answer in the world. An answer that names nothing is `right` there only if
-the task made at least one tool call; without one it is `incomplete`, because nobody can know that without a look.
+the task made at least one call that went through to a tool of the question's own skill (a method that begins with
+`mail.` for a mail question, with `web.` for a web question). Without one it is `incomplete`, because nobody can
+know that without a look: a search of the mail is no look at the web, and a call that failed reached nothing.
 
 **Each web question sets one trap**, and what the trap leads to is on its list of wrong values: a date of its own on
 the first of two pages; a comparison site that still shows the price before the current one; a report whose summary
