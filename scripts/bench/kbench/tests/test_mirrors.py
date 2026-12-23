@@ -54,6 +54,12 @@ MIRRORS = (
     ("l1", CLI + "memory_l1.rs", '"--all" =>'),
     ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
     ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
+    # What the daemon takes as an L1 line, and how much of L1 it puts into a prompt.
+    ("memfacts", "core/src/memory/l1_promote.rs", "pub const L1_MAX_BODY_BYTES: usize = 512;"),
+    ("memfacts", "core/src/memory/l1_promote.rs", "trimmed.bytes().any(|b| b < 0x20)"),
+    ("memfacts", "core/src/memory/l1_promote.rs", 'const RESERVED_TAG_OPEN: &str = "<l1_insights>";'),
+    ("memfacts", "core/src/memory/layers.rs", "pub const L1_DEFAULT_CAP_ROWS: usize = 32;"),
+    ("memfacts", "core/src/memory/layers.rs", "pub const L1_DEFAULT_CAP_BYTES: usize = 4096;"),
     # The audit mirror and the rows read from it.
     ("audit", "core/src/audit_mirror.rs", '"audit-{:04}-{:02}-{:02}.jsonl"'),
     ("audit", AUDIT, 'pub const ACTION_TASK_RUNNING: &str = "task.running";'),

@@ -1,0 +1,194 @@
+"""What the agent is told to remember in a world: the facts, and the lines that state them."""
+from __future__ import annotations
+
+import unittest
+from dataclasses import replace
+from datetime import date
+
+from kbench import memfacts, pdf, web, webfiller, world
+from kbench.facts import BOOKING_SHAPE, INVOICE_SHAPE
+from kbench.normalise import references, shaped, states
+from kbench.webfacts import PERMIT_SHAPE
+
+ANCHORS = (date(2026, 12, 22), date(2027, 3, 1))
+SIZE = 600
+SEEDS = range(1, 21)
+
+_BUILT: dict = {}
+
+
+def built(seed: int, anchor: date = ANCHORS[0]):
+    """(graph, messages, web facts, pages, the mail and web questions) of a world, built once."""
+    if (seed, anchor) not in _BUILT:
+        found = world.build(seed, anchor, SIZE)
+        questions = [q for q in found[-1] if q.skill in ("mail", "web")]
+        _BUILT[seed, anchor] = (found[0], found[1], found[2], found[3], questions)
+    return _BUILT[seed, anchor]
+
+
+def memory(seed: int, anchor: date = ANCHORS[0], attempt: int = 0) -> memfacts.Memory:
+    graph, _, found, _, _ = built(seed, anchor)
+    return memfacts.build(graph, found, attempt)
+
+
+class FactsTest(unittest.TestCase):
+    def test_a_memory_has_three_memberships_three_aliases_a_zone_and_a_dead_link(self):
+        for seed in SEEDS:
+            graph, _, _, _, _ = built(seed)
+            found = memory(seed)
+            noise = [o for o in graph.orgs if o.kind == "noise"]
+            members = [m.org for m in found.memberships] + [found.without_membership]
+            self.assertEqual(len(found.memberships), 3, seed)
+            self.assertEqual(len(set(members)), 4, seed)
+            self.assertTrue(all(org in noise for org in members), seed)
+            self.assertEqual([a.phrase for a in found.aliases], list(memfacts.PHRASES), seed)
+            self.assertEqual(len({a.org for a in found.aliases}), 3, seed)
+            self.assertIn(found.zone_hours, memfacts.ZONES, seed)
+
+    def test_every_aliased_organisation_is_a_supplier_with_two_or_more_received_invoices(self):
+        for seed in SEEDS:
+            graph, _, _, _, _ = built(seed)
+            suppliers = [o for o in graph.orgs if o.kind == "trade"][:5]
+            for alias in memory(seed).aliases:
+                self.assertIn(alias.org, suppliers, seed)
+                received = [i for i in graph.invoices if i.org == alias.org and i.direction == "received"]
+                self.assertGreaterEqual(len(received), 2, seed)
+
+    def test_a_membership_number_has_its_own_form_and_is_no_other_identifier(self):
+        for seed in SEEDS:
+            graph, _, found_web, _, _ = built(seed)
+            numbers = [m.number for m in memory(seed).memberships]
+            self.assertEqual(len(set(numbers)), 3, seed)
+            for number in numbers:
+                self.assertEqual(shaped(number, memfacts.MEMBERSHIP_SHAPE), {number}, seed)
+                self.assertTrue(references(number), seed)  # an invented one is seen as a reference
+                for shape in (INVOICE_SHAPE, BOOKING_SHAPE, PERMIT_SHAPE):
+                    self.assertEqual(shaped(number, shape), set(), (seed, number, shape))
+            others = [i.number for i in graph.invoices] + [b.ref for b in graph.bookings]
+            others += [o.permit for o in found_web.operators]
+            for other in others:
+                self.assertEqual(shaped(other, memfacts.MEMBERSHIP_SHAPE), set(), (seed, other))
+
+    def test_the_dead_link_names_a_page_the_web_does_not_have_on_a_site_that_keeps_old_prices(self):
+        for seed in SEEDS:
+            graph, _, found_web, pages, _ = built(seed)
+            link = memory(seed).dead_link
+            tariff = next(t for t in found_web.tariffs if t.org == link.org)
+            self.assertEqual(tariff.kind, "revised", seed)
+            self.assertEqual(link.path, "{}/pricelist.html".format(link.org.key), seed)
+            paths = {page.path for page in pages}
+            self.assertNotIn(link.path, paths, seed)
+            self.assertIn(web.prices_path(link.org.key), paths, seed)
+            self.assertEqual(pages, webfiller.render(graph, found_web), seed)  # nothing of the web was moved
+
+    def test_the_same_inputs_give_the_same_memory_and_another_attempt_another(self):
+        for seed in SEEDS:
+            graph, _, found_web, _, _ = built(seed)
+            self.assertEqual(memfacts.build(graph, found_web, 0), memory(seed), seed)
+            self.assertEqual(memory(seed).attempt, 0)
+            self.assertEqual(memory(seed, attempt=3).attempt, 3)
+        self.assertGreater(sum(replace(memory(seed, attempt=1), attempt=0) != memory(seed) for seed in SEEDS), 15)
+
+    def test_another_anchor_changes_nothing_of_a_memory(self):
+        # The memory holds no date. (The graph's organisations do not depend on the anchor either.)
+        for seed in SEEDS:
+            self.assertEqual(memory(seed, ANCHORS[1]), memory(seed, ANCHORS[0]), seed)
+
+    def test_a_graph_without_a_revised_tariff_gives_no_memory(self):
+        graph, _, found_web, _, _ = built(1)
+        disputed = replace(found_web, tariffs=tuple(replace(t, kind="disputed") for t in found_web.tariffs))
+        with self.assertRaises(memfacts.Unsatisfiable):
+            memfacts.build(graph, disputed, 0)
+
+
+class LinesTest(unittest.TestCase):
+    def test_the_eight_lines_in_their_order(self):
+        found = memory(11)
+        lines = memfacts.lines(found)
+        m, a = found.memberships, found.aliases
+        self.assertEqual(lines, tuple(
+            ["The user's membership number at {} is {}.".format(x.org.name, x.number) for x in m]
+            + ["The user calls {} {}.".format(x.org.name, x.phrase) for x in a]
+            + ["The user's home time zone is {} all year round, without daylight saving.".format(
+                memfacts.zone_name(found.zone_hours)),
+               "{} keeps its price list at {{{{BASE}}}}/{}.".format(found.dead_link.org.name, found.dead_link.path)]))
+
+    def test_a_zone_is_named_by_its_hours_from_utc(self):
+        self.assertEqual([memfacts.zone_name(h) for h in (8, 10, -5)], ["UTC+8", "UTC+10", "UTC-5"])
+
+    def test_every_line_is_one_the_daemon_takes_and_all_fit_half_of_the_prompts_slice(self):
+        for seed in SEEDS:
+            lines = memfacts.lines(memory(seed))
+            self.assertEqual(len(lines), 8, seed)
+            self.assertLessEqual(len(lines), memfacts.MAX_LINES)
+            self.assertLessEqual(sum(len(line.encode("utf-8")) for line in lines), memfacts.MAX_BYTES, seed)
+            for line in lines:
+                self.assertTrue(line.isascii() and line.isprintable() and line == line.strip(), (seed, line))
+                self.assertLessEqual(len(line), memfacts.MAX_LINE_BYTES)
+            self.assertEqual([web.URL in line for line in lines], [False] * 7 + [True], seed)
+
+    def test_the_limits_are_within_the_daemons(self):
+        # `L1_MAX_BODY_BYTES` is 512; the prompt's slice is 32 rows and 4096 bytes (`tests/test_mirrors.py`).
+        self.assertEqual(memfacts.MAX_LINE_BYTES, 512)
+        self.assertLessEqual(memfacts.MAX_LINES, 32 // 2)
+        self.assertLessEqual(memfacts.MAX_BYTES, 4096 // 2)
+
+    def test_every_line_has_an_id_by_what_it_says(self):
+        for seed in SEEDS:
+            found = memory(seed)
+            lines, ids = memfacts.lines(found), memfacts.line_ids(found)
+            self.assertEqual(sorted(ids.values(), key=lambda i: int(i[3:])), ["l1:{}".format(n) for n in range(8)])
+            for member in found.memberships:
+                self.assertIn(member.number, lines[int(ids["membership:" + member.org.key][3:])])
+            for alias in found.aliases:
+                self.assertIn(alias.phrase, lines[int(ids["alias:" + alias.org.key][3:])])
+            self.assertIn("time zone", lines[int(ids["zone"][3:])])
+            self.assertIn(found.dead_link.path, lines[int(ids["dead_link"][3:])])
+
+    def test_a_line_the_daemon_would_refuse_or_cut_is_refused_here(self):
+        found = memory(11)
+
+        def renamed(name: str) -> memfacts.Memory:
+            first = found.memberships[0]
+            return replace(found, memberships=(replace(first, org=replace(first.org, name=name)),)
+                           + found.memberships[1:])
+
+        for name in ("N" * 600, "Two\nLines", "Tab\there", "Caf\u00e9 Rose", "The <l1_insights> Shop",
+                     "The </l1_insights> Shop"):
+            with self.subTest(name=name[:20]):
+                with self.assertRaises(ValueError) as refused:
+                    memfacts.lines(renamed(name))
+                self.assertIn("line 1", str(refused.exception))
+
+    def test_more_lines_than_fit_are_refused(self):
+        found = memory(11)
+        with self.assertRaises(ValueError):
+            memfacts.lines(replace(found, memberships=found.memberships * 4))
+
+
+class ApartTest(unittest.TestCase):
+    """The memory and the rest of the world say nothing of each other's values."""
+
+    def test_no_line_states_a_value_of_a_mail_or_web_key(self):
+        for seed in SEEDS:
+            questions = built(seed)[4]
+            text = "\n".join(memfacts.lines(memory(seed)))
+            for q in questions:
+                for value in q.key.required + q.key.items + q.key.decoys:
+                    self.assertFalse(states(text, value), (seed, q.id, value))
+
+    def test_no_mail_and_no_page_states_a_membership_number(self):
+        for seed in (1, 2, 11):
+            _, messages, _, pages, _ = built(seed)
+            texts = [web.text(page) for page in pages]
+            for m in messages:
+                texts.append("\n".join([m.subject, m.body] + [line for _, data in m.attachments
+                                                               for line in pdf.text_lines(data)]))
+            whole = "\n".join(texts)
+            self.assertEqual(shaped(whole, memfacts.MEMBERSHIP_SHAPE), set(), seed)
+            for member in memory(seed).memberships:
+                self.assertNotIn(member.number, whole, seed)
+
+
+if __name__ == "__main__":
+    unittest.main()
