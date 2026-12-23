@@ -61,6 +61,14 @@ class RankingTest(unittest.TestCase):
         ])
         self.assertEqual([h["path"] for h in index.search("ferry")], ["z.html", "a.html"])
 
+    def test_of_two_pages_with_a_word_as_often_the_shorter_comes_first(self):
+        """A word among few says more about its page than the same word among many (BM25's `B`)."""
+        index = websearch.Index([
+            {"path": "a.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn. " + "It rains. " * 40},
+            {"path": "z.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn."},
+        ])
+        self.assertEqual([h["path"] for h in index.search("ferry")], ["z.html", "a.html"])
+
     def test_a_hit_has_path_title_and_snippet(self):
         _, found, records, index = world(1)
         hit = index.search(found.operators[0].org.name)[0]
