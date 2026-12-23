@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import audit, lifecycle, live, precheck, replies, runner, turns
+from kbench import audit, lifecycle, live, precheck, replies, runner, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -269,6 +269,28 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(re.findall(r"ExitCode::from\((\d+)\)", waits), ["0"])
         lost = text[text.index("if failures > FOLLOW_RETRIES {"):]
         self.assertEqual(re.search(r"ExitCode::from\((\d+)\)", lost).group(1), "1")
+
+
+class PageFormTest(unittest.TestCase):
+    """The web workers' extractor is tested on pages in the generator's form; these are those pages."""
+    EXTRACT = "workers/web-common/src/extract.rs"
+
+    def constant(self, name):
+        """A Rust string constant as the text it stands for."""
+        return rust(name, self.EXTRACT).replace("\\n", "\n").replace('\\"', '"')
+
+    def test_the_extractors_sample_page_is_what_the_generator_writes(self):
+        self.assertEqual(self.constant("KBENCH_PAGE"), web.html_page("Sample title", [
+            "First paragraph with AUD 1,284.37.", "Second paragraph, opened on 14 December 2019.",
+            "Third: permit HB-2291-K."]))
+
+    def test_the_extractors_smallest_page_is_smaller_than_any_the_generator_writes(self):
+        small = web.html_page("A small page", [
+            "One short paragraph of a small page.", "A second, as short as the first.", "And a third to end it."])
+        self.assertEqual(self.constant("KBENCH_SMALLEST_PAGE"), small)
+        # `test_webfiller` demands three paragraphs and 200 characters of text of every page.
+        self.assertEqual(small.count("<p>"), 3)
+        self.assertLess(len(small) - len(web.html_page("", [])), 200)
 
 
 if __name__ == "__main__":
