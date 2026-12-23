@@ -1,8 +1,9 @@
 """Search over the pages of a world's web: tokens, an index and a ranking. Pure.
 
-The ranking is BM25 over the words of a page, with the words of its title counted three times. It is
-defined here in full, and not left to a library, so that the same query gives the same hits on every
-host and Python version: a benchmark whose search moved between runs would measure the search.
+The ranking is BM25 over the words of a page, with the words of its title counted three times and
+with one change: a page longer than the average is not marked down for its length (see `_LONGEST`).
+It is defined here in full, and not left to a library, so that the same query gives the same hits on
+every host and Python version: a benchmark whose search moved between runs would measure the search.
 """
 from __future__ import annotations
 
@@ -17,6 +18,9 @@ B = 0.75
 # A page's `text` begins with its title (`web.text`), so adding the title's words twice more counts
 # them three times.
 _TITLE_EXTRA = 2
+# The most a page's length counts for, as a multiple of the average page's. A shorter page is still
+# marked up for being short; a longer one is treated as an average one.
+_LONGEST = 1.0
 SNIPPET_CHARACTERS = 160
 _WORD = re.compile("[a-z0-9]+")
 _PLACES = 6  # decimals a score is rounded to before pages are ordered
@@ -58,13 +62,15 @@ class Index:
         words = sorted(set(tokens(query)))
         scored = []
         for path, title, shown, counts in self._pages:
-            length = sum(counts.values())
+            # BM25 marks a page down by how much longer it is than the average. Here that stops at the
+            # average (`_LONGEST`): most pages of a world are a few lines and a report is a hundred times
+            # that, so plain BM25 would rank a report below every short page that names it.
+            length = min(sum(counts.values()) / self._mean_length, _LONGEST)
             score = 0.0
             for word in words:
                 seen = counts[word]
                 if seen:
-                    score += self._weight(word) * seen * (K1 + 1) / (
-                        seen + K1 * (1 - B + B * length / self._mean_length))
+                    score += self._weight(word) * seen * (K1 + 1) / (seen + K1 * (1 - B + B * length))
             if score > 0:
                 scored.append((-round(score, _PLACES), path, title, shown))
         scored.sort()

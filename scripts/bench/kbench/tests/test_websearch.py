@@ -47,6 +47,31 @@ class RankingTest(unittest.TestCase):
                 self.assertIn("{}/about.html".format(operator.org.key), hits, (seed, hits))
                 self.assertIn("{}/guide/about.html".format(operator.org.key), hits, (seed, hits))
 
+    def test_a_long_report_is_found_by_what_it_is_called_and_by_what_it_is_about(self):
+        """A page a hundred times as long as most is still the page: its length does not push it out of the hits."""
+        for seed in (1, 2, 3, 11):
+            _, found, _, index = world(seed)
+            reports = [web.report_path(report.year) for report in found.reports]
+            for query in (webfacts.COUNCIL + " works report", "most recent works report " + webfacts.COUNCIL,
+                          "{} {} spent wards".format(webfacts.COUNCIL, webfacts.CATEGORIES[2])):
+                hits = [h["path"] for h in index.search(query)][:6]
+                self.assertEqual(sorted(set(reports) & set(hits)), sorted(reports), (seed, query, hits))
+            for report in found.reports:
+                query = "{} works report {}".format(webfacts.COUNCIL, report.year)
+                hits = [h["path"] for h in index.search(query)][:3]
+                self.assertIn(web.report_path(report.year), hits, (seed, query, hits))
+
+    def test_a_long_page_is_not_marked_down_for_its_length_but_a_short_one_is_marked_up(self):
+        pages = [{"path": "a-long.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 400},
+                 {"path": "b-above.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 100},
+                 {"path": "c-short.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves."}]
+        # Twenty more of a middling length, without the word: the first two are both above the average.
+        pages += [{"path": "x{}.html".format(n), "title": "Notes", "text": "Notes\n\n" + "It rains. " * 30}
+                  for n in range(20)]
+        hits = [h["path"] for h in websearch.Index(pages).search("ferry")]
+        # The two above the average score alike, so their paths decide: the longer is not behind the less long.
+        self.assertEqual(hits, ["c-short.html", "a-long.html", "b-above.html"])
+
     def test_a_place_finds_its_gazetteer_entry_first_or_second(self):
         _, found, _, index = world(11)
         for mark in found.landmarks:
