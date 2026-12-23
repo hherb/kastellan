@@ -222,7 +222,9 @@ Another wrong value, an amount that is on no list for example, is not noticed as
 `incomplete` if the required value is missing.
 
 **A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
-wording is read. That is why every question ends by asking for the answer alone.
+wording is read. That is why every question ends by asking for the answer alone. The rule also reaches what the
+daemon adds: below an answer it puts the rows a `sift` kept, and a kept row that states a listed wrong value makes
+a right first line `wrong` (seen once, 2026-12-23: the newest invoice was named, and the table held an older one).
 
 One question family of the mail, of the web and of knowledge has no answer in the world. For the mail and the web,
 an answer that names nothing is `right` there only if the task made at least one call that went through to a tool of
@@ -383,8 +385,14 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
 - **No tool reads past 100 KiB of one page.** The long reports stay below it (about 78 KiB as HTML). The extractor
   also leaves a page's heading out of its text, so no question rests on a title. The guard reads the first 64 KiB
   of a result, which is less than a long report.
-- **`web.research` has not been called in a real run**, and three of the seven web families (the test split) have
-  not been asked; the [note](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md) has the list.
+- **`web.research` has not been called in a real run**, not even for `web.compare`, the family built to call for
+  it; and the test split (three web families, one of knowledge, one of plans) has not been asked. The notes have
+  the lists: [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
+  [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
+- **A page that does not exist is an answer, not a failure**, so a record does not show whether a model met the
+  out-of-date address; the audit rows do (`status: 404`). And a `plan.formulate` row over about 10 KB is cut by
+  the daemon's audit mirror and loses its count of memory lines; such a row is passed over
+  ([issue 1102](https://github.com/hherb/kastellan/issues/1102) lists these and the other small findings).
 - **The web is one server on one port.** Each "site" is a path prefix of `http://[::1]:<port>/`, not a host name; a
   model sees one origin with 27 sites under it. No page of the real web can be fetched because the benchmark
   database has no allowlist row for a web tool: do not add one.

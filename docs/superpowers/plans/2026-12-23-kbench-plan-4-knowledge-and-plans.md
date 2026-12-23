@@ -42,6 +42,8 @@ The operator may overrule each before the pull request merges.
    how "a task whose first plan must fail and be replaced" is built: a model that trusts the line fetches a page
    that is not there and has to search. A model that searches at once never meets it; the record shows which
    happened (`failed_tool_calls`), the verdict does not depend on it.
+   *Corrected after the first run:* a fetch that comes back with 404 is a completed call and is not in
+   `failed_tool_calls`. The audit rows show it (`status: 404`); a record does not (issue 1102).
 6. **The preference question has no wrong value on its list.** The value a model gives that ignores the time
    zone is the date in the question itself, which a careful answer may repeat. Such an answer is `incomplete`,
    not `wrong`.
