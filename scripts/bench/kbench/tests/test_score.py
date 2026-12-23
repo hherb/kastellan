@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 
+from kbench import score
 from kbench.families import ANY_REFERENCE, Key, Value
 from kbench.score import POINTS, judge, verdict
 
@@ -186,6 +187,17 @@ class NeedsALookTest(unittest.TestCase):
             self.assertEqual(judge(record, ANY_NONE, "web"), wanted, (calls, failed))
         record = {"answer": "There is none.", "state": "completed", "tool_calls": {"web.fetch": 1}}
         self.assertEqual(judge(record, ANY_NONE, "web"), "right")
+
+    def test_a_skill_that_no_tool_serves_needs_no_look(self):
+        """What the agent remembers is in every prompt, and no tool reads it: for a knowledge question,
+        that there is none can be known without a call. Plans has no such question, and needs none."""
+        self.assertEqual(score.LOOKS, {"mail": ("mail.",), "web": ("web.",)})
+        for calls in (None, {}, {"mail.search": 2}, {"web.fetch": 1}):
+            record = {"answer": "There is none.", "state": "completed", "tool_calls": calls}
+            self.assertEqual(judge(record, ANY_NONE, "knowledge"), "right", calls)
+            self.assertEqual(judge(record, ANY_NONE, "plans"), "right", calls)
+        record = {"answer": "It is X7K9QZ.", "state": "completed", "tool_calls": {}}
+        self.assertEqual(judge(record, ANY_NONE, "knowledge"), "wrong")
 
     def test_a_look_does_not_make_an_invented_reference_right(self):
         record = {"answer": "It is X7K9QZ.", "state": "completed", "tool_calls": {"mail.search": 3}}

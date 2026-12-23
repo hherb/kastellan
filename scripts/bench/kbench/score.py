@@ -67,15 +67,21 @@ def verdict(answer: str, key: Key, state: str) -> str:
     return "partial" if 2 * stated >= len(key.items) else "incomplete"
 
 
-def _reached(record: dict, skill: str) -> bool:
-    """Whether the record holds a call that went through to a tool of the skill.
+# The tools that hold what a question of a skill asks about, each by the beginning of its methods'
+# names. "There is none" is right only after a call that went through to one of them. A skill that is
+# not here needs no look: what the agent remembers is in every prompt, and no tool reads it.
+LOOKS = {"mail": ("mail.",), "web": ("web.",)}
+
+
+def _reached(record: dict, prefix: str) -> bool:
+    """Whether the record holds a call that went through to a method whose name begins with `prefix`.
 
     A call that failed shows nothing: with a server down every call is made, recorded and failed. A
     record from before failures were counted has no `failed_tool_calls`, and each of its calls counts
     as it did then.
     """
     failed = record.get("failed_tool_calls") or {}
-    return any(method.startswith(skill + ".") and (count or 0) > (failed.get(method) or 0)
+    return any(method.startswith(prefix) and (count or 0) > (failed.get(method) or 0)
                for method, count in (record.get("tool_calls") or {}).items())
 
 
@@ -83,11 +89,13 @@ def judge(record: dict, key: Key, skill: str) -> str:
     """The verdict on the answer record of a question of the skill.
 
     That there is no answer cannot be known without a look, so "right" on such a question takes at
-    least one call that went through to a tool of the question's own skill. A search of the mail is no
-    look at the web, and a fetch that reached nothing is no look at all.
+    least one call that went through to a tool of the question's own skill (`LOOKS`). A search of the
+    mail is no look at the web, and a fetch that reached nothing is no look at all.
     """
     found = verdict(record.get("answer") or "", key, record.get("state"))
-    if found == "right" and not (key.required or key.items) and not _reached(record, skill):
+    looks = LOOKS.get(skill, ())
+    if found == "right" and not (key.required or key.items) and looks \
+            and not any(_reached(record, prefix) for prefix in looks):
         return "incomplete"
     return found
 
@@ -200,7 +208,7 @@ def _web_was_used(lines: list) -> bool:
     (`_reached`), for one web question, is enough to show that the tools were alive.
     """
     web = [line for line in lines if line["skill"] == "web"]
-    return not web or any(_reached(line, "web") for line in web)
+    return not web or any(_reached(line, "web.") for line in web)
 
 
 def _is_development_run(run: dict) -> bool:
