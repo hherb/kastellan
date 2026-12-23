@@ -22,6 +22,8 @@ BOXES = ("inbox", "sent")
 MANIFEST = "manifest.json"
 QUESTIONS = "questions.json"
 _FACTS = "facts.json"
+# The pages of the world's web: a list of `web.record`s, sorted by path.
+WEB_PAGES = "web/pages.json"
 _ATTEMPTS = 50
 
 

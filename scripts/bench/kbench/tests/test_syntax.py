@@ -9,7 +9,8 @@ PKG = Path(__file__).resolve().parent.parent
 
 # File stems, relative to the package. A module a later task has not created yet is skipped.
 # Every module under families/ is a generator module, so those are found rather than listed.
-GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "forms", "filler", "shadow", "mail", "world"] + sorted(
+GENERATOR_MODULES = ["rng", "pdf", "mbox", "facts", "forms", "filler", "shadow", "mail", "world",
+                     "webfacts", "web", "webfiller", "websearch"] + sorted(
     "families/" + p.stem for p in (PKG / "families").glob("*.py"))
 
 BANNED_MODULES = {"random", "time", "uuid", "secrets"}
@@ -75,3 +76,4 @@ class SyntaxTest(unittest.TestCase):
         # Without this a wrong PKG would skip every module and pass.
         self.assertIn("rng", checked)
         self.assertIn("families/mail", checked)
+        self.assertLessEqual({"webfacts", "web", "webfiller", "websearch"}, set(checked))

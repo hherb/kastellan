@@ -12,9 +12,10 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap, world
+from kbench import (GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap,
+                    webserver, world)
 
-COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench")
+COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -164,6 +165,19 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve_web(args: argparse.Namespace) -> int:
+    """Serve a world's web until stopped. `up` starts this; by hand it is for looking at a world."""
+    problems = world.verify(args.world)
+    if problems:
+        raise lifecycle.Refused("{} is not a sound world: {}".format(args.world, " ".join(problems)))
+    try:
+        webserver.serve(args.world, args.port)
+    except OSError as error:
+        raise lifecycle.Refused("the web server cannot listen on [{}]:{}: {}".format(
+            webserver.HOST, args.port, error)) from None
+    return 0
+
+
 def _world_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--anchor", type=date.fromisoformat, help="YYYY-MM-DD; default: today in UTC")
@@ -227,6 +241,12 @@ def build_parser() -> argparse.ArgumentParser:
     scored = commands["score"]
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
     scored.set_defaults(handler=_score)
+
+    served = commands["serve-web"]
+    served.add_argument("--world", type=Path, required=True, metavar="DIR", help="a generated world")
+    served.add_argument("--port", type=int, default=webserver.DEFAULT_PORT,
+                        help="on the IPv6 loopback address; default: %(default)s")
+    served.set_defaults(handler=_serve_web)
 
     whole = commands["bench"]
     _world_options(whole)
