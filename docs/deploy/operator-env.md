@@ -156,6 +156,22 @@ JSON array of strings rejects the whole key: the daemon then registers neither
 tool and logs `worker misconfigured; skipping` with the reason. A launcher that
 strips the inner double quotes produces such a value.
 
+**A local search service.** `web.research` follows a search hit to a declared
+endpoint only when its search endpoint is itself declared:
+
+```sh
+KASTELLAN_WEB_LOCAL_ENDPOINTS=["[::1]:18712"]
+KASTELLAN_WEB_RESEARCH_ENDPOINT=http://[::1]:18712/search
+```
+
+Such an endpoint needs no `tool_allowlists` row. From any other search, a hit
+that names a declared endpoint is listed as not fetched (`refused: local
+endpoint … named by a search that is not a declared local endpoint`). A search
+through the search-broker (`KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1`) counts
+as public. Declaring a search endpoint says that its results are local, so do
+not declare a SearXNG that searches the public web: its results could then send
+`web.research` to any path on every declared endpoint.
+
 Declare only read-only services, never one with authority such as Postgres or
 the guard. The other cautions are in the user manual,
 [Local web addresses](../user/manual/04-setup-and-run.md#local-web-addresses-for-example-an-offline-knowledge-base).

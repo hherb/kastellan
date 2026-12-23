@@ -610,6 +610,21 @@ address: `web-fetch` answers `redirect from a public host to a local endpoint
 refused`, and `web-research` lists the page as
 `fetch-failed: redirect from a public host to a local endpoint refused`.
 
+**Search results that point at a local address.** `web-research` reads a local
+page named by a search result only when the search service is itself one of your
+declared addresses, for example a search over your offline knowledge base:
+
+```sh
+KASTELLAN_WEB_LOCAL_ENDPOINTS=["127.0.0.1:18711"]
+KASTELLAN_WEB_RESEARCH_ENDPOINT=http://127.0.0.1:18711/search
+```
+
+A search address declared this way does not go on the allowlist either. With
+any other search, including one through the search broker
+(`KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1`), `web-research` lists such a
+result as not fetched, with `refused: local endpoint 127.0.0.1:18711 named by a
+search that is not a declared local endpoint`, and does not contact the address.
+
 **Before you declare an address:**
 
 - Declare only read-only services. Never declare a port that serves anything
@@ -619,17 +634,18 @@ refused`, and `web-research` lists the page as
 - A declared service is trusted as much as an allowlisted website: its text
   reaches the agent's planner (after the injection screen).
 - You do not choose which pages on it are requested. The agent chooses the path
-  and query, and a search result can point `web-research` at any path there. Do
+  and query, and it may fetch a local address it read on a public web page. Do
   not declare a service where merely requesting a page (a `GET`) changes or
-  triggers something. The search-result case applies whenever this Kastellan also
-  searches the public web, and no release yet prevents it. So do not set the key
-  on an instance whose search endpoint returns public results, unless every
-  declared service is safe to `GET` at any path.
-- Do not declare your SearXNG or embedding address unless you want the agent to
-  fetch pages from it directly. With
-  `KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1` or
-  `KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER=1`, that address is otherwise withheld
-  from `web-research`, and declaring it gives it back.
+  triggers something.
+- Do not declare a search service that searches the public web, such as your
+  SearXNG, even though it runs on this machine. Declaring a search address tells
+  `web-research` that its results are local; the results of a public search
+  could then send it to any page on every address you declared. Declare a search
+  service only if it searches nothing but your own local content.
+- Do not declare your embedding address unless you want the agent to fetch pages
+  from it directly. With `KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1` or
+  `KASTELLAN_WEB_RESEARCH_USE_EMBED_BROKER=1`, the SearXNG or embedding address
+  is otherwise withheld from `web-research`, and declaring it gives it back.
 - `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` is matched by address, ignoring the port.
   Suppose you have a certificate keyed on `127.0.0.1`, you declare a
   `127.0.0.1:<port>` address, and a web tool also reaches any other host: a site
