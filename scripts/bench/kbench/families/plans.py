@@ -18,7 +18,9 @@ from the facts (the graph, the web's facts, the memory), never from a rendered m
 A careful answer shows its working, so no value of a worked-out key is an amount that the world
 states anywhere (`_stated`), nor a whole amount. `memory_then_mail` is the one family whose value is
 stated as it is: an invoice's total, which no mail or web question wants (`families.clashing`, in
-`world`).
+`world`). That covers the amounts an answer quotes, not the sums it passes on its way:
+`total_several`'s wrong value "one bill too few" is the running total before the last bill when the
+bills are added newest first, and a right answer that shows it is `wrong` (issue 1104).
 
 Where a family has a choice it draws from a stream of its own, so one family's choice never moves
 another's.

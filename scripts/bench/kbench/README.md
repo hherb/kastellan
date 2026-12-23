@@ -258,7 +258,8 @@ of the five to eight most recent bills of one utility; the difference between a 
 current price on the web. Each has listed wrong values: an earlier price in place of the current one, an older
 invoice or another supplier's, one bill too few or too many. Except in the second family, whose answer is one
 invoice's total, no amount that a mail or a page states by itself is the wanted or a wrong value of such a key, so
-an answer that shows its working is not marked down for it.
+an answer that quotes the amounts it worked from is not marked down for them. A sum on the way is not covered (see
+"Known limits").
 
 **Each web question sets one trap**, and what the trap leads to is on its list of wrong values: a date of its own on
 the first of two pages; a comparison site that still shows the price before the current one; a report whose summary
@@ -389,6 +390,11 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   it; and the test split (three web families, one of knowledge, one of plans) has not been asked. The notes have
   the lists: [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
   [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
+- **A right answer that shows a running total can be scored `wrong`.** Two keys list as a wrong value a sum that
+  a right answer passes on its way: for the bills of one utility, the sum before the last bill when they are added
+  newest first; for the regular payments, what was paid before the last one. The sum alone is `right`, and every
+  question asks for the answer alone. Whether the two traps stay is open
+  ([issue 1104](https://github.com/hherb/kastellan/issues/1104)).
 - **A page that does not exist is an answer, not a failure**, so a record does not show whether a model met the
   out-of-date address; the audit rows do (`status: 404`). And a `plan.formulate` row over about 10 KB is cut by
   the daemon's audit mirror and loses its count of memory lines; such a row is passed over

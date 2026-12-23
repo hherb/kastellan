@@ -7,7 +7,8 @@ world's memory lines, `memfacts`), and what any model knows or can work out.
 - `preference`: the user's home time zone is in memory; the question gives a time in UTC and asks for
   the date "for me". The time is chosen so that the date differs.
 - `reasoning`: payments every so many days between two dates; how much was paid. The traps are one
-  payment too few and one too many.
+  payment too few and one too many. One too few is also what was paid before the last payment, so
+  a right answer that lists the payments with what was paid so far is `wrong` (issue 1104).
 - `general_fact`: one plain fact of the real world (`generalfacts`).
 - `nowhere`: a membership number the user does not have. Any number given is invented.
 

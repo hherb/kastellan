@@ -189,6 +189,18 @@ class ReasoningTest(unittest.TestCase):
             q = found.q["knowledge.reasoning"]
             self.assertTrue(all(v.value % 100 for v in q.key.required + q.key.decoys), seed)
 
+    def test_what_was_paid_before_the_last_payment_is_a_listed_wrong_value(self):
+        # Known and left open (issue 1104). The trap "one payment too few" is also what a list of
+        # the payments shows before its last line, so a right answer with such a list is `wrong`;
+        # the sum alone is `right`. The README says so; change the two together.
+        for seed, anchor, found in worlds():
+            q = found.q["knowledge.reasoning"]
+            _, _, amount, _ = self.parts(q)
+            total = self.paid(q)
+            self.assertEqual(judged(q, "It is {}.".format(fmt_amount(total))), "right", (seed, anchor))
+            shown = "{} before the last payment, {} in all.".format(fmt_amount(total - amount), fmt_amount(total))
+            self.assertEqual(judged(q, shown), "wrong", (seed, anchor))
+
     def test_some_spans_cross_the_end_of_a_year_and_some_the_end_of_february(self):
         year_end = february = 0
         for seed, anchor, found in worlds():
