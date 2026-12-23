@@ -4,7 +4,8 @@
 `stop`, when it does stop the core, and by `restore`, to compare: only to hash its files, and no
 content is kept or reported. Whether the core is active is asked without looking there.
 
-The unit's name is from `supervisor/src/specs.rs`, the daemon's place from `core/src/install/plan.rs`.
+The unit's name is from `supervisor/src/specs.rs`, the daemon's place from `core/src/install/plan.rs`,
+and how long the unit may take to stop from `supervisor/src/systemd_user/builder.rs`.
 """
 from __future__ import annotations
 
@@ -24,6 +25,10 @@ UNIT = "kastellan-core.service"
 NET = "kbench-restore-live"
 _TIMER = NET + ".timer"
 _TIMEOUT_S = 20
+# For stopping and starting the unit itself. A stop waits until the unit is gone: `TimeoutStopSec=10`
+# is spent once before SIGKILL and once after, 20 seconds, and a start waits behind a stop that has
+# not ended. The supervisor gives its own calls the same 60 (`supervisor/src/systemd_user/systemctl.rs`).
+_UNIT_TIMEOUT_S = 60
 RECORD = "live.json"
 # A unit on its way up is one to stop and to bring back.
 _UP = ("active", "activating", "reloading")
@@ -47,15 +52,15 @@ class NoAnswer(LiveError):
     """A command for the user manager did not end in time."""
 
 
-def _call(run, argv: list):
+def _call(run, argv: list, timeout: int = _TIMEOUT_S):
     try:
-        return run(argv, capture_output=True, text=True, timeout=_TIMEOUT_S)
+        return run(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise NoAnswer("`{}` did not end within {} seconds".format(" ".join(argv), _TIMEOUT_S)) from None
+        raise NoAnswer("`{}` did not end within {} seconds".format(" ".join(argv), timeout)) from None
 
 
-def _systemctl(run, *args: str):
-    return _call(run, ["systemctl", "--user"] + list(args))
+def _systemctl(run, *args: str, timeout: int = _TIMEOUT_S):
+    return _call(run, ["systemctl", "--user"] + list(args), timeout)
 
 
 def _word(run) -> str:
@@ -169,7 +174,7 @@ def stop(p, run, config_dir: Path, ceiling_hours: int = 10, which=shutil.which) 
                 record.unlink()
     if not is_armed:
         raise NotArmed("could not arm the safety net {}; {} was left running".format(NET, UNIT))
-    if _systemctl(run, "stop", UNIT).returncode != 0:
+    if _systemctl(run, "stop", UNIT, timeout=_UNIT_TIMEOUT_S).returncode != 0:
         raise LiveError("could not stop {}; run `kbench down` to restore it".format(UNIT))
 
 
@@ -237,7 +242,7 @@ def restore(p, run, config_dir: Path, wait_s: float = 60, sleep=time.sleep,
 
 def _start(run, wait_s: float, sleep, now) -> tuple:
     """(problems, whether the core is up, and stays up)."""
-    _systemctl(run, "start", UNIT)
+    _systemctl(run, "start", UNIT, timeout=_UNIT_TIMEOUT_S)
     deadline = now() + wait_s
     before = 0
     while True:

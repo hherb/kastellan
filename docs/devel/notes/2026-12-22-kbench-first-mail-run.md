@@ -429,6 +429,27 @@ The pull request (1097) was the first time GitHub ran anything of this tool.
 
 Four tests were added (607). These two commits were read by no second reader.
 
+### What the review before the merge found
+
+A review of the whole pull request, with the three commits above in it, found three faults. None had shown in a
+run. All are fixed, each with a test that failed first (611 tests).
+
+- **A stop of the live core was given 20 seconds, which is how long a sound stop can take.** The unit has
+  `TimeoutStopSec=10`, and systemd spends that once before SIGKILL and once after. `up --stop-live` would then have
+  given up with the core on its way down, and the start that puts it back waits behind the stop and could run out
+  of time too. Stopping and starting the unit now get 60 seconds, as the supervisor gives its own calls
+  (`live._UNIT_TIMEOUT_S`); every question to the user manager keeps 20. `--stop-live` has still only run against
+  fakes.
+- **A task that had completed could be recorded `parked`.** When `ask` ends and no `task.finalize` row shows within
+  60 seconds, the runner cancels the task and waits again. Whatever row then came, the record said `parked`. A
+  cancel ends a task as `cancelled` and as nothing else, so a row with another state is the task's own end, which
+  the mirror was late to show: the record now takes that state. This is the late row, not the lost one of issue
+  1096: a row that never reaches the mirror still reads as `parked`.
+- **Without `USER`, `up` failed at the Postgres step with the line `'USER'`**, after the live core had been stopped
+  and the binaries copied; without `HOME` and `KBENCH_HOME`, every command ended in a traceback, `down` in two.
+  `up` now refuses a missing or empty `USER` before it changes anything (the daemon reads its database role
+  there and has no other source), and a missing home is one line and exit status 2.
+
 ## What plan 3 must know
 
 **Addresses and set-up**

@@ -49,6 +49,14 @@ def _complain(line: str) -> None:
     guard.quiet(lambda text: print(text, file=sys.stderr, flush=True))(line)
 
 
+def _layout():
+    """The benchmark home's layout; None if the environment names no home, so that there is nothing to look at."""
+    try:
+        return instance.paths(os.environ)
+    except instance.IsolationError:
+        return None
+
+
 def _up(args: argparse.Namespace) -> int:
     p = instance.paths(os.environ)
     anchor = args.anchor or datetime.now(timezone.utc).date()
@@ -245,7 +253,7 @@ def main(argv=None) -> int:
         return 1
     except KeyboardInterrupt:
         # A signal that comes as `up` ends is raised after it: too late to undo anything.
-        still_up = args.command == "up" and lifecycle.is_up(instance.paths(os.environ))
+        still_up = args.command == "up" and _layout() is not None and lifecycle.is_up(_layout())
         _complain("kbench {}: interrupted{}".format(
             args.command, ", but the instance is up; `kbench down` stops it" if still_up else ""))
         return 130
@@ -255,7 +263,7 @@ def main(argv=None) -> int:
         return 1
     finally:
         if args.command in ("up", "down", "bench"):
-            left = lifecycle.leftover(instance.paths(os.environ))
+            left = _layout() and lifecycle.leftover(_layout())
             if left:
                 _complain(left)
 

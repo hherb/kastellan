@@ -5,7 +5,8 @@ audit rows in `audit/`. It is all `score` needs: it can be scored after the inst
 
 The commands, what they print and their exit statuses are those of `main.rs`, `ask.rs`, `tasks.rs` and
 `memory_l1.rs` in `core/src/bin/kastellan-cli/`; what the daemon does at the end of a task is in
-`core/src/scheduler/runner.rs`. `tests/test_mirrors.py` pins them.
+`core/src/scheduler/runner.rs`, and the state a cancelled task ends with in `core/src/scheduler/audit.rs`.
+`tests/test_mirrors.py` pins them.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ _SETTLE_WAIT_S = 120
 _POLL_S = 0.2
 _CALL_TIMEOUT_S = 60
 _LOCK = "run.lock"
+_CANCELLED = "cancelled"  # the state in the `task.finalize` row of a task that `tasks cancel` ended
 _TASK_ID = re.compile(r"^ask: submitted task ([0-9]+)\b", re.MULTILINE)
 # A row of `memory l1 list`: the id, then when it was created. A body may go on over more lines.
 _L1_ROW = re.compile(r"^([0-9]+) +[0-9]{4}-[0-9]{2}-[0-9]{2}\b")
@@ -161,7 +163,9 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
 
     The record's `state` is that of the task's `task.finalize` row, "parked" if none came until the
     task was cancelled, or "timed_out". A task that was cancelled is given time to end, so that
-    what it still does is not taken for the next question's. An interrupt ends the `ask` before it goes on.
+    what it still does is not taken for the next question's. If the row that then comes is not the
+    cancelled one, the task had ended by itself and only its row was late: the state is the row's.
+    An interrupt ends the `ask` before it goes on.
 
     RunError, and no record, if the `ask` itself failed: that says nothing about the model.
     """
@@ -198,6 +202,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
             # It ends with 0 when a task waits for a person, and with 1 when the database is gone.
             raise RunError("{}: `ask` lost track of its task (exit status {}): {}".format(
                 q.id, child.returncode, said.strip()))
+        # A cancel cannot end a task with any other state, so that state was reached before it.
+        parked = end is None or end.get("state") == _CANCELLED
     end = end or {}
     state = "timed_out" if not in_time else "parked" if parked else end.get("state")
     if state == "completed" and child.returncode != 0:

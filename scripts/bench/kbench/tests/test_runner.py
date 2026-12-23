@@ -249,6 +249,24 @@ class AskTest(Case):
             self.assertIn("task.finalize", (self.tmp / "rows" / "mail.one.jsonl").read_text())
 
 
+    def test_a_task_whose_end_is_seen_late_keeps_the_state_it_ended_with(self):
+        """Parked means that no end came until the task was cancelled. An end that was only late to show is the task's own."""
+        for ended, verdict in (("completed", "right"), ("failed", "failed")):
+            late, task = [], len(self.children) + 7
+
+            def sleep(seconds):
+                self.clock.sleep(seconds)
+                if late and self.clock.time > late[0] + 5:
+                    late.pop()
+                    self.finalize(task, ended)
+
+            self.on_cancel = lambda task_id: late.append(self.clock.time)
+            rec = ask_one(Q, self.ctx, self.fake_ask(finalize=None), self.clock.now, sleep)
+            self.assertEqual((rec["task_id"], rec["state"], rec["planner_calls"]), (task, ended, 3))
+            self.assertEqual(score.verdict(rec["answer"], Q.key, rec["state"]), verdict)
+            self.assertIn(["tasks", "cancel", str(task)], self.cli_calls)
+
+
 class SettledTest(Case):
     """Whether any task can still write to L1."""
 

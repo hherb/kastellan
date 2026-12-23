@@ -204,6 +204,9 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
         pid = running(p, name)
         if pid is not None:
             raise Refused("{} already runs (pid {}); run `kbench down` first".format(name, pid))
+    if not env.get("USER"):
+        # `db/src/conn.rs` reads the role's name there, and so do `pg.Cluster.init` and `localmail.setup`.
+        raise Refused("USER is not set; the daemon and its database take the name of their role from it")
     if not settings_path.is_file():
         raise Refused("{} is missing. It holds KEY=value lines; the keys allowed are KASTELLAN_LLM_* and "
                       "KASTELLAN_PLANNER_MODE.".format(settings_path))

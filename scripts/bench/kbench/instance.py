@@ -80,9 +80,9 @@ def _absolute(path: Path) -> Path:
 
 
 def paths(env: Mapping[str, str]) -> Paths:
-    """The layout under KBENCH_HOME, else under $HOME. Creates nothing."""
+    """The layout under KBENCH_HOME, else under $HOME. Creates nothing. IsolationError with neither."""
     given = env.get("KBENCH_HOME")
-    home = _absolute(Path(given) if given else Path(env["HOME"]) / ".local" / "share" / "kastellan-bench")
+    home = _absolute(Path(given)) if given else _user_home(env) / ".local" / "share" / "kastellan-bench"
     plain = ("bin", "state", "artifacts", "workspace", "prompts", "seeds", "logs", "run", "worlds", "lm",
              "fastembed", "tap")
     return Paths(home=home, pg_data=home / "pg" / "data", pg_sockets=home / "pg" / "data" / "sockets",

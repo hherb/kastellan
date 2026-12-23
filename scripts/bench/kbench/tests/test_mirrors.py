@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import audit, lifecycle, live, precheck, replies, turns
+from kbench import audit, lifecycle, live, precheck, replies, runner, turns
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -45,6 +45,9 @@ MIRRORS = (
     ("runner", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
     ("runner", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
     ("runner", CLI + "tasks.rs", '"cancel"'),
+    # The end of a task that `tasks cancel` ended: before it began, and while it waited for a person.
+    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": 0,'),
+    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": Value::Null,'),
     ("runner", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
     ("runner", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
     ("runner", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
@@ -75,6 +78,10 @@ MIRRORS = (
     # The live core.
     ("live", "supervisor/src/specs.rs", 'pub const CORE_SERVICE_NAME: &str = "kastellan-core";'),
     ("live", "core/src/install/plan.rs", 'bin_dir: home.join(".local/lib/kastellan")'),
+    # How long a stop of the unit may take: the time is spent once before SIGKILL and once after.
+    ("live", "supervisor/src/systemd_user/builder.rs", "const DEFAULT_TIMEOUT_STOP_SEC: u32 = 10;"),
+    ("live", "supervisor/src/systemd_user/builder.rs",
+     'out.push_str(&format!("TimeoutStopSec={}\\n", DEFAULT_TIMEOUT_STOP_SEC));'),
     # The programs and the environment of the instance.
     ("instance", "core/src/workers/mail.rs", '"kastellan-worker-mail"'),
     ("instance", "core/src/worker_lifecycle/force_route.rs", '"kastellan-worker-egress-proxy"'),
@@ -211,6 +218,11 @@ class MirrorTest(unittest.TestCase):
     def test_the_named_copies_are_the_same_as_the_sources(self):
         self.assertEqual(live.UNIT, rust("CORE_SERVICE_NAME", "supervisor/src/specs.rs") + ".service")
         self.assertEqual(live._PROGRAM, ".local/lib/kastellan/kastellan")
+        stop_s = int(re.search(r"const DEFAULT_TIMEOUT_STOP_SEC: u32 = (\d+);",
+                               source("supervisor/src/systemd_user/builder.rs")).group(1))
+        self.assertGreater(live._UNIT_TIMEOUT_S, 2 * stop_s)
+        self.assertLess(live._TIMEOUT_S, live._UNIT_TIMEOUT_S)
+        self.assertEqual(runner._CANCELLED, "cancelled")
         self.assertEqual(set(audit._INSIGHT_ENDINGS), {
             rust(name, "core/src/scheduler/audit/memory_rows.rs")
             for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})

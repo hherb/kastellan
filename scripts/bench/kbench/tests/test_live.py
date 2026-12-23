@@ -21,11 +21,16 @@ NET = ["kbench-restore-live.timer", "kbench-restore-live.service"]
 CLEAR = [["systemctl", "--user", "stop"] + NET, ["systemctl", "--user", "reset-failed"] + NET]
 
 
+def cap(argv):
+    """The seconds a call is given: stopping or starting the unit takes longer than asking about it."""
+    return 60 if argv in (STOP, START) else 20
+
+
 def hangs_on(*wanted):
     """An `on_call` that times out on the given argv, or on every call of a program."""
     def on_call(argv):
         if argv in wanted or argv[0] in wanted:
-            raise TimeoutExpired(argv, 20)
+            raise TimeoutExpired(argv, cap(argv))
     return on_call
 
 
@@ -43,7 +48,7 @@ class Recorder:
         self.calls = []
 
     def __call__(self, argv, capture_output=False, text=False, timeout=None):
-        assert capture_output and text and timeout == 20
+        assert capture_output and text and timeout == cap(argv), (argv, timeout)
         self.calls.append(list(argv))
         if self.on_call:
             self.on_call(argv)
@@ -246,7 +251,7 @@ class StopTest(Case):
 
     def test_a_stop_that_hangs_keeps_the_record_and_the_safety_net(self):
         rec = Recorder(on_call=hangs_on(STOP))
-        with self.assertRaisesRegex(live.LiveError, "20 seconds"):
+        with self.assertRaisesRegex(live.LiveError, "60 seconds"):
             self.stop(rec)
         self.assertEqual(rec.calls[-1], STOP)
         self.assertTrue(self.saved.exists())
@@ -331,7 +336,7 @@ class RestoreTest(Case):
             (self.cfg / "env").write_text("CONTENT-TWO")
             problems = self.restore(rec)
             self.assertEqual(len(problems), 2, hanging)
-            self.assertRegex(problems[0], "20 seconds.*kbench down")
+            self.assertRegex(problems[0], "{} seconds.*kbench down".format(cap(hanging)))
             self.assertEqual(problems[1], "The config file env changed.")
             self.assertTrue(self.saved.exists())
             if hanging is not TIMER_STOP:

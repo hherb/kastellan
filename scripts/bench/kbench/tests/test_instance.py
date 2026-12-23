@@ -50,6 +50,11 @@ class PathsTest(Case):
         self.assertEqual(paths({"KBENCH_HOME": "/x/y"}).home, Path("/x/y"))
         self.assertTrue(paths({"KBENCH_HOME": "rel"}).state.is_absolute())
 
+    def test_without_kbench_home_the_layout_needs_an_absolute_home(self):
+        for env in ({}, {"HOME": ""}, {"HOME": "rel"}, {"KBENCH_HOME": "", "HOME": "rel"}):
+            with self.assertRaisesRegex(IsolationError, "HOME is not set to an absolute path"):
+                paths(env)
+
     def test_runs_dir(self):
         self.assertEqual(runs_dir(self.env), self.h / ".local/state/kastellan/bench")
         self.assertEqual(runs_dir(dict(self.env, KBENCH_RUNS="/r")), Path("/r"))

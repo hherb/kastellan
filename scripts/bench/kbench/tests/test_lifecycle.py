@@ -260,6 +260,15 @@ class RefusalTest(Outside):
         (self.tmp / "localmail").unlink()
         self.refused("KBENCH_LOCALMAIL_BIN", "stop-live")
 
+    def test_without_a_user_name_it_is_refused_before_the_live_core_is_stopped(self):
+        """The daemon and `kastellan-db-init` take the database role's name from USER."""
+        for name in (None, ""):
+            self.env.pop("USER")
+            if name is not None:
+                self.env["USER"] = name
+            self.refused("USER", "stop-live")
+            self.env["USER"] = "u"
+
     def test_no_build_directory_names_the_script(self):
         self.src = self.tmp / "none"
         self.refused("build-release.sh")
@@ -699,6 +708,22 @@ class CommandLineTest(Case):
                     mock.patch.object(lifecycle, "running", lambda p, name: 77), redirect_stderr(err):
                 self.assertEqual(__main__.main(["up", "--seed", "1"]), 130)
             self.assertEqual("the instance is up; `kbench down` stops it" in err.getvalue(), is_up)
+
+    def test_without_a_home_every_command_is_refused_in_one_line(self):
+        """Neither KBENCH_HOME nor HOME: there is no layout, also not for the last line or an interrupt."""
+        for command in (["down"], ["status"], ["up", "--seed", "1", "--beside-live"], ["generate", "--seed", "1"],
+                        ["run", "--size", "quick"], ["score"]):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(__main__.main(command), 2, command)
+            said = err.getvalue().splitlines()
+            self.assertEqual(len(said), 1, said)
+            self.assertRegex(said[0], "^kbench {}: HOME is not set".format(command[0]))
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), redirect_stderr(err), \
+                mock.patch.object(__main__, "_up", mock.Mock(side_effect=KeyboardInterrupt)):
+            self.assertEqual(__main__.main(["up", "--seed", "1"]), 130)
+        self.assertEqual(err.getvalue(), "kbench up: interrupted\n")
 
     def test_an_unexpected_error_shows_its_traceback_and_then_the_last_line(self):
         self.p.run.mkdir(parents=True)
