@@ -12,12 +12,13 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import asking, audit, lifecycle, live, precheck, replies, runner, turns, web
+from kbench import asking, audit, instance, lifecycle, live, precheck, replies, runner, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
 AUDIT = "core/src/scheduler/audit.rs"
 CONFIG = "llm-router/src/config.rs"
+PYTHON = "core/src/workers/python_exec.rs"
 
 
 def source(file: str) -> str:
@@ -117,6 +118,18 @@ MIRRORS = (
     ("precheck", CONFIG, "disable_thinking: true,"),
     ("precheck", CONFIG, "v.trim().to_ascii_lowercase()"),
     ("precheck", "llm-router/src/thinking.rs", "#[default] ChatTemplateKwargs,"),
+    # The Python tool: what it is called, the program that runs it and where the daemon looks for Python.
+    ("lifecycle", PYTHON, 'pub(crate) const TOOL_NAME: &str = "python-exec";'),
+    ("lifecycle", PYTHON, 'method: "python.exec",'),
+    ("instance", PYTHON, 'const DEFAULT_BIN_NAME: &str = "kastellan-worker-python-exec";'),
+    ("instance", PYTHON, '#[cfg(not(target_os = "macos"))] pub const PYTHON_CANDIDATES: &[&str] = '
+                         '&["/usr/bin/python3", "/usr/local/bin/python3"];'),
+    ("instance", PYTHON, '#[cfg(target_os = "macos")] pub const PYTHON_CANDIDATES: &[&str] = &[ '
+                         '"/opt/homebrew/bin/python3", "/usr/local/bin/python3", '
+                         '"/Library/Developer/CommandLineTools/usr/bin/python3", ];'),
+    # An interpreter is a file, not a directory; and nothing but a truthy value turns the tool on.
+    ("instance", PYTHON, "let is_runnable = |p: &Path| (ctx.exists)(p) && !(ctx.is_dir)(p);"),
+    ("instance", PYTHON, "if !env_flag_enabled(env_lookup(ENABLE_ENV)) { return Err(ResolveSkipReason::Disabled); }"),
     ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ChatTemplateKwargs => "chat_template_kwargs",'),
     ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ReasoningEffort => "reasoning_effort",'),
     ("precheck", "llm-router/src/thinking.rs", 'pub const REASONING_EFFORT_NONE: &str = "none";'),
@@ -168,6 +181,7 @@ ENV = {
     "KASTELLAN_WEB_LOCAL_ENDPOINTS": ("net-classify/src/local_endpoint.rs",),
     "KASTELLAN_WEB_SEARCH_ENDPOINT": ("core/src/workers/web_search.rs",),
     "KASTELLAN_WEB_RESEARCH_ENDPOINT": ("core/src/workers/web_research.rs",),
+    "KASTELLAN_PYTHON_EXEC_ENABLE": (PYTHON,),
     "KASTELLAN_LLM_LOCAL_URL": (CONFIG,),
     "KASTELLAN_LLM_LOCAL_MODEL": (CONFIG,),
     "KASTELLAN_LLM_EMBEDDING_URL": (CONFIG,),
@@ -259,6 +273,11 @@ class MirrorTest(unittest.TestCase):
         self.assertGreater(live._UNIT_TIMEOUT_S, 2 * stop_s)
         self.assertLess(live._TIMEOUT_S, live._UNIT_TIMEOUT_S)
         self.assertEqual(asking._CANCELLED, "cancelled")
+        lists = re.findall(r"pub const PYTHON_CANDIDATES: &\[&str\] = &\[(.*?)\];", source(PYTHON), re.DOTALL)
+        self.assertEqual([tuple(re.findall(r'"([^"]+)"', found)) for found in lists],
+                         [instance._PYTHON["linux"], instance._PYTHON["darwin"]])
+        self.assertIn("python-exec", lifecycle._TOOLS)
+        self.assertIn(rust("DEFAULT_BIN_NAME", PYTHON), instance._REQUIRED_BINARIES)
         self.assertEqual(set(audit._INSIGHT_ENDINGS), {
             rust(name, "core/src/scheduler/audit/memory_rows.rs")
             for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})
