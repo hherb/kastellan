@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import audit, lifecycle, live, precheck, replies, runner, turns
+from kbench import audit, lifecycle, live, precheck, replies, runner, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -68,11 +68,29 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
     ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
+    # A failed call's row: `failed_tool_calls` reads the key.
+    ("audit", "core/src/tool_host/post_process.rs", 'Err(text) => payload["err"] = serde_json::Value::String'),
     # A task cancelled before it was claimed gets its `task.finalize` row from the CLI.
     ("audit", "core/src/cli_audit/task.rs", "audit::insert(pool, CLI_AUDIT_ACTOR, ACTION_TASK_FINALIZE, payload)"),
     ("lifecycle", AUDIT, 'pub const ACTION_REGISTRY_LOADED: &str = "registry.loaded";'),
     ("lifecycle", "core/src/registry_build.rs", '"worker misconfigured; skipping"'),
     ("lifecycle", "core/src/workers/mail.rs", 'const TOOL_NAME: &str = "mail";'),
+    ("lifecycle", "core/src/workers/web_fetch.rs", 'const TOOL_NAME: &str = "web-fetch";'),
+    ("lifecycle", "core/src/workers/web_search.rs", 'const TOOL_NAME: &str = "web-search";'),
+    ("lifecycle", "core/src/workers/web_research.rs", 'const TOOL_NAME: &str = "web-research";'),
+    # A call to a tool of a skill is known by its method: the skill's name, a dot and the rest.
+    ("score", "core/src/workers/mail.rs", 'method: "mail.search",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.get_message",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.list_messages",'),
+    ("score", "core/src/workers/mail.rs", 'method: "mail.get_attachment_text",'),
+    ("score", "core/src/workers/web_fetch.rs", 'method: "web.fetch",'),
+    ("score", "core/src/workers/web_search.rs", 'method: "web.search",'),
+    ("score", "core/src/workers/web_search.rs", 'pub const WEB_SEARCH_BATCH_METHOD: &str = "web.search_batch";'),
+    ("score", "core/src/workers/web_research.rs", 'method: "web.research",'),
+    ("instance", "core/src/workers/web_fetch.rs", 'const DEFAULT_BIN_NAME: &str = "kastellan-worker-web-fetch";'),
+    ("instance", "core/src/workers/web_search.rs", 'const DEFAULT_BIN_NAME: &str = "kastellan-worker-web-search";'),
+    ("instance", "core/src/workers/web_research.rs",
+     'const DEFAULT_BIN_NAME: &str = "kastellan-worker-web-research";'),
     ("lifecycle", CONFIG, 'read_env("KASTELLAN_LLM_LOCAL_URL")'),
     ("lifecycle", CONFIG, 'read_env("KASTELLAN_LLM_GUARD_URL")'),
     # The live core.
@@ -141,6 +159,9 @@ ENV = {
     "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA": ("core/src/worker_lifecycle/force_route.rs",),
     "KASTELLAN_MAIL_ENDPOINT": ("core/src/workers/mail.rs",),
     "KASTELLAN_MAIL_TOKEN_FILE": ("core/src/workers/mail.rs",),
+    "KASTELLAN_WEB_LOCAL_ENDPOINTS": ("net-classify/src/local_endpoint.rs",),
+    "KASTELLAN_WEB_SEARCH_ENDPOINT": ("core/src/workers/web_search.rs",),
+    "KASTELLAN_WEB_RESEARCH_ENDPOINT": ("core/src/workers/web_research.rs",),
     "KASTELLAN_LLM_LOCAL_URL": (CONFIG,),
     "KASTELLAN_LLM_LOCAL_MODEL": (CONFIG,),
     "KASTELLAN_LLM_EMBEDDING_URL": (CONFIG,),
@@ -194,6 +215,15 @@ class MirrorTest(unittest.TestCase):
         for module, file, text in MIRRORS:
             with self.subTest(module=module, file=file, text=text):
                 self.assertTrue(text in squeezed(source(file)))
+
+    def test_every_skill_has_a_tool_whose_method_begins_with_its_name(self):
+        """`score._reached` tells the calls of a skill by that. A skill without such a method could never
+        have a question without an answer scored right."""
+        methods = re.findall(r'"(\w+\.\w+)"', " ".join(text for module, _, text in MIRRORS if module == "score"))
+        self.assertGreater(len(methods), 6)
+        for skill in runner.SKILLS:
+            self.assertTrue([m for m in methods if m.startswith(skill + ".")], skill)
+        self.assertEqual({m.split(".")[0] for m in methods}, set(runner.SKILLS))
 
     def test_every_module_with_a_copy_names_its_source_in_its_docstring(self):
         rows = {(module, file) for module, file, _ in MIRRORS}
@@ -269,6 +299,28 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(re.findall(r"ExitCode::from\((\d+)\)", waits), ["0"])
         lost = text[text.index("if failures > FOLLOW_RETRIES {"):]
         self.assertEqual(re.search(r"ExitCode::from\((\d+)\)", lost).group(1), "1")
+
+
+class PageFormTest(unittest.TestCase):
+    """The web workers' extractor is tested on pages in the generator's form; these are those pages."""
+    EXTRACT = "workers/web-common/src/extract.rs"
+
+    def constant(self, name):
+        """A Rust string constant as the text it stands for."""
+        return rust(name, self.EXTRACT).replace("\\n", "\n").replace('\\"', '"')
+
+    def test_the_extractors_sample_page_is_what_the_generator_writes(self):
+        self.assertEqual(self.constant("KBENCH_PAGE"), web.html_page("Sample title", [
+            "First paragraph with AUD 1,284.37.", "Second paragraph, opened on 14 December 2019.",
+            "Third: permit HB-2291-K."]))
+
+    def test_the_extractors_smallest_page_is_smaller_than_any_the_generator_writes(self):
+        small = web.html_page("A small page", [
+            "One short paragraph of a small page.", "A second, as short as the first.", "And a third to end it."])
+        self.assertEqual(self.constant("KBENCH_SMALLEST_PAGE"), small)
+        # `test_webfiller` demands three paragraphs and 200 characters of text of every page.
+        self.assertEqual(small.count("<p>"), 3)
+        self.assertLess(len(small) - len(web.html_page("", [])), 200)
 
 
 if __name__ == "__main__":

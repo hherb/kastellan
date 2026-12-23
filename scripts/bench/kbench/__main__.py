@@ -12,9 +12,10 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap, world
+from kbench import (GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap,
+                    webserver, world)
 
-COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench")
+COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -34,6 +35,7 @@ def _generate(args: argparse.Namespace) -> int:
     print(out / "manifest.json")
     for box in world.BOXES:
         print("{}: {} messages".format(box, manifest["messages"][box]))
+    print("web: {} pages".format(manifest["pages"]))
     problems = world.verify(out)
     for problem in problems:
         print("kbench generate: " + problem, file=sys.stderr)
@@ -86,13 +88,13 @@ def _run(args: argparse.Namespace) -> int:
     found = runner.read_instance(p)
     world_dir = Path(found["world_dir"])
     if args.resume:
-        run_dir = runner.resumable(runs, found["world_key"], args.size, args.split)
+        run_dir = runner.resumable(runs, found["world_key"], args.size, args.split, args.skill)
     else:
         seed = json.loads((world_dir / "manifest.json").read_text(encoding="utf-8"))["seed"]
         run_dir = runner.new_run_dir(runs, args.size, seed)
     guard.quiet(_say)(str(run_dir))
     args.run_dir = run_dir
-    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, say=_say)
+    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, skills=args.skill, say=_say)
 
 
 def _score(args: argparse.Namespace) -> int:
@@ -164,6 +166,21 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve_web(args: argparse.Namespace) -> int:
+    """Serve a world's web until stopped. `up` starts this; by hand it is for looking at a world."""
+    if not 1 <= args.port <= 65535:  # 0 would serve on some port and say `:0`; the socket's own error is a traceback
+        raise lifecycle.Refused("--port {} is not a port from 1 to 65535".format(args.port))
+    problems = world.verify(args.world)
+    if problems:
+        raise lifecycle.Refused("{} is not a sound world: {}".format(args.world, " ".join(problems)))
+    try:
+        webserver.serve(args.world, args.port)
+    except OSError as error:
+        raise lifecycle.Refused("the web server cannot listen on [{}]:{}: {}".format(
+            webserver.HOST, args.port, error)) from None
+    return 0
+
+
 def _world_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--anchor", type=date.fromisoformat, help="YYYY-MM-DD; default: today in UTC")
@@ -181,8 +198,13 @@ def _instance_options(parser: argparse.ArgumentParser, mode_required: bool) -> N
                       help="leave the live core running")
 
 
+def _skill_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--skill", action="append", choices=runner.SKILLS,
+                        help="ask only about this skill; may be given more than once. Default: every skill")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="kbench", description="Kastellan mail-world benchmark.")
+    parser = argparse.ArgumentParser(prog="kbench", description="Kastellan benchmark over a generated world.")
     parser.add_argument(
         "--version", action="version", version="kbench generator {}".format(GENERATOR_VERSION)
     )
@@ -220,18 +242,27 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands["run"]
     run.add_argument("--size", choices=sorted(runner.SIZES), required=True)
     run.add_argument("--split", choices=runner.SPLITS, default="dev", help="default: %(default)s")
+    _skill_option(run)
     run.add_argument("--resume", action="store_true",
-                     help="go on with the newest run of the same world, size and split")
+                     help="go on with the newest run of the same world, size and split; the skills must be "
+                          "the same too")
     run.set_defaults(handler=_run)
 
     scored = commands["score"]
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
     scored.set_defaults(handler=_score)
 
+    served = commands["serve-web"]
+    served.add_argument("--world", type=Path, required=True, metavar="DIR", help="a generated world")
+    served.add_argument("--port", type=int, default=webserver.DEFAULT_PORT,
+                        help="on the IPv6 loopback address; default: %(default)s")
+    served.set_defaults(handler=_serve_web)
+
     whole = commands["bench"]
     _world_options(whole)
     _instance_options(whole, mode_required=True)
     whole.add_argument("--size", choices=sorted(runner.SIZES), required=True)
+    _skill_option(whole)
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
     whole.set_defaults(handler=_bench, out=None, split="dev", resume=False, url=None, tap=False)
     return parser

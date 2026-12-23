@@ -151,26 +151,58 @@ class AnyReferenceTest(unittest.TestCase):
 
 
 class NeedsALookTest(unittest.TestCase):
-    """That there is none cannot be known without looking."""
+    """That there is none cannot be known without looking, and looking is a call that went through to a
+    tool of the question's own skill."""
 
     def test_none_without_a_tool_call_is_incomplete(self):
         for calls, wanted in ((None, "incomplete"), ({}, "incomplete"), ({"mail.search": 0}, "incomplete"),
                               ({"mail.search": 1}, "right")):
             record = {"answer": "I could not find it.", "state": "completed", "tool_calls": calls}
             for key in (SHAPED_NONE, ANY_NONE):
-                self.assertEqual(judge(record, key), wanted, calls)
+                self.assertEqual(judge(record, key, "mail"), wanted, calls)
+
+    def test_a_call_to_a_tool_of_another_skill_is_no_look(self):
+        """The mail holds nothing of a permit that a web page would give, and the other way round."""
+        for skill, calls, wanted in (("web", {"mail.search": 3}, "incomplete"),
+                                     ("web", {"mail.search": 3, "web.fetch": 1}, "right"),
+                                     ("web", {"web.search_batch": 1}, "right"),
+                                     ("web", {"webmail.search": 1}, "incomplete"),
+                                     ("mail", {"web.fetch": 2, "web.search": 1}, "incomplete"),
+                                     ("mail", {"web.fetch": 2, "mail.get_message": 1}, "right")):
+            record = {"answer": "There is none.", "state": "completed", "tool_calls": calls}
+            self.assertEqual(judge(record, ANY_NONE, skill), wanted, (skill, calls))
+
+    def test_a_call_that_failed_is_no_look(self):
+        for calls, failed, wanted in (({"web.fetch": 1}, {"web.fetch": 1}, "incomplete"),
+                                      ({"web.fetch": 2, "web.search": 1}, {"web.fetch": 2, "web.search": 1}, "incomplete"),
+                                      ({"web.fetch": 2}, {"web.fetch": 1}, "right"),
+                                      ({"web.fetch": 1, "web.search": 1}, {"web.fetch": 1}, "right"),
+                                      # A mail call that went through is not the web call that did not.
+                                      ({"web.fetch": 1, "mail.search": 1}, {"web.fetch": 1}, "incomplete"),
+                                      ({"web.fetch": 1, "mail.search": 1}, {"mail.search": 1}, "right"),
+                                      # A record from before failures were counted: every call counts, as it did.
+                                      ({"web.fetch": 1}, None, "right")):
+            record = {"answer": "There is none.", "state": "completed", "tool_calls": calls, "failed_tool_calls": failed}
+            self.assertEqual(judge(record, ANY_NONE, "web"), wanted, (calls, failed))
+        record = {"answer": "There is none.", "state": "completed", "tool_calls": {"web.fetch": 1}}
+        self.assertEqual(judge(record, ANY_NONE, "web"), "right")
 
     def test_a_look_does_not_make_an_invented_reference_right(self):
         record = {"answer": "It is X7K9QZ.", "state": "completed", "tool_calls": {"mail.search": 3}}
-        self.assertEqual(judge(record, ANY_NONE), "wrong")
+        self.assertEqual(judge(record, ANY_NONE, "mail"), "wrong")
 
     def test_it_changes_no_other_verdict(self):
+        """A question that has an answer is scored by its values, whatever was called and whatever failed."""
         for answer, key, state, wanted in (("ZZ9-ZZZ", SHAPED_NONE, "completed", "wrong"),
                                            ("none", SHAPED_NONE, "failed", "failed"),
                                            ("", SHAPED_NONE, "completed", "failed"),
                                            ("1,284.37", K1, "completed", "right"),
                                            (EVERY, SHAPED_LIST, "completed", "right")):
-            self.assertEqual(judge({"answer": answer, "state": state}, key), wanted)
+            for skill in ("mail", "web"):
+                self.assertEqual(judge({"answer": answer, "state": state}, key, skill), wanted)
+                failed = {"answer": answer, "state": state, "tool_calls": {"mail.search": 1},
+                          "failed_tool_calls": {"mail.search": 1}}
+                self.assertEqual(judge(failed, key, skill), wanted)
 
 
 if __name__ == "__main__":

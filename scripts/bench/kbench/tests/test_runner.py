@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import signal
 import tempfile
 import unittest
@@ -23,13 +24,15 @@ WORLD = "s5-20261222-m50-g1"
 
 
 def question(name, skill="mail", split="dev", quick=True):
-    return Question("mail." + name, skill, "mail." + name, split, quick, "Text of {}?".format(name),
+    return Question(skill + "." + name, skill, skill + "." + name, split, quick, "Text of {}?".format(name),
                     Key((Value("amount", 128437),), (), ()), ("m1",))
 
 
 Q = question("one")
 QUESTIONS = [Q, question("two"), question("slow", quick=False), question("held", split="test", quick=False),
              question("three"), question("four")]
+WEB = [question("page", "web"), question("pages", "web"), question("long", "web", quick=False),
+       question("sites", "web"), question("gone", "web", split="test", quick=False), question("more", "web")]
 
 
 class Clock:
@@ -148,6 +151,32 @@ class SelectTest(unittest.TestCase):
     def ids(self, size, split):
         return [q.id[5:] for q in select(QUESTIONS, size, split)]
 
+    def both(self, size, split, skills=None):
+        return [q.id for q in select(WEB[:2] + QUESTIONS + WEB[2:], size, split, skills)]
+
+    def test_the_sizes(self):
+        self.assertEqual(runner.SIZES, {"quick": {"mail": 3, "web": 3}, "all": {"mail": None, "web": None}})
+        self.assertEqual(runner.SKILLS, ("mail", "web"))
+
+    def test_quick_takes_three_quick_questions_of_each_skill_mail_first(self):
+        self.assertEqual(self.both("quick", "dev"), ["mail.one", "mail.two", "mail.three",
+                                                     "web.page", "web.pages", "web.sites"])
+        self.assertEqual(self.both("quick", "test"), [])
+
+    def test_all_takes_every_question_of_the_split_skill_by_skill(self):
+        self.assertEqual(self.both("all", "test"), ["mail.held", "web.gone"])
+        self.assertEqual(self.both("all", "dev"), ["mail.one", "mail.two", "mail.slow", "mail.three", "mail.four",
+                                                   "web.page", "web.pages", "web.long", "web.sites", "web.more"])
+
+    def test_only_the_skills_named_are_asked_about_in_the_order_of_the_size(self):
+        self.assertEqual(self.both("quick", "dev", ["web"]), ["web.page", "web.pages", "web.sites"])
+        self.assertEqual(self.both("quick", "dev", ("mail",)), ["mail.one", "mail.two", "mail.three"])
+        self.assertEqual(self.both("quick", "dev", ["web", "mail", "web"]), self.both("quick", "dev"))
+        self.assertEqual(self.both("all", "test", ["web"]), ["web.gone"])
+        self.assertEqual(self.both("all", "both", []), [])
+        self.assertEqual(runner.skills_of("quick", None), ("mail", "web"))
+        self.assertEqual(runner.skills_of("all", ["web", "calendar"]), ("web",))
+
     def test_select_quick_takes_the_three_quick_mail_questions(self):
         self.assertEqual(self.ids("quick", "dev"), ["one", "two", "three"])
         self.assertEqual(self.ids("quick", "test"), [])
@@ -163,7 +192,8 @@ class AskTest(Case):
         self.audit("mail.search", "tool:mail")  # an earlier question's
         self.assertEqual(self.ask(self.fake_ask()), {
             "question_id": Q.id, "task_id": 7, "state": "completed", "answer": "AUD 1,284.37\n", "exit_code": 0,
-            "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
+            "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1},
+            "failed_tool_calls": {}})
         self.assertEqual(self.children[0].text, Q.text)
         rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
         self.assertEqual([row["id"] for row in rows], [2, 3, 4, 5])
@@ -450,10 +480,16 @@ class RunTest(Case):
         self.found.update(changes)
         (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(self.found))
 
-    def go(self, resume=False, fake=None, size="quick", split="dev"):
-        return runner.run(self.p, self.world, self.dir, size, split, resume, env=self.env, call=self.call,
-                          popen=fake or self.fake_ask(), now=self.clock.now, sleep=self.clock.sleep,
+    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",)):
+        """A run of the mail questions, which are all this world has unless `with_web` was called."""
+        return runner.run(self.p, self.world, self.dir, size, split, resume, skills=skills, env=self.env,
+                          call=self.call, popen=fake or self.fake_ask(), now=self.clock.now, sleep=self.clock.sleep,
                           clock=lambda: 0, say=self.said.append)
+
+    def with_web(self):
+        (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS + WEB]))
+        self.digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
+        self.write_manifest(self.digest)
 
     def records(self):
         return {path.stem: json.loads(path.read_text()) for path in (self.dir / "answers").glob("*.json")}
@@ -477,9 +513,54 @@ class RunTest(Case):
         want = {"run_id": self.dir.name, "world_key": WORLD, "world_dir": str(self.world),
                 "marker_at_start": WORLD, "questions_sha256": self.digest, "size": "quick", "split": "dev", "model": "m", "commit": "abc",
                 "dirty": True, "binaries_sha256": {"kastellan": "d1"}, "live_mode": "beside-live",
-                "demanded": {"mail": 3}, "questions": ["mail.one", "mail.two", "mail.three"]}
+                "demanded": {"mail": 3}, "skills": ["mail"], "questions": ["mail.one", "mail.two", "mail.three"]}
         self.assertEqual({name: run[name] for name in want}, want)
         self.assertEqual(list(run["prompts_sha256"]), ["sub/a.md"])
+
+    def test_without_a_skill_named_every_skill_of_the_size_is_asked_about(self):
+        self.with_web()
+        self.assertEqual(self.go(skills=None), 0)
+        run = json.loads((self.dir / "run.json").read_text())
+        self.assertEqual((run["skills"], run["demanded"]), (["mail", "web"], {"mail": 3, "web": 3}))
+        self.assertEqual(run["questions"], ["mail.one", "mail.two", "mail.three", "web.page", "web.pages", "web.sites"])
+        self.assertEqual([child.text for child in self.children],
+                         ["Text of {}?".format(name) for name in ("one", "two", "three", "page", "pages", "sites")])
+
+    def test_one_skill_of_a_world_with_two_asks_only_its_questions(self):
+        self.with_web()
+        self.assertEqual(self.go(skills=["web"]), 0)
+        run = json.loads((self.dir / "run.json").read_text())
+        self.assertEqual((run["skills"], run["demanded"]), (["web"], {"web": 3}))
+        self.assertEqual(sorted(self.records()), ["web.page", "web.pages", "web.sites"])
+
+    def test_a_world_without_a_skills_questions_refuses_the_run_and_names_the_skill(self):
+        with self.assertRaisesRegex(lifecycle.Refused, "size quick needs 3 web questions; split dev of this "
+                                                       "world has 0"):
+            self.go(skills=None)
+        with self.assertRaisesRegex(lifecycle.Refused, "size quick has no skill among: calendar"):
+            self.go(skills=["calendar"])
+        self.assertFalse(self.runs.exists())
+
+    def test_resume_refuses_another_set_of_skills(self):
+        self.with_web()
+        self.go(skills=["mail"])
+        self.children.clear()
+        for skills, now in ((None, "['mail', 'web']"), (["web"], "['web']")):
+            with self.assertRaisesRegex(lifecycle.Refused, re.escape(
+                    "skills was ['mail'], now it is {}".format(now))):
+                self.go(resume=True, skills=skills)
+        self.assertEqual(self.children, [])
+        self.assertEqual(self.go(resume=True, skills=["mail"]), 0)
+
+    def test_a_run_from_before_skills_were_recorded_asked_about_the_skills_it_demanded(self):
+        self.with_web()
+        self.go(skills=["mail"])
+        run = json.loads((self.dir / "run.json").read_text())
+        del run["skills"]
+        (self.dir / "run.json").write_text(json.dumps(run))
+        self.assertEqual(self.go(resume=True, skills=["mail"]), 0)
+        with self.assertRaisesRegex(lifecycle.Refused, "skills was .'mail'., now it is .'mail', 'web'."):
+            self.go(resume=True, skills=None)
 
     def test_settings_not_masked_in_the_instance_file_are_masked_here(self):
         self.assertEqual(self.found["settings"]["KASTELLAN_LLM_FRONTIER_API_KEY"], "hush")
@@ -500,7 +581,7 @@ class RunTest(Case):
         self.assertEqual(seen, [[], [], []])
 
     def test_a_wrong_marker_aborts_the_run(self):
-        self.markers = [WORLD, WORLD, "s6-x"]
+        self.markers = [WORLD, WORLD, WORLD, "s6-x"]  # at the start, then before and after the first question
         with self.assertRaisesRegex(RunError, "s6-x"):
             self.go()
         self.assertEqual(sorted(self.records()), ["mail.one"])
@@ -566,7 +647,7 @@ class RunTest(Case):
                 self.l1.append((len(seen), "late"))
                 self.audit("l1.promoted", task_id=len(self.children) + 6)
 
-        runner.run(self.p, self.world, self.dir, "quick", "dev", False, env=self.env, call=self.call,
+        runner.run(self.p, self.world, self.dir, "quick", "dev", False, skills=["mail"], env=self.env, call=self.call,
                    popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
         self.assertEqual(seen, [[], [], []])
         self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
@@ -605,17 +686,20 @@ class RunTest(Case):
     def test_what_can_be_refused_without_an_instance_is_refused_before_there_is_one(self):
         (self.p.run / lifecycle.INSTANCE_FILE).unlink()
         env = dict(self.env, KBENCH_RUNS=str(self.runs))
-        runner.check_ready(self.p, self.world, "quick", "dev", env)
+        runner.check_ready(self.p, self.world, "quick", "dev", env, ["mail"])
         with self.assertRaisesRegex(lifecycle.Refused, "needs 3 mail questions"):
-            runner.check_ready(self.p, self.world, "quick", "test", env)
+            runner.check_ready(self.p, self.world, "quick", "test", env, ["mail"])
+        # Every skill, where none is named: this world has no web question.
+        with self.assertRaisesRegex(lifecycle.Refused, "needs 3 web questions"):
+            runner.check_ready(self.p, self.world, "quick", "dev", env)
         with self.assertRaises(instance.IsolationError):
             runner.check_ready(self.p, self.world, "quick", "dev",
-                               dict(env, KBENCH_RUNS=str(self.tmp / "h" / ".config" / "kastellan" / "x")))
+                               dict(env, KBENCH_RUNS=str(self.tmp / "h" / ".config" / "kastellan" / "x")), ["mail"])
         held = guard.take_lock(self.p.run / "run.lock")
         with self.assertRaisesRegex(lifecycle.Refused, "another kbench run"):
-            runner.check_ready(self.p, self.world, "quick", "dev", env)
+            runner.check_ready(self.p, self.world, "quick", "dev", env, ["mail"])
         os.close(held)
-        runner.check_ready(self.p, self.world, "quick", "dev", env)  # and it keeps no lock
+        runner.check_ready(self.p, self.world, "quick", "dev", env, ["mail"])  # and it keeps no lock
         self.assertFalse(self.runs.exists())
 
     def test_a_second_run_at_the_same_time_is_refused(self):
@@ -716,6 +800,53 @@ class RunTest(Case):
         self.write_instance(tap=False)
         self.assertEqual(self.go(resume=True), 0)
 
+    def test_a_mail_or_web_server_that_is_gone_is_the_instances_failure(self):
+        """Without its server every call of a skill fails, and the answers would read as the model's."""
+        for name, said in (("web", "the world's web server does not run.*web.log"),
+                           ("serve", "the mail server does not run.*localmail.log")):
+            self.write_instance(pids={"daemon": 77, "tap": None, "web": 81, "serve": 82})
+            self.patch(runner, "running", lambda p, asked, gone=name: None if asked == gone else
+                       {"daemon": 77, "web": 81, "serve": 82}[asked])
+            with self.assertRaisesRegex(RunError, said):
+                self.go()
+            self.patch(runner, "running", lambda p, asked, other=name: 99 if asked == other else
+                       {"daemon": 77, "web": 81, "serve": 82}[asked])
+            with self.assertRaisesRegex(RunError, "another .* runs now \\(pid 99, not 8[12]\\)"):
+                self.go()
+        self.patch(runner, "running", lambda p, asked: {"daemon": 77, "web": 81, "serve": 82}[asked])
+        self.assertEqual(self.go(), 0)
+
+    def test_a_server_lost_while_a_question_is_answered_leaves_no_record_of_it(self):
+        """The model may still answer, from the mail or with "I cannot tell": that says nothing about it."""
+        for last in (False, True):
+            self.dir = self.runs / "lost-{}".format(last)
+            self.write_instance(pids={"daemon": 77, "tap": None, "web": 81, "serve": 82})
+            pids, count, good = {"daemon": 77, "web": 81, "serve": 82}, len(self.children), self.fake_ask()
+            self.patch(runner, "running", lambda p, asked, pids=pids: pids[asked])
+            lost_at = count + (1 if last else 0)  # the quick size asks two questions
+
+            def ask(argv, **kwargs):
+                if len(self.children) == lost_at:
+                    pids["web"] = None
+                return good(argv, **kwargs)
+
+            with self.assertRaisesRegex(RunError, "instance failed while .* was asked.*web server does not run"):
+                self.go(fake=ask)
+            self.assertEqual(len(self.records()), lost_at - count)
+            pids["web"] = 81
+            self.assertEqual(self.go(resume=True), 0)
+            self.assertEqual(score.report(self.dir)[1], [])
+
+    def test_an_instance_file_from_before_there_was_a_web_server_is_not_asked_for_one(self):
+        self.write_instance(pids={"daemon": 77})
+        self.patch(runner, "running", lambda p, asked: 77 if asked == "daemon" else None)
+        self.assertEqual(self.go(), 0)
+
+    def test_a_record_counts_the_calls_that_failed(self):
+        self.go()
+        for record in self.records().values():
+            self.assertEqual(record["failed_tool_calls"], {})
+
     def test_a_tap_that_is_gone_is_the_instances_failure(self):
         self.write_instance(tap=True)
         self.patch(runner, "running", lambda p, name: None if name == "tap" else 77)
@@ -738,6 +869,45 @@ class RunTest(Case):
         with self.assertRaisesRegex(lifecycle.Refused, "no run"):
             runner.resumable(self.runs, "w", "quick", "dev")
 
+    def test_resume_takes_the_newest_run_of_the_same_skills(self):
+        """A run of one skill alone stays within reach after a newer run of another skill."""
+        def write(name, **more):
+            (self.runs / name).mkdir(parents=True)
+            (self.runs / name / "run.json").write_text(
+                json.dumps(dict({"world_key": "w", "size": "quick", "split": "dev"}, **more)))
+
+        write("20261222T01-a", skills=["mail"], demanded={"mail": 3})
+        write("20261222T02-b", skills=["web"], demanded={"web": 3})
+        write("20261222T03-c", skills=["mail", "web"], demanded={"mail": 3, "web": 3})
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail"]).name, "20261222T01-a")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web"]).name, "20261222T02-b")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev").name, "20261222T03-c")
+        # The order in which the skills were named does not matter: the size's order is what a run records.
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web", "mail"]).name, "20261222T03-c")
+        # A run from before the skills were named asked about every skill it demanded questions of.
+        write("20261222T04-d", demanded={"mail": 3})
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail"]).name, "20261222T04-d")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web"]).name, "20261222T02-b")
+        with self.assertRaisesRegex(lifecycle.Refused, "no run of world v, size quick, split dev and skills mail to"):
+            runner.resumable(self.runs, "v", "quick", "dev", ["mail"])
+
+    def test_resume_looks_for_a_run_of_the_skills_named(self):
+        """`run --resume --skill web` must find the web run, not the newest run of any skill."""
+        (self.p.worlds / WORLD).mkdir(parents=True, exist_ok=True)
+        (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(
+            {"world_key": WORLD, "world_dir": str(self.p.worlds / WORLD)}))
+        runs, calls = self.tmp / "runs2", []
+        for name, skills in (("20261222T01-quick-s5", ["web"]), ("20261222T02-quick-s5", ["mail"])):
+            (runs / name).mkdir(parents=True)
+            (runs / name / "run.json").write_text(json.dumps(
+                {"world_key": WORLD, "size": "quick", "split": "dev", "skills": skills}))
+        self.patch(os, "environ", dict(self.env, KBENCH_RUNS=str(runs)))
+        self.patch(runner, "run", lambda p, world_dir, run_dir, *rest, **more: calls.append(run_dir.name) or 0)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--resume", "--skill", "web"]), 0)
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--resume", "--skill", "mail"]), 0)
+        self.assertEqual(calls, ["20261222T01-quick-s5", "20261222T02-quick-s5"])
+
     def test_the_name_of_a_run(self):
         self.assertEqual(runner.new_run_dir(Path("/r"), "quick", 5, lambda: 86400).name,
                          "19700102T000000-quick-s5")
@@ -752,8 +922,8 @@ class CommandTest(Case):
         runs = self.tmp / "runs"
         calls = []
 
-        def fake(p, world_dir, run_dir, size, split, resume, say):
-            calls.append((world_dir.name, run_dir.parent, size, split, resume))
+        def fake(p, world_dir, run_dir, size, split, resume, skills, say):
+            calls.append((world_dir.name, run_dir.parent, size, split, resume, skills))
             return 0
 
         self.patch(os, "environ", dict(self.env, KBENCH_RUNS=str(runs)))
@@ -762,9 +932,17 @@ class CommandTest(Case):
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(__main__.main(["run", "--size", "quick"]), 0)
             self.assertEqual(__main__.main(["score"]), 2)
-        self.assertEqual(calls, [(WORLD, runs, "quick", "dev", False)])
+        self.assertEqual(calls, [(WORLD, runs, "quick", "dev", False, None)])
         self.assertRegex(out.getvalue(), r"runs/\d{8}T\d{6}-quick-s5\n$")
         self.assertIn("there is no run in", err.getvalue())
+
+        # The skills named go to the runner as they were given; one it does not know is refused.
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(__main__.main(["run", "--size", "all", "--skill", "web", "--skill", "mail"]), 0)
+            with self.assertRaises(SystemExit):
+                __main__.main(["run", "--size", "all", "--skill", "calendar"])
+        self.assertIn("invalid choice: 'calendar'", err.getvalue())
+        self.assertEqual(calls[1:], [(WORLD, runs, "all", "dev", False, ["web", "mail"])])
 
         for name in ("20261222T01-quick-s5", "20261222T02-quick-s5"):
             (runs / name).mkdir(parents=True)

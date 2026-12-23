@@ -1,4 +1,4 @@
-"""A whole world: the graph, its mail and its questions, on disk and checked.
+"""A whole world: the graph, its mail, its web and its questions, on disk and checked.
 
 Nothing here reads a clock: the anchor date is given. The same
 (seed, anchor, mail_size, GENERATOR_VERSION) writes the same bytes.
@@ -14,15 +14,20 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from . import GENERATOR_VERSION, facts, mail, mbox
-from .families import Key, Question, Unsatisfiable, Value
+from . import GENERATOR_VERSION, facts, mail, mbox, web, webfacts, webfiller
+from .families import Key, Question, Unsatisfiable, Value, clashing
 from .families import mail as mail_families
+from .families import web as web_families
 
 BOXES = ("inbox", "sent")
 MANIFEST = "manifest.json"
 QUESTIONS = "questions.json"
 _FACTS = "facts.json"
+# The pages of the world's web: a list of `web.record`s, sorted by path.
+WEB_PAGES = "web/pages.json"
 _ATTEMPTS = 50
+# For one graph: how many webs are tried before the seed is given up.
+_WEB_ATTEMPTS = 50
 
 
 def _box_file(box: str) -> str:
@@ -30,7 +35,7 @@ def _box_file(box: str) -> str:
 
 
 # Every file of a world but the manifest, which holds their digests.
-_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS)
+_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS, WEB_PAGES)
 
 
 # The seeds no model may be scored on. The tests build the worlds of seeds below this number, and a
@@ -58,16 +63,43 @@ def is_development_seed(seed: int) -> bool:
     return seed < _TEST_SEEDS_BELOW or seed == _RECORDED_SEED
 
 
+def _build_web(graph: facts.Graph, mail_questions: list) -> tuple:
+    """(web facts, pages, web questions) from the first web of this graph that gives every web question.
+
+    The web never changes the graph, so the mail of a world is the same whichever web it ends up with.
+    """
+    reason = ""
+    for attempt in range(_WEB_ATTEMPTS):
+        try:
+            found = webfacts.build(graph, attempt)
+            pages = webfiller.render(graph, found)
+            questions = web_families.instantiate(graph, found, pages)
+            if clashing(mail_questions, questions):
+                raise Unsatisfiable("web: a value of a web question's key is in a mail question's key")
+            return found, pages, questions
+        except Unsatisfiable as refused:
+            reason = refused.reason
+    raise RuntimeError("seed {}: none of {} webs gave every web question; the last: {}".format(
+        graph.seed, _WEB_ATTEMPTS, reason))
+
+
 def build(seed: int, anchor: date, mail_size: int) -> tuple:
-    """(graph, messages, questions) from the first attempt whose graph gives every question."""
+    """(graph, messages, web facts, pages, questions), the mail questions first.
+
+    The graph is the first attempt that gives every mail question, exactly as before there was a web;
+    the web is then the first of that graph that gives every web question.
+    """
     reason = ""
     for attempt in range(_ATTEMPTS):
         graph = facts.build_graph(seed, anchor, attempt)
         messages = mail.render_world(graph, mail_size)
         try:
-            return graph, messages, mail_families.instantiate(graph, messages)
+            questions = mail_families.instantiate(graph, messages)
         except Unsatisfiable as refused:
             reason = refused.reason
+            continue
+        found, pages, web_questions = _build_web(graph, questions)
+        return graph, messages, found, pages, questions + web_questions
     raise RuntimeError("seed {}: none of {} attempts gave every question; the last: {}".format(
         seed, _ATTEMPTS, reason))
 
@@ -84,9 +116,10 @@ def _sha256(path: Path) -> str:
 
 def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     """Write the world into `out` and return its manifest."""
-    graph, messages, questions = build(seed, anchor, mail_size)
+    graph, messages, found, pages, questions = build(seed, anchor, mail_size)
     out = Path(out)
-    (out / "mail").mkdir(parents=True, exist_ok=True)
+    for name in _FILES:
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
     # Written last, so a world with a manifest is a whole one.
     if (out / MANIFEST).exists():
         (out / MANIFEST).unlink()
@@ -95,6 +128,8 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
               for box in BOXES}
     _write_json(out / QUESTIONS, [asdict(q) for q in questions])
     _write_json(out / _FACTS, asdict(graph))
+    # The web's facts are not written: the pages state them, and the keys are in the questions.
+    _write_json(out / WEB_PAGES, [web.record(page) for page in pages])
 
     manifest = {
         "seed": seed,
@@ -102,6 +137,8 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
         "mail_size": mail_size,
         "generator_version": GENERATOR_VERSION,
         "attempt": graph.attempt,
+        "web_attempt": found.attempt,
+        "pages": len(pages),
         "messages": counts,
         "distinct_message_ids": len({m.message_id for m in messages}),
         "sha256": {name: _sha256(out / name) for name in _FILES},

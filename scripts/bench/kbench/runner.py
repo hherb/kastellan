@@ -21,12 +21,15 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Mapping, Optional, Sequence
 
 from . import audit, guard, instance, lifecycle, live, pg, world
 from .procs import replace_file, running
 
-SIZES = {"quick": {"mail": 3}, "all": {"mail": None}}  # how many questions per skill; None: every one
+# How many questions of each skill a run of a size asks; None: every one. The skills are asked about
+# in this order.
+SIZES = {"quick": {"mail": 3, "web": 3}, "all": {"mail": None, "web": None}}
+SKILLS = tuple(SIZES["all"])
 SPLITS = ("dev", "test", "both")
 RUN_FILE = "run.json"
 ANSWERS = "answers"
@@ -75,13 +78,21 @@ class Context:
                          capture_output=True, encoding="utf-8", errors="replace", timeout=_CALL_TIMEOUT_S)
 
 
-def select(questions: list, size: str, split: str) -> list:
-    """The questions a run of this size asks, in the order the world has them."""
+def skills_of(size: str, skills: Optional[Sequence[str]] = None) -> tuple:
+    """The skills a run of this size asks about, in the order of the size: those named, or every one."""
+    return tuple(skill for skill in SIZES[size] if skills is None or skill in skills)
+
+
+def select(questions: list, size: str, split: str, skills: Optional[Sequence[str]] = None) -> list:
+    """The questions a run of this size asks: skill by skill, within a skill in the order the world has them.
+
+    `skills` narrows the run to the skills named (`skills_of`); None is every skill of the size.
+    """
     chosen = []
-    for skill, most in SIZES[size].items():
+    for skill in skills_of(size, skills):
         found = [q for q in questions if q.skill == skill and split in (q.split, "both")
                  and (size != "quick" or q.quick)]
-        chosen += found[:most]
+        chosen += found[:SIZES[size][skill]]
     return chosen
 
 
@@ -217,7 +228,7 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         "exit_code": child.returncode, "seconds": round(seconds, 3),
         # The planner's only: what a tool's worker asks the model, the sifting for one, is not in it.
         "planner_calls": end.get("total_llm_calls"), "dispatch_calls": end.get("total_dispatch_calls"),
-        "tool_calls": audit.tool_calls(rows),
+        "tool_calls": audit.tool_calls(rows), "failed_tool_calls": audit.failed_tool_calls(rows),
     }
 
 
@@ -289,17 +300,20 @@ def new_run_dir(runs: Path, size: str, seed: int, clock=time.time) -> Path:
     return runs / "{}-{}-s{}".format(stamp, size, seed)
 
 
-def resumable(runs: Path, world_key: str, size: str, split: str) -> Path:
-    """The newest run of the same world, size and split."""
+def resumable(runs: Path, world_key: str, size: str, split: str, skills: Optional[Sequence[str]] = None) -> Path:
+    """The newest run of the same world, size, split and skills, so that a run of one skill alone stays
+    within reach after a run of another. A run from before skills were named asked about what it demanded."""
+    wanted = list(skills_of(size, skills))
     for run_dir in reversed(run_dirs(runs)):
         try:
             found = json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if [found.get(name) for name in ("world_key", "size", "split")] == [world_key, size, split]:
+        asked = found.get("skills", list(found.get("demanded") or wanted))
+        if [found.get(name) for name in ("world_key", "size", "split")] + [asked] == [world_key, size, split, wanted]:
             return run_dir
-    raise lifecycle.Refused("there is no run of world {}, size {}, split {} to resume in {}".format(
-        world_key, size, split, runs))
+    raise lifecycle.Refused("there is no run of world {}, size {}, split {} and skills {} to resume in {}".format(
+        world_key, size, split, ", ".join(wanted), runs))
 
 
 def _questions_sha256(world_dir: Path) -> str:
@@ -308,7 +322,7 @@ def _questions_sha256(world_dir: Path) -> str:
 
 
 def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, size: str, split: str,
-              questions: list, marker: Optional[str], call, env: Mapping[str, str], clock) -> dict:
+              skills: tuple, questions: list, marker: Optional[str], call, env: Mapping[str, str], clock) -> dict:
     """The contents of `run.json`."""
     demanded = {}
     for q in questions:
@@ -317,7 +331,7 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
     return {
         "run_id": run_dir.name, "world_key": found["world_key"], "world_dir": str(world_dir),
         "marker_at_start": marker, "questions_sha256": _questions_sha256(world_dir), "size": size, "split": split,
-        "demanded": demanded, "questions": [q.id for q in questions],
+        "skills": list(skills), "demanded": demanded, "questions": [q.id for q in questions],
         "model": found["model"], "settings": lifecycle.shown_settings(found["settings"]),
         "live_mode": found["live_mode"], "live_was_active": found["live_was_active"],
         "tap": bool(found.get("tap")),  # it adds to each model call's time
@@ -331,9 +345,11 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
 def _check_same(before: dict, now: dict) -> None:
     """Refuse to continue a run with anything that decides its answers or its times changed."""
     # What a run from before there was a tap, or before the questions' digest was kept, does not say.
-    before = dict({"tap": False, "questions_sha256": now["questions_sha256"]}, **before)
+    # One from before the skills were named asked about every skill it demanded questions of.
+    before = dict({"tap": False, "questions_sha256": now["questions_sha256"],
+                   "skills": list(before.get("demanded") or now["skills"])}, **before)
     differences = []
-    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256"):
+    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256", "skills"):
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.
@@ -361,10 +377,14 @@ def _alone(p: instance.Paths):
         os.close(handle)
 
 
-def _chosen(world_dir: Path, size: str, split: str) -> list:
-    """The questions to ask; Refused if the world has fewer than the size needs."""
-    questions = select(world.load_questions(world_dir), size, split)
-    for skill, count in SIZES[size].items():
+def _chosen(world_dir: Path, size: str, split: str, skills: Optional[Sequence[str]]) -> list:
+    """The questions to ask; Refused if the world has fewer than the size needs of a skill asked about."""
+    asked = skills_of(size, skills)
+    if not asked:
+        raise lifecycle.Refused("size {} has no skill among: {}".format(size, ", ".join(skills or ())))
+    questions = select(world.load_questions(world_dir), size, split, asked)
+    for skill in asked:
+        count = SIZES[size][skill]
         have = sum(q.skill == skill for q in questions)
         if have < (count or 1):
             raise lifecycle.Refused("size {} needs {} {} questions; split {} of this world has {}".format(
@@ -372,13 +392,19 @@ def _chosen(world_dir: Path, size: str, split: str) -> list:
     return questions
 
 
-def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: Mapping[str, str]) -> None:
+def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: Mapping[str, str],
+                skills: Optional[Sequence[str]] = None) -> None:
     """Raise what `run` would refuse for, as far as it shows before there is an instance."""
     instance.assert_isolated(p, env)
     instance.runs_dir(env)
-    _chosen(world_dir, size, split)
+    _chosen(world_dir, size, split, skills)
     with _alone(p):
         pass
+
+
+# The servers behind the skills: pidfile, two names for a message, log. With one gone, every call fails.
+_SERVERS = (("serve", "mail server", "the mail server", "localmail.log"),
+            ("web", "web server", "the world's web server", "web.log"))
 
 
 def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]) -> str:
@@ -390,6 +416,11 @@ def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]
         raise RunError("another daemon runs now (pid {}, not {})".format(pid, found["pids"]["daemon"]))
     if found.get("tap") and running(p, "tap") is None:
         raise RunError("the recording proxy does not run; see {}".format(p.logs / "tap.log"))
+    for name, kind, what, log in _SERVERS:
+        recorded, pid = found["pids"].get(name), running(p, name)
+        if recorded is not None and pid != recorded:  # None: an instance file from before `up` recorded it
+            raise RunError("{} does not run; see {}".format(what, p.logs / log) if pid is None else
+                           "another {} runs now (pid {}, not {})".format(kind, pid, recorded))
     marker = instance.marker(p, call, env)
     if marker != found["world_key"]:
         raise RunError("the instance holds the world {}, not {}".format(marker, found["world_key"]))
@@ -413,11 +444,12 @@ def _note_live(run_dir: Path, call) -> None:
 
 
 def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str, resume: bool, *,
-        env: Mapping[str, str] = os.environ, call=subprocess.run, popen=subprocess.Popen,
-        now=time.monotonic, sleep=time.sleep, clock=time.time, say=print) -> int:
+        skills: Optional[Sequence[str]] = None, env: Mapping[str, str] = os.environ, call=subprocess.run,
+        popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, clock=time.time, say=print) -> int:
     """Ask the questions into `run_dir`; returns 0 when each has a record.
 
-    With `resume`, `run_dir` is an earlier run and the questions that have a record are skipped.
+    `skills` names the skills to ask about; None is every skill of the size. With `resume`, `run_dir` is
+    an earlier run of the same skills and the questions that have a record are skipped.
     """
     instance.assert_isolated(p, env)
     say = guard.quiet(say)  # a closed terminal costs the lines, not the run
@@ -425,11 +457,12 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     if found["world_key"] != world_dir.name:
         raise lifecycle.Refused("the instance holds the world {}, not {}".format(
             found["world_key"], world_dir.name))
-    questions = _chosen(world_dir, size, split)
+    questions = _chosen(world_dir, size, split, skills)
 
     with guard.interrupts(), _alone(p):
         marker = _checked_marker(p, found, call, env)
-        described = _describe(p, found, world_dir, run_dir, size, split, questions, marker, call, env, clock)
+        described = _describe(p, found, world_dir, run_dir, size, split, skills_of(size, skills), questions,
+                              marker, call, env, clock)
         if resume:
             _check_same(json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8")), described)
         else:
@@ -451,13 +484,12 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                 confirmed = settled(ctx, now, sleep)
                 empty_l1(ctx)
                 record = ask_one(q, ctx, popen, now, sleep)
-                if record["state"] != "completed":
-                    try:
-                        _checked_marker(p, found, call, env)
-                    except RunError as error:
-                        # Not the model's failure. Without a record, --resume asks the question again.
-                        raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
-                            q.id, error)) from None
+                try:  # Also after an answer: a model can answer without the server that went away.
+                    _checked_marker(p, found, call, env)
+                except RunError as error:
+                    # Not the model's failure. Without a record, --resume asks the question again.
+                    raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
+                        q.id, error)) from None
                 record.update(marker=marker, l1_cleanup_confirmed=confirmed)
                 _write_json(record_file, record)
                 say(title + "{state}, {seconds:.0f} s".format(**record))

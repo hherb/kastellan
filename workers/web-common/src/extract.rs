@@ -121,6 +121,96 @@ mod tests {
         assert!(!e.truncated);
     }
 
+    // The two constants below are pages in the form the model benchmark's generator writes
+    // (`scripts/bench/kbench/web.py`, `html_page`): one element per line and a blank line between
+    // paragraphs. The benchmark's facts stand in such pages, so it depends on this extractor keeping
+    // every paragraph and keeping them apart. `scripts/bench/kbench/tests/test_mirrors.py` pins both
+    // constants to what the generator writes; change them only together with it.
+    const KBENCH_PAGE: &str = "\
+        <!DOCTYPE html>\n\
+        <html lang=\"en\">\n\
+        <head>\n\
+        <meta charset=\"utf-8\">\n\
+        <title>Sample title</title>\n\
+        </head>\n\
+        <body>\n\
+        <article>\n\
+        <h1>Sample title</h1>\n\
+        \n\
+        <p>First paragraph with AUD 1,284.37.</p>\n\
+        \n\
+        <p>Second paragraph, opened on 14 December 2019.</p>\n\
+        \n\
+        <p>Third: permit HB-2291-K.</p>\n\
+        \n\
+        </article>\n\
+        </body>\n\
+        </html>\n";
+
+    // Smaller than any page the generator writes (its tests demand more text of every page).
+    const KBENCH_SMALLEST_PAGE: &str = "\
+        <!DOCTYPE html>\n\
+        <html lang=\"en\">\n\
+        <head>\n\
+        <meta charset=\"utf-8\">\n\
+        <title>A small page</title>\n\
+        </head>\n\
+        <body>\n\
+        <article>\n\
+        <h1>A small page</h1>\n\
+        \n\
+        <p>One short paragraph of a small page.</p>\n\
+        \n\
+        <p>A second, as short as the first.</p>\n\
+        \n\
+        <p>And a third to end it.</p>\n\
+        \n\
+        </article>\n\
+        </body>\n\
+        </html>\n";
+
+    /// The words of the extracted text, so that a test can ask whether two stand apart.
+    fn words(text: &str) -> Vec<&str> {
+        text.split_whitespace().collect()
+    }
+
+    #[test]
+    fn a_page_in_the_benchmark_generators_form_keeps_every_paragraph_apart() {
+        let e = extract("text/html; charset=utf-8", KBENCH_PAGE.as_bytes()).unwrap();
+        assert_eq!(e.title.as_deref(), Some("Sample title"));
+        assert!(!e.truncated);
+        for paragraph in [
+            "First paragraph with AUD 1,284.37.",
+            "Second paragraph, opened on 14 December 2019.",
+            "Third: permit HB-2291-K.",
+        ] {
+            assert!(e.text.contains(paragraph), "{paragraph:?} is missing from: {:?}", e.text);
+        }
+        // White space between the paragraphs: the last word of one is not glued to the first
+        // word of the next, which would turn "1,284.37." and "Second" into one token.
+        let words = words(&e.text);
+        for pair in [["1,284.37.", "Second"], ["2019.", "Third:"]] {
+            assert!(
+                words.windows(2).any(|w| w == pair),
+                "{pair:?} are not two neighbouring words of: {:?}",
+                e.text
+            );
+        }
+    }
+
+    #[test]
+    fn the_smallest_page_of_the_benchmark_generators_form_is_still_extracted() {
+        let e = extract("text/html; charset=utf-8", KBENCH_SMALLEST_PAGE.as_bytes()).unwrap();
+        assert_eq!(e.title.as_deref(), Some("A small page"));
+        for paragraph in [
+            "One short paragraph of a small page.",
+            "A second, as short as the first.",
+            "And a third to end it.",
+        ] {
+            assert!(e.text.contains(paragraph), "{paragraph:?} is missing from: {:?}", e.text);
+        }
+    }
+
     #[test]
     fn plain_text_passes_through() {
         let e = extract("text/plain; charset=utf-8", b"just some plain text").unwrap();

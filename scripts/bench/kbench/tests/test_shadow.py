@@ -102,6 +102,18 @@ class RedactTest(unittest.TestCase):
                 self.assertEqual(shadow.redact("invoice-{}.pdf, {}.".format(code, code), set()),
                                  "invoice-{0}.pdf, {0}.".format(blank(code)))
 
+    def test_a_web_shadow_keeps_places_and_leaves_out_permits(self):
+        text = ("The ferry terminal at Port Ellery opened on 14 October 2019. Permit HB-2291-K, "
+                "invoice HB-22914, AUD 1,284.37.")
+        self.assertEqual(shadow.redact(text, set(), places=False, shapes=("AA-9999-A",)), (
+            "The ferry terminal at Port Ellery opened on 15 October 2019. Permit __-____-_, "
+            "invoice __-_____, AUD _,___.__."))
+
+    def test_the_mails_redaction_does_not_know_a_permit(self):
+        """A form the mail never writes is left alone there, so the mail's bytes do not move."""
+        self.assertEqual(shadow.redact("Permit HB-2291-K at Port Ellery", set()),
+                         "Permit HB-2291-K at ____ ______")
+
 
 class WriteTest(unittest.TestCase):
     LIKE = ("Brightwell Power: your bill for November 2026",

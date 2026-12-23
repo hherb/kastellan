@@ -11,14 +11,16 @@ import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 
-from kbench import lifecycle, procs
+from kbench import lifecycle, procs, webserver
 from kbench.instance import (
-    _LIVE, IsolationError, MailEndpoint, SettingsError, assert_isolated, cli_env, copy_binaries, daemon_env,
-    paths, pg_bin_dir, read_settings, runs_dir,
+    _LIVE, IsolationError, MailEndpoint, SettingsError, WebEndpoint, assert_isolated, cli_env, copy_binaries,
+    daemon_env, paths, pg_bin_dir, read_settings, runs_dir, web_endpoint, web_port,
 )
 
 REQUIRED = ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
-            "kastellan-worker-egress-proxy")
+            "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch", "kastellan-worker-web-search",
+            "kastellan-worker-web-research")
+WEB_KEYS = ("KASTELLAN_WEB_LOCAL_ENDPOINTS", "KASTELLAN_WEB_SEARCH_ENDPOINT", "KASTELLAN_WEB_RESEARCH_ENDPOINT")
 
 
 class Case(unittest.TestCase):
@@ -209,6 +211,53 @@ class EnvTest(Case):
         self.assertEqual(env["KASTELLAN_MAIL_TOKEN_FILE"], str(self.p.lm / "t"))
         self.assertEqual(env["KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA"],
                          '{"127.0.0.1":"%s"}' % (self.p.lm / "c.pem"))
+
+    def test_the_web_endpoint_adds_three_keys_with_exactly_these_values(self):
+        web = web_endpoint(18712)
+        self.assertEqual(web, WebEndpoint("[::1]:18712", "http://[::1]:18712"))
+        env = daemon_env(self.p, {}, None, self.base, None, web)
+        without = daemon_env(self.p, {}, None, self.base, None)
+        self.assertEqual({key: env[key] for key in set(env) - set(without)}, {
+            # A JSON list, quotes and all: the daemon parses the value.
+            "KASTELLAN_WEB_LOCAL_ENDPOINTS": '["[::1]:18712"]',
+            "KASTELLAN_WEB_SEARCH_ENDPOINT": "http://[::1]:18712/search",
+            "KASTELLAN_WEB_RESEARCH_ENDPOINT": "http://[::1]:18712/search"})
+        self.assertEqual(sorted(set(env) - set(without)), sorted(WEB_KEYS))
+        # No address for embeddings: `web.research` then ranks what it read by words alone.
+        self.assertNotIn("KASTELLAN_WEB_RESEARCH_EMBED_ENDPOINT", env)
+
+    def test_without_a_web_endpoint_no_web_key_is_set(self):
+        mail = MailEndpoint("https://127.0.0.1:18743", self.p.lm / "t", self.p.lm / "c.pem")
+        for env in (daemon_env(self.p, {}, None, self.base, None), daemon_env(self.p, {}, mail, self.base, "m")):
+            self.assertEqual([key for key in env if "_WEB_" in key], [])
+
+    def test_the_web_endpoint_is_where_the_server_listens_and_searches(self):
+        for port in (18712, 4711):
+            web = web_endpoint(port)
+            self.assertEqual(web.base, webserver.base_url(port))
+            self.assertEqual(web.address, "[{}]:{}".format(webserver.HOST, port))
+            env = daemon_env(self.p, {}, None, self.base, None, web)
+            self.assertEqual(env["KASTELLAN_WEB_SEARCH_ENDPOINT"], web.base + webserver.SEARCH_PATH)
+
+    def test_the_settings_cannot_name_a_web_endpoint(self):
+        """Else a settings file could point the benchmark's web tools at the real web."""
+        for key in WEB_KEYS + ("KASTELLAN_WEB_FETCH_ALLOWLIST", "KASTELLAN_WEB_RESEARCH_EMBED_ENDPOINT"):
+            path = self.tmp / "settings.env"
+            path.write_text(key + "=x\n")
+            with self.assertRaisesRegex(SettingsError, key):
+                read_settings(path)
+            with self.assertRaisesRegex(SettingsError, key):
+                daemon_env(self.p, {key: "x"}, None, self.base, None, web_endpoint(18712))
+
+    def test_the_web_port_is_18712_unless_the_environment_names_another(self):
+        self.assertEqual(webserver.DEFAULT_PORT, 18712)
+        for env, port in (({}, 18712), ({"KBENCH_WEB_PORT": ""}, 18712), ({"KBENCH_WEB_PORT": "1024"}, 1024),
+                          ({"KBENCH_WEB_PORT": "65535"}, 65535)):
+            self.assertEqual(web_port(env), port, env)
+        for bad in ("x", "80", "1023", "65536", "187120", "18712 ", "-18712", "1e4"):
+            with self.assertRaisesRegex(SettingsError, "KBENCH_WEB_PORT is {!r}, not a port from 1024 to 65535"
+                                        .format(bad).replace("(", "[(]")):
+                web_port({"KBENCH_WEB_PORT": bad})
 
     def test_a_newline_or_nul_in_any_value_is_refused(self):
         for bad in ("a\nb", "a\0b"):

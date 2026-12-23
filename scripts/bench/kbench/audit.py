@@ -65,6 +65,21 @@ def tool_calls(rows: list) -> dict:
     return counts
 
 
+def failed_tool_calls(rows: list) -> dict:
+    """How often each tool action failed: {"web.fetch": 1}. Every one is counted in `tool_calls` too.
+
+    The daemon writes a tool's row whether the call went through or not. A failed one carries `err`
+    where the other has `result` (`build_tool_audit_payload` in post_process.rs), so a row with that key
+    is a call that reached nothing: a server that was down, an address that was refused.
+    """
+    counts = {}
+    for row in rows:
+        if str(row.get("actor")).startswith("tool:") and "err" in _payload(row):
+            action = str(row.get("action"))
+            counts[action] = counts.get(action, 0) + 1
+    return counts
+
+
 def insight_settled(rows: list, task_id: int) -> bool:
     """Whether the rows prove that the task will not write to L1 any more.
 

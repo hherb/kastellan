@@ -119,6 +119,14 @@ class BenchTest(unittest.TestCase):
             self.assertEqual(self.run_bench(), 2)
             self.assertEqual(self.steps, ["check_ready"])
 
+    def test_the_skills_named_reach_the_check_and_the_run(self):
+        seen = []
+        self.patch(runner, "check_ready", lambda p, world_dir, size, split, env, skills: seen.append(skills))
+        self.patch(__main__, "_run", lambda args: seen.append(args.skill) or 0)
+        self.assertEqual(self.run_bench("--skill", "web"), 0)
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(seen, [["web"], ["web"], None, None])
+
     def test_the_real_check_reads_the_world(self):
         self.patch(runner, "check_ready", REAL_CHECK)
         (self.p.worlds / WORLD / "questions.json").write_text("[]")

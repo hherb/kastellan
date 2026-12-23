@@ -1,8 +1,9 @@
 """Starting the benchmark instance, stopping it, and saying what runs.
 
 What tells that the daemon is ready follows `core/src/scheduler/audit.rs` (the row that lists its tools),
-`core/src/registry_build.rs` (the log line of a worker left out) and `core/src/workers/mail.rs` (the tool's
-name); the servers it needs are named by `llm-router/src/config.rs`. `tests/test_mirrors.py` pins them.
+`core/src/registry_build.rs` (the log line of a worker left out) and, for the names of the tools it must
+have, `mail.rs`, `web_fetch.rs`, `web_search.rs` and `web_research.rs` in `core/src/workers/`; the servers
+it needs are named by `llm-router/src/config.rs`. `tests/test_mirrors.py` pins them.
 """
 from __future__ import annotations
 
@@ -17,13 +18,17 @@ from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from . import guard, instance, live, localmail, pg, tap, world
+from . import guard, instance, live, localmail, pg, tap, webserver, world
 from .procs import launch, replace_file, running, stop_pid
 
 REPO = Path(__file__).resolve().parents[3]
 INSTANCE_FILE = "instance.json"
-# Stopped in this order: the daemon uses the tap and the mail server; it and the mail server use Postgres.
-_PROCESSES = ("daemon", "tap", "serve")
+# Stopped in this order: the daemon uses the tap, the web server and the mail server; it and the mail
+# server use Postgres.
+_PROCESSES = ("daemon", "tap", "web", "serve")
+# The tools a world's questions are asked through. A daemon without one of them is not ready: it would
+# answer the questions of that skill without ever looking.
+_TOOLS = ("mail", "web-fetch", "web-search", "web-research")
 _SECRET_KEY = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL")
 _DAEMON_WAIT_S = 60
 _LOCK = "kbench.lock"
@@ -146,8 +151,13 @@ def _live_active(run) -> Optional[bool]:
         return None
 
 
+def missing_tools(tools: list) -> list:
+    """Which of the tools the questions need the daemon did not register."""
+    return [name for name in _TOOLS if name not in tools]
+
+
 def _start_daemon(p: instance.Paths, env: dict, say) -> int:
-    """Start the daemon and wait until it has registered its tools, `mail` among them."""
+    """Start the daemon and wait until it has registered its tools, every one of `_TOOLS` among them."""
     log = p.logs / "daemon.log"
     offset = log.stat().st_size if log.exists() else 0
     child = launch(p, "daemon", [str(p.bin / "kastellan")], env, log)
@@ -170,8 +180,9 @@ def _start_daemon(p: instance.Paths, env: dict, say) -> int:
         tools = registry_tools(p.state)
     if misconfigured():
         raise RuntimeError("\n".join(["a worker is misconfigured:"] + misconfigured()))
-    if "mail" not in tools:
-        raise RuntimeError("the daemon did not register the mail tool, only: " + ", ".join(tools))
+    if missing_tools(tools):
+        raise RuntimeError("the daemon did not register {}; it has only: {}".format(
+            ", ".join(missing_tools(tools)), ", ".join(tools) or "no tool"))
     say("daemon ready; tools: " + ", ".join(tools))
     return child.pid
 
@@ -221,8 +232,11 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
         pg_bin = instance.pg_bin_dir(env, run=run)
         localmail.fastembed_source(p, env)
         localmail.wait_port_free(localmail.port(env))
-    except (OSError, localmail.MailError) as error:
+        web_problem = webserver.check_port(instance.web_port(env))
+    except (OSError, localmail.MailError, instance.SettingsError) as error:
         raise Refused(str(error)) from None
+    if web_problem:
+        raise Refused(web_problem)
     lacking = pg.missing_programs(pg_bin)
     if lacking:
         raise Refused("{} lacks {}; set KBENCH_PG_BIN".format(pg_bin, ", ".join(lacking)))
@@ -232,7 +246,7 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
 def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[str], bin_src: Path,
        live_mode: Optional[str], run, *, env: Mapping[str, str] = os.environ, say=print,
        use_tap: bool = False) -> dict:
-    """Bring up the instance with a world's mailbox; returns what `<run>/instance.json` then holds.
+    """Bring up the instance with a world's mailbox and web; returns what `<run>/instance.json` then holds.
 
     `live_mode` is "stop-live", "beside-live" or None. With `use_tap` the daemon reaches its model
     through a recording proxy.
@@ -290,6 +304,12 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
         begin("mail server")
         mail = localmail.setup(p, world_dir, run, env, cluster=server, say=say)
 
+        begin("web server")
+        port = instance.web_port(env)
+        web = instance.web_endpoint(port)
+        webserver.start(p, world_dir, port, env, answers)
+        say("the world's web is at {}".format(web.base))
+
         stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         daemon_settings = dict(settings)
         if use_tap:
@@ -307,17 +327,18 @@ def _bring_up(p: instance.Paths, world_dir: Path, settings: dict, model: Optiona
         old = rotate_state(p, stamp)
         if old:
             say("the last daemon's state and artifacts are now in {}".format(old))
-        daemon = _start_daemon(p, instance.daemon_env(p, daemon_settings, mail, env, model), say)
+        daemon = _start_daemon(p, instance.daemon_env(p, daemon_settings, mail, env, model, web), say)
 
         begin("instance file")
         found = {
             "world_key": world_dir.name, "world_dir": str(world_dir),
             "model": model or settings.get("KASTELLAN_LLM_LOCAL_MODEL"),
             "live_mode": live_mode, "live_was_active": active, "tap": use_tap,
-            "mail_url": mail.url,
+            "mail_url": mail.url, "web_url": web.base,
             "settings": shown_settings(settings), "binaries_sha256": digests,
-            "pids": {"daemon": daemon, "tap": running(p, "tap"), "serve": running(p, "serve")},
-            "logs": {name: str(p.logs / (name + ".log")) for name in ("daemon", "localmail", "postgres")
+            "pids": {"daemon": daemon, "tap": running(p, "tap"), "web": running(p, "web"),
+                     "serve": running(p, "serve")},
+            "logs": {name: str(p.logs / (name + ".log")) for name in ("daemon", "localmail", "postgres", "web")
                      + (("tap",) if use_tap else ())},
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }

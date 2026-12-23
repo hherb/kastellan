@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, timedelta
+from functools import lru_cache
 
 from . import forms, pdf
 from .facts import BOOKING_SHAPE, INVOICE_SHAPE, PLACES, CannotBuild, Org
@@ -34,11 +35,14 @@ def _shape_pattern(shape: str) -> str:
     return "".join({"A": "[A-Z]", "9": "[0-9]"}.get(c, re.escape(c)) for c in shape)
 
 
-# An invoice number, a booking reference, an amount, or a place: longer places first, so that none is
-# cut short by another that begins alike.
-_VALUE = re.compile("|".join(
-    [_shape_pattern(INVOICE_SHAPE), _shape_pattern(BOOKING_SHAPE), forms.AMOUNT.pattern]
-    + [r"\b{}\b".format(re.escape(place)) for place in sorted(PLACES, key=len, reverse=True)]))
+@lru_cache(maxsize=None)
+def _value(places: bool, shapes: tuple):
+    """The pattern of what `redact` leaves out: an invoice number, a booking reference, an identifier
+    of one of the further `shapes`, an amount, and (with `places`) a place: longer places first, so
+    that none is cut short by another that begins alike."""
+    forms_of_identifiers = [_shape_pattern(shape) for shape in (INVOICE_SHAPE, BOOKING_SHAPE) + shapes]
+    names = [r"\b{}\b".format(re.escape(place)) for place in sorted(PLACES, key=len, reverse=True)]
+    return re.compile("|".join(forms_of_identifiers + [forms.AMOUNT.pattern] + (names if places else [])))
 
 
 def other_day(day: date, taken) -> date:
@@ -68,17 +72,21 @@ def _blank(found) -> str:
     return kept + _LETTER_OR_DIGIT.sub("_", value[len(kept):])
 
 
-def redact(text: str, taken) -> str:
+def redact(text: str, taken, places: bool = True, shapes: tuple = ()) -> str:
     """The text with every value a key could hold left out.
 
     Identifiers, amounts and places lose their letters and digits (`_blank`). A full date becomes
     another day of its month that is not in `taken` (the dates of the facts), so the text still has a
     date where it had one. A month without a day, a time of day and every other word stay as they are.
+
+    The mail's keys hold places, so the mail leaves them out. A web page is about a place the way it is
+    about an organisation, and no web key holds one: its shadows pass `places=False` and keep them.
+    `shapes` names further forms of identifier to leave out (the web's permit numbers).
     """
     def moved(found) -> str:
         return forms.fmt_date(other_day(forms.read_date(found), taken))
 
-    return forms.DATE.sub(moved, _VALUE.sub(_blank, text))
+    return forms.DATE.sub(moved, _value(places, tuple(shapes)).sub(_blank, text))
 
 
 # Role of the message with the fact -> templates of (subject, body, the attachment's name without its
