@@ -10,10 +10,6 @@
 use kastellan_protocol::{codes, server::Handler, RpcError};
 use serde::Deserialize;
 use serde_json::json;
-// `Url` is used only by the test helpers now (the `endpoint: Url` field became a
-// `Box<dyn SearchProvider>` in #464); `validate_endpoint` returns `Url` by
-// inference in `from_env` without naming the type.
-#[cfg(test)]
 use url::Url;
 
 use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
@@ -93,6 +89,52 @@ fn outcome_to_json(query: &str, out: ResearchOutcome) -> serde_json::Value {
 /// one. So a brokered search never licenses a fetch from a local endpoint.
 const BROKERED_SEARCH_ORIGIN: SearchOrigin = SearchOrigin::Public;
 
+/// A direct search endpoint that passed [`direct_search`].
+struct DirectSearch {
+    url: Url,
+    /// Whether the endpoint is a declared local one (see `check_hit`).
+    origin: SearchOrigin,
+    /// The list the provider checks the endpoint's host against at every search.
+    allowlist: HostAllowlist,
+}
+
+/// Validate a direct search endpoint. `allow_raw` is the worker's host allowlist
+/// as JSON (the `tool_allowlists` rows); `policy` holds the same list parsed and
+/// the declared local endpoints.
+///
+/// There are two ways to be accepted:
+///
+/// - **A declared local endpoint**, plain `http` to an `ip:port` the operator put
+///   in `KASTELLAN_WEB_LOCAL_ENDPOINTS`. The declaration is the grant, so no
+///   allowlist row is needed, and the provider's own list is that one host. The
+///   search is [`SearchOrigin::Local`].
+/// - **Any other endpoint** goes through `validate_endpoint` as before: `https`,
+///   or `http` to loopback, with the host on the allowlist. The search is
+///   [`SearchOrigin::Public`], also for a loopback SearXNG, which is on this
+///   machine but searches the public web.
+///
+/// Anything else is an error, so the worker never serves.
+fn direct_search(
+    endpoint: &str,
+    allow_raw: &str,
+    policy: &FetchPolicy,
+) -> anyhow::Result<DirectSearch> {
+    if let Ok(url) = Url::parse(endpoint) {
+        if search_origin(policy, &url) == SearchOrigin::Local {
+            // A local endpoint always has a host: `check_hop` matched its address.
+            let host = url.host_str().unwrap_or_default().to_string();
+            let allowlist = HostAllowlist::from_env_json(&serde_json::json!([host]).to_string())?;
+            return Ok(DirectSearch { url, origin: SearchOrigin::Local, allowlist });
+        }
+    }
+    let url = validate_endpoint(endpoint, &policy.allowlist)
+        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
+    // HostAllowlist is not Clone: parse the JSON a second time for the
+    // provider's own copy (startup-only cost).
+    let allowlist = HostAllowlist::from_env_json(allow_raw)?;
+    Ok(DirectSearch { url, origin: SearchOrigin::Public, allowlist })
+}
+
 /// The worker handler, generic over the fetch transport so tests inject a fake.
 /// The search source is held behind the [`SearchProvider`] trait object so the
 /// direct-endpoint path and the broker path are interchangeable.
@@ -111,6 +153,9 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     /// (the worker never serves) on a misconfigured direct endpoint, embed
     /// endpoint or local-endpoint entry.
     ///
+    /// The declared local endpoints serve content pages, and a search endpoint
+    /// that is one of them. The embed endpoint uses the allowlist alone.
+    ///
     /// Search-provider selection mirrors web-search: the broker UDS
     /// (`KASTELLAN_SEARCH_BROKER_UDS`, injected by core at spawn) wins over a
     /// direct `KASTELLAN_WEB_RESEARCH_ENDPOINT`. In broker mode no endpoint env
@@ -118,13 +163,12 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
     pub fn from_env() -> anyhow::Result<Self> {
         let allow_raw =
             std::env::var("KASTELLAN_WEB_RESEARCH_ALLOWLIST").unwrap_or_else(|_| "[]".into());
-        // The local endpoints are for content pages only: the search and embed
-        // endpoints keep their own rule and use just the allowlist.
         let policy =
             FetchPolicy::from_raw(&allow_raw, std::env::var(LOCAL_ENDPOINTS_ENV).ok().as_deref())?;
 
-        // Search source: broker UDS wins; a direct endpoint is validated against
-        // the operator allowlist and fails closed (#428) if off-allowlist.
+        // Search source: broker UDS wins; a direct endpoint is accepted as a
+        // declared local endpoint or validated against the operator allowlist,
+        // and fails closed (#428) if it is neither (`direct_search`).
         let search_broker_uds = std::env::var("KASTELLAN_SEARCH_BROKER_UDS").ok();
         let endpoint_raw = std::env::var("KASTELLAN_WEB_RESEARCH_ENDPOINT").ok();
         let (search, search_origin): (Box<dyn SearchProvider>, SearchOrigin) =
@@ -134,16 +178,15 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                     BROKERED_SEARCH_ORIGIN,
                 ),
                 SearchProviderChoice::Endpoint { endpoint } => {
-                    let url = validate_endpoint(endpoint, &policy.allowlist)
-                        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
-                    let origin = search_origin(&policy, &url);
-                    // HostAllowlist is not Clone: parse the JSON a second time for
-                    // the provider's own copy (startup-only cost).
-                    let search_allowlist = HostAllowlist::from_env_json(&allow_raw)?;
+                    let found = direct_search(endpoint, &allow_raw, &policy)?;
                     let search_transport = make_get("kastellan-web-research/0")?;
                     (
-                        Box::new(DirectSearchProvider::new(url, search_allowlist, search_transport)),
-                        origin,
+                        Box::new(DirectSearchProvider::new(
+                            found.url,
+                            found.allowlist,
+                            search_transport,
+                        )),
+                        found.origin,
                     )
                 }
                 SearchProviderChoice::None => anyhow::bail!(

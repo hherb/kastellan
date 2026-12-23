@@ -206,3 +206,50 @@ fn a_brokered_search_is_public() {
     assert_eq!(h.transport.calls(), 0);
     broker.join().unwrap();
 }
+
+#[test]
+fn a_declared_local_search_endpoint_needs_no_allowlist_row() {
+    // The operator named this exact address and port as a service the agent may
+    // read. Asking for a `tool_allowlists` row as well would leave the tool
+    // registered, advertised and refusing every call until one exists.
+    let p = policy(&[], &["[::1]:18712"]);
+    let found = direct_search("http://[::1]:18712/search", "[]", &p).expect("declared endpoint");
+    assert_eq!(found.url.as_str(), "http://[::1]:18712/search");
+    assert_eq!(found.origin, SearchOrigin::Local);
+    // The provider checks the endpoint's host against its own list at every
+    // search; that list holds this one host and nothing else.
+    assert!(found.allowlist.is_allowed("[::1]"));
+    assert!(!found.allowlist.is_allowed("docs.example.org"));
+}
+
+#[test]
+fn an_undeclared_loopback_search_endpoint_still_needs_its_row() {
+    let nothing_declared = policy(&[], &[]);
+    let err = direct_search("http://[::1]:18712/search", "[]", &nothing_declared)
+        .err()
+        .expect("no row and no declaration");
+    assert!(err.to_string().contains("[::1]"), "{err}");
+
+    // With its row it is accepted as before, and it is not a local search: a
+    // loopback SearXNG the operator did not declare searches the public web.
+    let with_row = policy(&["[::1]"], &[]);
+    let found = direct_search("http://[::1]:18712/search", r#"["[::1]"]"#, &with_row).expect("row");
+    assert_eq!(found.origin, SearchOrigin::Public);
+    assert!(found.allowlist.is_allowed("[::1]"));
+}
+
+#[test]
+fn a_public_search_endpoint_is_judged_as_before() {
+    let p = policy(&["searx.example.org"], &["[::1]:18712"]);
+    let found = direct_search("https://searx.example.org/search", r#"["searx.example.org"]"#, &p)
+        .expect("allowlisted host");
+    assert_eq!(found.origin, SearchOrigin::Public);
+    assert!(found.allowlist.is_allowed("searx.example.org"));
+
+    let err = direct_search("https://other.example.org/search", r#"["searx.example.org"]"#, &p)
+        .err()
+        .expect("host off the allowlist");
+    assert!(err.to_string().contains("other.example.org"), "{err}");
+    // Plain http to a routable host stays refused, declared endpoints or not.
+    assert!(direct_search("http://searx.example.org/search", r#"["searx.example.org"]"#, &p).is_err());
+}

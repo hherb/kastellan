@@ -3,7 +3,11 @@
 //! Composite of search + fetch: the LLM supplies only the query; the operator
 //! controls the SearxNG endpoint (`KASTELLAN_WEB_RESEARCH_ENDPOINT`) and the
 //! content-host allowlist (`tool_allowlists` keyed `"web-research"`). The one
-//! allowlist gates both the endpoint host and every fetched result URL. The
+//! allowlist gates both the endpoint host and every fetched result URL, with one
+//! exception for each: an endpoint or a result URL that is plain `http` to an
+//! address declared in `KASTELLAN_WEB_LOCAL_ENDPOINTS` needs no row, and a result
+//! URL of that kind is fetched only when the search endpoint is itself declared
+//! (the worker's `check_hit`; a brokered search never qualifies). The
 //! `Net::Allowlist` is the union of the endpoint host:port and the content
 //! host:443 entries — unless the search-broker is enabled
 //! (`KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1`, #464), in which case the SearxNG
