@@ -223,8 +223,8 @@ class MarkdownTest(Case):
         made, reasons = report.report(self.dir)
         self.assertEqual((reasons, list(made["skills"])), ([], list(SKILLS)))
         text = report.markdown(made)
-        rows = [line.split(" | ")[0][2:] for line in text.split("\n") if line.endswith("| 1.0 |")]
-        self.assertEqual(rows, list(SKILLS))
+        rows = [line.split(" | ")[0][2:] for line in text.split("\n") if line.endswith("| 1.0 | 1.0 to 1.0 |")]
+        self.assertEqual(rows, list(SKILLS) + ["overall"])
         for skill in SKILLS:
             self.assertIn("| {} | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 1.0 |".format(skill), text)
         self.assertEqual(len([line for line in text.split("\n") if ".q" in line]), 12)

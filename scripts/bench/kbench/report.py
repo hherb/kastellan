@@ -12,12 +12,15 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from . import audit, world
+from . import audit, stats, world
 from .procs import replace_file
 from .runner import ANSWERS, AUDIT, RUN_FILE
 from .score import POINTS, _dead, judge, without_memory
 
-NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
+# Below this many scored questions of a skill, its interval is too wide to tell two models apart.
+_ENOUGH = 10
+FEW = ("fewer than {} questions of a skill: its interval says little, and this report cannot rank two "
+       "models").format(_ENOUGH)
 BESIDE_LIVE = "live core was running; times are not comparable"
 LIVE_CAME_BACK = "the live core was found running at the end of the run; times are not comparable"
 LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not compare the times"
@@ -112,16 +115,9 @@ def report(run_dir: Path) -> tuple:
     if not any(line["state"] == "completed" for line in lines):
         reasons.append("no task reached the state completed")
     reasons += _dead(lines)
-    skills = {}
-    for skill, demanded in run["demanded"].items():
-        scored = [line for line in lines if line["skill"] == skill]
-        if not scored:
-            reasons.append("the skill {} has no scored question".format(skill))
-        skills[skill] = {
-            "demanded": demanded, "scored": len(scored),
-            "verdicts": {name: sum(line["verdict"] == name for line in scored) for name in POINTS},
-            "mean_points": round(sum(line["points"] for line in scored) / len(scored), 3) if scored else None,
-        }
+    skills, overall, effort = summarise(lines, run["demanded"], str(run.get("run_id")))
+    reasons += ["the skill {} has no scored question".format(skill) for skill, found in skills.items()
+                if not found["scored"]]
     others = sorted(str(marker) for marker in markers - {run["world_key"]})
     if others:
         reasons.append("the run is of the world {}, but the instance's marker was {}".format(
@@ -129,13 +125,82 @@ def report(run_dir: Path) -> tuple:
 
     made = {name: run.get(name) for name in ("run_id", "world_key", "size", "split", "model", "live_mode",
                                              "commit", "dirty")}
-    made["notices"] = [NOTICE] + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
+    made["notices"] = ([FEW] if _few(skills) else []) + ([BESIDE_LIVE] if _was_beside_live(run) else []) \
         + {True: [LIVE_CAME_BACK], None: [LIVE_UNKNOWN]}.get(run.get("live_at_end", False), []) \
         + ([TAPPED] if run.get("tap") else []) \
         + ([DEVELOPMENT_SEED] if _is_development_run(run) else []) \
         + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
-    made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
+    made.update(valid=not reasons, not_valid_because=reasons, skills=skills, overall=overall, effort=effort,
+                questions=lines)
     return made, reasons
+
+
+def _few(skills: dict) -> bool:
+    """Whether a skill has so few scored questions that its interval cannot tell two models apart."""
+    return any(0 < found["scored"] < _ENOUGH for found in skills.values())
+
+
+def _total(values: list):
+    """The sum of the numbers; None if one of them is not known, so that a part is not taken for the whole."""
+    return None if any(value is None for value in values) else sum(values)
+
+
+def _effort(scored: list) -> dict:
+    """What the tasks of these lines used, added up: time, calls, and how many of them used a tool.
+
+    Never part of the points. What a record does not say (`usage` of a run that kept no audit rows)
+    leaves the numbers that rest on it open (None), not 0.
+    """
+    used = [line.get("usage") for line in scored]
+    known = all(isinstance(found, dict) for found in used)
+
+    def calls(name: str) -> int:
+        return sum(sum((line.get(name) or {}).values()) for line in scored)
+
+    def called(prefix: str) -> int:
+        return sum(any(method.startswith(prefix) and count for method, count in (line.get("tool_calls") or {}).items())
+                   for line in scored)
+
+    return {
+        "seconds": round(sum(line.get("seconds") or 0 for line in scored), 1),
+        "planner_calls": _total([line.get("planner_calls") for line in scored]),
+        # The sorter asks the model once per batch of a sift; the daemon's planner count leaves that out.
+        "sorter_calls": sum(found.get("sorter_calls") or 0 for found in used) if known else None,
+        "tool_calls": calls("tool_calls"), "failed_tool_calls": calls("failed_tool_calls"),
+        "failed_planner_calls": sum(found.get("failed_planner_calls") or 0 for found in used) if known else None,
+        "timed_out": sum(line.get("state") == "timed_out" for line in scored),
+        # How many of the questions used it at least once.
+        "used": {"python.exec": called("python.exec"), "web.research": called("web.research"),
+                 "sift": sum(bool(found.get("sifts")) for found in used) if known else None,
+                 "not found": sum(bool(found.get("not_found")) for found in used) if known else None},
+    }
+
+
+def summarise(lines: list, demanded: dict, name: str) -> tuple:
+    """(skills, overall, effort) of the lines of one run, or of several runs pooled.
+
+    `demanded` gives, per skill in the order asked, how many questions were to be asked; `name` names
+    the report, for the draws of its intervals (`stats.interval`). A skill's interval is over its
+    scored questions; overall is the mean of the skills' means, each skill counting the same, and has
+    no number while a skill has no scored question.
+    """
+    skills, effort, groups = {}, {}, []
+    for skill, wanted in demanded.items():
+        scored = [line for line in lines if line["skill"] == skill]
+        points = [line["points"] for line in scored]
+        groups.append(points)
+        found = stats.interval([points], "{}/{}".format(name, skill))
+        skills[skill] = {
+            "demanded": wanted, "scored": len(scored),
+            "verdicts": {verdict: sum(line["verdict"] == verdict for line in scored) for verdict in POINTS},
+            "mean_points": round(stats.mean(points), 3) if points else None,
+            "interval": list(found) if found else None,
+        }
+        effort[skill] = _effort(scored)
+    mean, found = stats.spread(groups), stats.interval(groups, name + "/overall")
+    overall = {"scored": sum(len(points) for points in groups),
+               "mean_points": None if mean is None else round(mean, 3), "interval": list(found) if found else None}
+    return skills, overall, effort
 
 
 def _is_development_run(run: dict) -> bool:
@@ -153,6 +218,43 @@ def _table(head: list, rows: list) -> list:
     return ["| " + " | ".join("-" if cell is None else str(cell) for cell in line) + " |" for line in lines]
 
 
+def _used(line: dict, name: str):
+    """One entry of what a line's task used; None if the line does not say."""
+    return (line.get("usage") or {}).get(name)
+
+
+def _counts(calls: Optional[dict], names: bool = True) -> Optional[str]:
+    """`{"mail.search": 2}` as "mail.search 2", or as "2" alone; None for none, which a table shows as `-`."""
+    if not calls:
+        return None
+    return ", ".join("{} {}".format(*item) for item in sorted(calls.items())) if names else str(sum(calls.values()))
+
+
+def _span(interval: Optional[list]) -> Optional[str]:
+    return None if interval is None else "{} to {}".format(*interval)
+
+
+def skills_tables(made: dict) -> list:
+    """The lines of the two tables per skill: the verdicts with the points and their interval, and the effort."""
+    overall, skills = made["overall"], made["skills"]
+    rows = [[name, skill["scored"], skill["demanded"]] + [skill["verdicts"][v] for v in POINTS]
+            + [skill["mean_points"], _span(skill["interval"])] for name, skill in skills.items()]
+    rows.append(["overall", overall["scored"], sum(skill["demanded"] for skill in skills.values())]
+                + [sum(skill["verdicts"][v] for skill in skills.values()) for v in POINTS]
+                + [overall["mean_points"], _span(overall["interval"])])
+    out = ["## Skills", ""] + _table(["skill", "scored", "demanded"] + list(POINTS) + ["mean points", "95 % interval"],
+                                     rows)
+    used = ("python.exec", "web.research", "sift", "not found")
+    out += ["", "## Effort", "", "Beside the points, never part of them. The last four columns count the questions "
+            "that used the tool, ran a sift, or fetched a page that was not there.", ""]
+    out += _table(["skill", "seconds", "planner calls", "sorter calls", "tool calls", "failed tool calls",
+                   "failed planner calls", "timed out"] + list(used), [
+        [name, found["seconds"], found["planner_calls"], found["sorter_calls"], found["tool_calls"],
+         found["failed_tool_calls"], found["failed_planner_calls"], found["timed_out"]]
+        + [found["used"][tool] for tool in used] for name, found in made["effort"].items()])
+    return out
+
+
 def markdown(made: dict) -> str:
     out = ["# kbench run {}".format(made["run_id"]), ""]
     if not made["valid"]:
@@ -160,15 +262,13 @@ def markdown(made: dict) -> str:
     out += ["- " + notice for notice in made["notices"]]
     out += ["- model: {model}".format(**made), "- world: {world_key}; size {size}; split {split}".format(**made)]
     tree = {True: ", with uncommitted changes", False: "", None: ", state of the tree unknown"}[made["dirty"]]
-    out += ["- commit: {}{}".format(made["commit"] or "unknown", tree), "", "## Skills", ""]
-    out += _table(["skill", "scored", "demanded"] + list(POINTS) + ["mean points"], [
-        [name, skill["scored"], skill["demanded"]] + [skill["verdicts"][v] for v in POINTS]
-        + [skill["mean_points"]] for name, skill in made["skills"].items()])
-    out += ["", "## Questions", ""]
-    out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "dispatches", "tool calls"], [
+    out += ["- commit: {}{}".format(made["commit"] or "unknown", tree), ""]
+    out += skills_tables(made) + ["", "## Questions", ""]
+    out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "sorter calls", "dispatches",
+                   "tool calls", "not found"], [
         [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
-         line["dispatch_calls"],
-         ", ".join("{} {}".format(*item) for item in sorted((line["tool_calls"] or {}).items())) or None]
+         _used(line, "sorter_calls"), line["dispatch_calls"], _counts(line["tool_calls"]),
+         _counts(_used(line, "not_found"), names=False)]
         for line in made["questions"]])
     return "\n".join(out) + "\n"
 

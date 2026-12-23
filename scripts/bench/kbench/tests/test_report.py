@@ -65,14 +65,14 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([(q["verdict"], q["points"]) for q in made["questions"]],
                          [("right", 1.0), ("wrong", -0.5), ("failed", 0.0)])
         self.assertEqual(made["skills"]["mail"], {
-            "demanded": 3, "scored": 3, "mean_points": 0.167,
+            "demanded": 3, "scored": 3, "mean_points": 0.167, "interval": [-0.5, 1.0],
             "verdicts": {"right": 1, "partial": 0, "incomplete": 0, "failed": 1, "wrong": 1}})
         first = made["questions"][0]
         self.assertEqual([first[n] for n in ("seconds", "planner_calls", "dispatch_calls", "tool_calls")],
                          [12.5, 3, 2, {"mail.search": 2}])
         text = report.markdown(made)
-        self.assertIn("| mail.q1 | right | 1.0 | completed | 12.5 | 3 | 2 | mail.search 2 |", text)
-        self.assertIn(report.NOTICE, text)
+        self.assertIn("| mail.q1 | right | 1.0 | completed | 12.5 | 3 | - | 2 | mail.search 2 | - |", text)
+        self.assertIn(report.FEW, text)
 
     def test_planner_calls_are_named_so_and_read_from_an_old_record_too(self):
         path = self.dir / "answers" / "mail.q1.json"
@@ -215,7 +215,8 @@ class ReportTest(unittest.TestCase):
         made, reasons = report.report(self.dir)
         self.assertEqual(reasons, [])
         self.assertEqual(list(made["skills"]), ["mail", "web"])
-        self.assertEqual(made["skills"]["web"], {"demanded": 3, "scored": 3, "mean_points": 1.0, "verdicts": {
+        self.assertEqual(made["skills"]["web"], {"demanded": 3, "scored": 3, "mean_points": 1.0,
+                                                 "interval": [1.0, 1.0], "verdicts": {
             "right": 3, "partial": 0, "incomplete": 0, "failed": 0, "wrong": 0}})
         self.assertEqual([line["skill"] for line in made["questions"]], ["mail"] * 3 + ["web"] * 3)
         self.assertRegex(report.markdown(made), r"\| web \| 3 \| 3 \| 3 \| 0 \| 0 \| 0 \| 0 \| 1\.0 \|")
