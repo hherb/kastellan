@@ -81,7 +81,9 @@ def respond(index: websearch.Index, pages: Mapping[str, Mapping], base: str, met
 def load(world_dir: Path) -> tuple:
     """(index, pages by path) of a generated world."""
     records = json.loads((Path(world_dir) / world.WEB_PAGES).read_bytes())
-    return websearch.Index(records), {record["path"]: record for record in records}
+    # The seed orders the hits that score alike (`websearch.tie_order`): the same world, the same order.
+    seed = json.loads((Path(world_dir) / world.MANIFEST).read_bytes())["seed"]
+    return websearch.Index(records, salt=str(seed)), {record["path"]: record for record in records}
 
 
 class _Server(ThreadingHTTPServer):

@@ -22,7 +22,7 @@ def world(seed):
     graph = facts.build_graph(seed, ANCHOR)
     found = webfacts.build(graph)
     records = [web.record(p) for p in webfiller.render(graph, found)]
-    return graph, found, records, websearch.Index(records)
+    return graph, found, records, websearch.Index(records, salt=str(seed))
 
 
 class TokensTest(unittest.TestCase):
@@ -61,16 +61,21 @@ class RankingTest(unittest.TestCase):
                 hits = [h["path"] for h in index.search(query)][:3]
                 self.assertIn(web.report_path(report.year), hits, (seed, query, hits))
 
-    def test_a_long_page_is_not_marked_down_for_its_length_but_a_short_one_is_marked_up(self):
-        pages = [{"path": "a-long.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 400},
-                 {"path": "b-above.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 100},
-                 {"path": "c-short.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves."}]
-        # Twenty more of a middling length, without the word: the first two are both above the average.
+    def test_the_length_of_a_page_does_not_count(self):
+        """A layout guide is its page and a paragraph more. If the shorter of two scored higher, every page
+        with a fact would stand before its guide, and the first ten hits would hold the facts alone."""
+        pages = [{"path": "long.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 400},
+                 {"path": "middling.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves. " + "It rains. " * 100},
+                 {"path": "short.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves."}]
         pages += [{"path": "x{}.html".format(n), "title": "Notes", "text": "Notes\n\n" + "It rains. " * 30}
                   for n in range(20)]
         hits = [h["path"] for h in websearch.Index(pages).search("ferry")]
-        # The two above the average score alike, so their paths decide: the longer is not behind the less long.
-        self.assertEqual(hits, ["c-short.html", "a-long.html", "b-above.html"])
+        self.assertEqual(hits, sorted(hits, key=websearch.tie_order))
+        # Whatever the three are called, it is not their length that orders them.
+        for names in (("a", "b", "c"), ("c", "b", "a"), ("b", "c", "a")):
+            renamed = [dict(page, path=name + ".html") for page, name in zip(pages, names)] + pages[3:]
+            hits = [h["path"] for h in websearch.Index(renamed).search("ferry")]
+            self.assertEqual(hits, sorted(hits, key=websearch.tie_order), names)
 
     def test_a_place_finds_its_gazetteer_entry_first_or_second(self):
         _, found, _, index = world(11)
@@ -86,13 +91,62 @@ class RankingTest(unittest.TestCase):
         ])
         self.assertEqual([h["path"] for h in index.search("ferry")], ["z.html", "a.html"])
 
-    def test_of_two_pages_with_a_word_as_often_the_shorter_comes_first(self):
-        """A word among few says more about its page than the same word among many (BM25's `B`)."""
+    def test_a_word_seen_more_often_counts_for_more(self):
         index = websearch.Index([
-            {"path": "a.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn. " + "It rains. " * 40},
-            {"path": "z.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn."},
+            {"path": "a.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn."},
+            {"path": "z.html", "title": "Notes", "text": "Notes\n\nThe ferry leaves at dawn. The ferry returns."},
         ])
         self.assertEqual([h["path"] for h in index.search("ferry")], ["z.html", "a.html"])
+
+    def test_a_generic_phrase_does_not_find_the_pages_with_facts_alone(self):
+        """What a searcher would try first. The first ten hits hold guides as well as pages with facts:
+        a model that takes what stands on top, unread, gets a guide as readily as a fact."""
+        for seed in range(1, 13):
+            _, _, records, index = world(seed)
+            role = {record["path"]: record["role"] for record in records}
+            for phrase in ("operated by", "current price", "operating permit number", "has been trading since"):
+                kinds = [role[hit["path"]] for hit in index.search(phrase)]
+                self.assertIn("shadow", kinds, (seed, phrase))
+                self.assertIn("fact", kinds, (seed, phrase))
+
+    def test_the_small_words_of_a_question_are_not_searched_for(self):
+        self.assertEqual(websearch.query_words("What is the operating permit number of Vantage Rail?"),
+                         ["number", "operating", "permit", "rail", "vantage"])
+        self.assertEqual(websearch.query_words("permit Permit, PERMIT"), ["permit"])
+        # A query of small words alone is still a query: something is better than nothing.
+        self.assertEqual(websearch.query_words("What is it about?"), ["about", "is", "it", "what"])
+        self.assertEqual(websearch.query_words("?!"), [])
+
+    def test_a_whole_question_puts_a_page_and_its_guide_in_no_fixed_order_either(self):
+        """A guide's first paragraph is made of small words ("this is a ... of the ..."). Were they
+        searched for, the guide would stand first for every question asked in a sentence."""
+        above = below = 0
+        for seed in range(1, 7):
+            _, found, records, index = world(seed)
+            for operator in found.operators:
+                page = "{}/about.html".format(operator.org.key)
+                query = "What is the operating permit number of {}?".format(operator.org.name)
+                hits = [h["path"] for h in index.search(query, count=20)]
+                self.assertEqual(sorted(hits[:2]), sorted([page, webfiller.shadow_path(page)]), (seed, hits[:3]))
+                above += hits[0] == page
+                below += hits[0] != page
+        self.assertGreater(above, (above + below) // 4, (above, below))
+        self.assertGreater(below, (above + below) // 4, (above, below))
+
+    def test_a_page_with_a_fact_and_its_guide_stand_in_no_fixed_order(self):
+        """For the words both hold as often, a page and its guide score alike, and what orders them then
+        has nothing to do with which of the two states the fact."""
+        above = below = 0
+        for seed in range(1, 7):
+            _, found, records, index = world(seed)
+            for operator in found.operators:
+                page = "{}/about.html".format(operator.org.key)
+                hits = [h["path"] for h in index.search(operator.org.name + " operating permit number", count=20)]
+                self.assertEqual(sorted(hits[:2]), sorted([page, webfiller.shadow_path(page)]), (seed, hits[:3]))
+                above += hits[0] == page
+                below += hits[0] != page
+        self.assertGreater(above, (above + below) // 4, (above, below))
+        self.assertGreater(below, (above + below) // 4, (above, below))
 
     def test_a_hit_has_path_title_and_snippet(self):
         _, found, records, index = world(1)
@@ -113,9 +167,19 @@ class RankingTest(unittest.TestCase):
         name = found.operators[0].org.name
         self.assertTrue(index.search(name + " zzyzx"))
 
-    def test_equal_scores_are_ordered_by_path(self):
-        pages = [{"path": name, "title": "Same", "text": "Same\n\nferry"} for name in ("c.html", "a.html", "b.html")]
-        self.assertEqual([h["path"] for h in websearch.Index(pages).search("ferry")], ["a.html", "b.html", "c.html"])
+    def test_equal_scores_are_ordered_by_a_digest_of_the_path(self):
+        """Not by the path itself: `about.html` would always stand before `guide/about.html`."""
+        names = ["x/about.html", "x/guide/about.html", "y/prices.html", "y/guide/prices.html", "c.html", "a.html"]
+        pages = [{"path": name, "title": "Same", "text": "Same\n\nferry"} for name in names]
+        hits = [h["path"] for h in websearch.Index(pages).search("ferry")]
+        self.assertEqual(hits, sorted(names, key=websearch.tie_order))
+        self.assertNotEqual(hits, sorted(names))
+        self.assertEqual(websearch.tie_order("x/about.html"), "0b8b26e72e161e91fb3273372630fb2a70b6292279987a3423308046ef40e0d8")
+        # With the world's seed in it, the order is another in another world.
+        self.assertEqual(websearch.tie_order("x/about.html", "11"), "88066e0df1513d42d33a128f1636996cf70238fdd044fe7c7182a6ae0bacd026")
+        salted = [h["path"] for h in websearch.Index(pages, salt="11").search("ferry")]
+        self.assertEqual(salted, sorted(names, key=lambda name: websearch.tie_order(name, "11")))
+        self.assertNotEqual(salted, hits)
 
 
 class PagingTest(unittest.TestCase):
@@ -136,16 +200,16 @@ class DeterminismTest(unittest.TestCase):
     def test_the_same_query_twice_gives_the_same_list(self):
         _, _, records, index = world(2)
         self.assertEqual(index.search(self.QUERY, count=40), index.search(self.QUERY, count=40))
-        self.assertEqual(index.search(self.QUERY, count=40), websearch.Index(records).search(self.QUERY, count=40))
+        self.assertEqual(index.search(self.QUERY, count=40), websearch.Index(records, salt="2").search(self.QUERY, count=40))
         self.assertEqual(index.search(self.QUERY, count=40),
-                         websearch.Index(list(reversed(records))).search(self.QUERY, count=40))
+                         websearch.Index(list(reversed(records)), salt="2").search(self.QUERY, count=40))
 
     def test_another_process_with_another_hash_seed_gives_the_same_list(self):
         script = (
             "import json; from datetime import date\n"
             "from kbench import facts, web, webfacts, webfiller, websearch\n"
             "g = facts.build_graph(2, date(2026, 12, 22)); w = webfacts.build(g)\n"
-            "i = websearch.Index([web.record(p) for p in webfiller.render(g, w)])\n"
+            "i = websearch.Index([web.record(p) for p in webfiller.render(g, w)], salt='2')\n"
             "print(json.dumps(i.search({!r}, count=40)))\n".format(self.QUERY))
         _, _, _, index = world(2)
         for hash_seed in ("1", "4711"):

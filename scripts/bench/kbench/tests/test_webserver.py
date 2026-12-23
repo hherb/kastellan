@@ -348,11 +348,18 @@ class StartTest(unittest.TestCase):
         self.assertFalse(webserver.said_serving(log, 0, "http://[::1]:{}".format(self.port + 1)))
         self.assertFalse(webserver.said_serving(self.p.logs / "none.log", 0, "http://[::1]:1"))
 
+    def test_the_served_index_orders_equal_scores_by_the_worlds_seed(self):
+        index, pages = webserver.load(self.world)
+        records, query = list(pages.values()), "operating permit number"
+        self.assertEqual(index.search(query, count=40), websearch.Index(records, salt="11").search(query, count=40))
+        self.assertNotEqual(index.search(query, count=40), websearch.Index(records).search(query, count=40))
+
     def test_serve_web_refuses_a_port_that_is_none(self):
         """Not a traceback from the socket, and not port 0, which would serve somewhere and print `:0`."""
         for bad in ("-1", "0", "70000"):
             said = io.StringIO()
-            with redirect_stderr(said):
+            # Were the port let through, this test would serve for ever; so serving is an error here.
+            with redirect_stderr(said), mock.patch.object(webserver, "serve", side_effect=AssertionError("served")):
                 code = __main__.main(["serve-web", "--world", str(self.world), "--port", bad])
             self.assertNotEqual(code, 0, bad)
             self.assertIn("--port {} is not a port from 1 to 65535".format(bad), said.getvalue())
