@@ -1,4 +1,4 @@
-"""The seven web questions and their answer keys, each checked against the trap it sets."""
+"""The eight web questions and their answer keys, each checked against the trap it sets."""
 from __future__ import annotations
 
 import re
@@ -26,6 +26,7 @@ ASKED = {
     "web.answer_changed": ("test", False),
     "web.long_spread": ("test", False),
     "web.no_answer": ("test", False),
+    "web.compare": ("dev", False),
 }
 
 _BUILT: dict = {}
@@ -36,7 +37,8 @@ class Built:
 
     def __init__(self, seed: int) -> None:
         self.seed = seed
-        self.graph, _, self.web, pages, questions = world.build(seed, ANCHOR, SIZE)
+        found = world.build(seed, ANCHOR, SIZE)
+        self.graph, self.web, pages, questions = found.graph, found.web, found.pages, found.questions
         self.pages = {p.path: p for p in pages}
         self.mail = [q for q in questions if q.skill == "mail"]
         self.asked = [q for q in questions if q.skill == "web"]
@@ -93,7 +95,7 @@ def one(found: list):
 
 
 class QuestionsTest(unittest.TestCase):
-    def test_seven_questions_in_order_each_with_its_split(self):
+    def test_eight_questions_in_order_each_with_its_split(self):
         for seed in SEEDS:
             asked = built(seed).asked
             self.assertEqual([q.id for q in asked], list(ASKED), seed)
@@ -102,8 +104,8 @@ class QuestionsTest(unittest.TestCase):
                 self.assertTrue(q.text.endswith("? " + ANSWER_RULE), (seed, q.text))
 
     def test_the_web_questions_follow_the_mail_questions(self):
-        _, _, _, _, questions = world.build(11, ANCHOR, SIZE)
-        self.assertEqual([q.skill for q in questions], ["mail"] * 8 + ["web"] * 7)
+        questions = world.build(11, ANCHOR, SIZE).questions
+        self.assertEqual([q.skill for q in questions][:16], ["mail"] * 8 + ["web"] * 8)
 
     def test_every_key_keeps_the_rules_of_every_key(self):
         for seed in SEEDS:

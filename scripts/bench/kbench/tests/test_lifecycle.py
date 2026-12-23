@@ -106,7 +106,7 @@ class Outside(Case):
         self.src.mkdir()
         for name in ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
                      "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch", "kastellan-worker-web-search",
-                     "kastellan-worker-web-research"):
+                     "kastellan-worker-web-research", "kastellan-worker-python-exec"):
             (self.src / name).write_text(name)
             (self.src / name).chmod(0o700)
         self.calls, self.active, self.said, self.unsound = [], "active", [], []
@@ -114,6 +114,9 @@ class Outside(Case):
         self.real_verify = lifecycle.world.verify
         self.patch(lifecycle.world, "verify", lambda world_dir: self.unsound)
         self.patch(lifecycle.localmail, "wait_port_free", lambda number: None)
+        # The interpreter the daemon would take for its Python tool; None for a host without one.
+        self.python = "/usr/bin/python3"
+        self.patch(lifecycle.instance, "python_interpreter", lambda: self.python)
         self.web_ports, self.web_problem = [], None
         self.patch(lifecycle.webserver, "check_port", lambda port: self.web_ports.append(port) or self.web_problem)
         self.daemons, self.load, self.timer, self.asked = set(), "loaded", "inactive", []

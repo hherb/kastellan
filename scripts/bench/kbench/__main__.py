@@ -12,7 +12,7 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import (GENERATOR_VERSION, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap,
+from kbench import (GENERATOR_VERSION, asking, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap,
                     webserver, world)
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
@@ -36,6 +36,7 @@ def _generate(args: argparse.Namespace) -> int:
     for box in world.BOXES:
         print("{}: {} messages".format(box, manifest["messages"][box]))
     print("web: {} pages".format(manifest["pages"]))
+    print("memory: {} lines".format(manifest["memory_lines"]))
     problems = world.verify(out)
     for problem in problems:
         print("kbench generate: " + problem, file=sys.stderr)
@@ -279,7 +280,7 @@ def main(argv=None) -> int:
     except lifecycle.UpError as failed:
         _complain("kbench {}: failed at {}".format(args.command, failed))
         return 1
-    except (runner.RunError, precheck.FixtureError) as failed:
+    except (asking.RunError, precheck.FixtureError) as failed:
         _complain("kbench {}: {}".format(args.command, failed))
         return 1
     except KeyboardInterrupt:

@@ -9,7 +9,8 @@ The names of programs and variables are the daemon's (`tests/test_mirrors.py` pi
 `worker_lifecycle/force_route.rs`, and `bin/kastellan-cli/common.rs` for the CLI. The live directories
 follow `workers/interpreter_deps/root.rs`. The web tools' programs and variables are named in `workers/web_fetch.rs`,
 `workers/web_search.rs` and `workers/web_research.rs`, and the declared local endpoints are read in
-`net-classify/src/local_endpoint.rs`.
+`net-classify/src/local_endpoint.rs`. The Python tool's program, its switch and the places the daemon
+looks for an interpreter in are those of `workers/python_exec.rs`.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Mapping, Optional
@@ -39,7 +41,15 @@ _PASS_THROUGH = ("HOME", "USER", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_AD
 _SETTING_KEY = re.compile(r"KASTELLAN_LLM_[A-Z0-9_]+|KASTELLAN_PLANNER_MODE")
 _REQUIRED_BINARIES = ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
                       "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch",
-                      "kastellan-worker-web-search", "kastellan-worker-web-research")
+                      "kastellan-worker-web-search", "kastellan-worker-web-research",
+                      "kastellan-worker-python-exec")
+# Where the daemon looks for the interpreter of its Python tool, in its order (`PYTHON_CANDIDATES`).
+# On a Mac `/usr/bin/python3` is left out on purpose: it is a shim that cannot run inside the sandbox.
+_PYTHON = {
+    "linux": ("/usr/bin/python3", "/usr/local/bin/python3"),
+    "darwin": ("/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+               "/Library/Developer/CommandLineTools/usr/bin/python3"),
+}
 # Where the world's web is served: the IPv6 loopback address, which no other service of the benchmark
 # uses, at this port unless KBENCH_WEB_PORT names another. (`webserver` listens there; a test holds
 # the two together.)
@@ -100,6 +110,22 @@ def web_port(env: Mapping[str, str]) -> int:
 def web_endpoint(port: int) -> WebEndpoint:
     address = "{}:{}".format(_WEB_HOST, port)
     return WebEndpoint(address, "http://" + address)
+
+
+def python_candidates(platform: str = sys.platform) -> tuple:
+    """The paths the daemon tries for its Python tool's interpreter on this kind of host, in its order."""
+    return _PYTHON["darwin" if platform == "darwin" else "linux"]
+
+
+def python_interpreter(exists=os.path.isfile, platform: str = sys.platform) -> Optional[str]:
+    """The interpreter the daemon will take for its Python tool; None on a host that has none.
+
+    Without one the daemon starts and leaves the tool out, so `up` asks here first.
+    """
+    for path in python_candidates(platform):
+        if exists(path):
+            return path
+    return None
 
 
 def _absolute(path: Path) -> Path:
@@ -224,6 +250,15 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
     With `web`, the daemon's three web tools get the world's web and nothing else: the server is declared
     a local endpoint (so plain http to it is allowed, and only to it), and both search tools are given
     its search address. No allowlist row exists, so no page of the real web can be fetched.
+
+    The Python tool is always on, in its default form: its own sandbox, the host's interpreter, the
+    standard library only and no network. A settings file cannot turn it off (`_check_key`), so two runs
+    of one world never differ in the tools the model is offered.
+
+    The daemon's clock is in UTC on every host. Every prompt names the current time with its zone, and
+    a question that asks for "my" date (`knowledge.preference`) is answered from the user's home zone,
+    which only a memory line gives. With the host's zone in the prompt instead, a model that ignores
+    its memory would be right on a host that happens to lie in the zone of the world.
     """
     env = cli_env(p, base_env)
     env.update({
@@ -234,6 +269,10 @@ def daemon_env(p: Paths, settings: Mapping[str, str], mail: Optional[MailEndpoin
         "KASTELLAN_PROMPTS_DIR": str(p.prompts),
         "KASTELLAN_L0_RULES_FILE": str(p.seeds / "memory" / "l0_meta_rules.toml"),
         "KASTELLAN_EGRESS_FORCE_ROUTING": "1",
+        "KASTELLAN_PYTHON_EXEC_ENABLE": "1",
+        # The daemon tells the planner the time in this zone (`core/src/main.rs`); unset, it is the
+        # host's. A world's dates are counted in UTC, and so is its day.
+        "KASTELLAN_TIMEZONE": "UTC",
     })
     for key, value in settings.items():
         _check_key(key, "settings")

@@ -14,12 +14,12 @@ from subprocess import CompletedProcess, TimeoutExpired
 from kbench import lifecycle, procs, webserver
 from kbench.instance import (
     _LIVE, IsolationError, MailEndpoint, SettingsError, WebEndpoint, assert_isolated, cli_env, copy_binaries,
-    daemon_env, paths, pg_bin_dir, read_settings, runs_dir, web_endpoint, web_port,
+    daemon_env, paths, pg_bin_dir, python_interpreter, read_settings, runs_dir, web_endpoint, web_port,
 )
 
 REQUIRED = ("kastellan", "kastellan-cli", "kastellan-db-init", "kastellan-worker-mail",
             "kastellan-worker-egress-proxy", "kastellan-worker-web-fetch", "kastellan-worker-web-search",
-            "kastellan-worker-web-research")
+            "kastellan-worker-web-research", "kastellan-worker-python-exec")
 WEB_KEYS = ("KASTELLAN_WEB_LOCAL_ENDPOINTS", "KASTELLAN_WEB_SEARCH_ENDPOINT", "KASTELLAN_WEB_RESEARCH_ENDPOINT")
 
 
@@ -189,7 +189,40 @@ class EnvTest(Case):
             KASTELLAN_ARTIFACTS_ROOT=str(p.artifacts), KASTELLAN_WORKSPACE_ROOT=str(p.workspace),
             KASTELLAN_PROMPTS_DIR=str(p.prompts),
             KASTELLAN_L0_RULES_FILE=str(p.seeds / "memory" / "l0_meta_rules.toml"),
-            KASTELLAN_EGRESS_FORCE_ROUTING="1", KASTELLAN_LLM_LOCAL_MODEL="m2"))
+            KASTELLAN_EGRESS_FORCE_ROUTING="1", KASTELLAN_PYTHON_EXEC_ENABLE="1", KASTELLAN_TIMEZONE="UTC",
+            KASTELLAN_LLM_LOCAL_MODEL="m2"))
+
+    def test_the_daemons_clock_is_in_utc_on_every_host(self):
+        """The daemon tells the planner the time in its own zone, which is the host's unless it is given
+        one. A question about "my" date must not have one answer in Sydney and another in Denver."""
+        for base in (self.base, dict(self.base, TZ="Australia/Sydney", KASTELLAN_TIMEZONE="America/Denver")):
+            env = daemon_env(self.p, {}, None, base, None)
+            self.assertEqual(env["KASTELLAN_TIMEZONE"], "UTC")
+            self.assertNotIn("TZ", env)
+        path = self.tmp / "settings.env"
+        path.write_text("KASTELLAN_TIMEZONE=Australia/Sydney\n")
+        with self.assertRaisesRegex(SettingsError, "KASTELLAN_TIMEZONE"):
+            read_settings(path)
+        with self.assertRaisesRegex(SettingsError, "KASTELLAN_TIMEZONE"):
+            daemon_env(self.p, {"KASTELLAN_TIMEZONE": "Australia/Sydney"}, None, self.base, None)
+
+    def test_python_is_on_whatever_else_the_daemon_is_given(self):
+        mail = MailEndpoint("https://127.0.0.1:1", self.tmp / "token", self.tmp / "ca")
+        for env in (daemon_env(self.p, {}, None, self.base, None),
+                    daemon_env(self.p, {"KASTELLAN_LLM_X": "y"}, mail, self.base, "m", web_endpoint(18712))):
+            self.assertEqual({key: value for key, value in env.items() if "PYTHON" in key},
+                             {"KASTELLAN_PYTHON_EXEC_ENABLE": "1"})
+
+    def test_the_settings_cannot_turn_python_off_or_choose_how_it_runs(self):
+        """Else two runs of one world would differ in the tools the model was offered."""
+        for key in ("KASTELLAN_PYTHON_EXEC_ENABLE", "KASTELLAN_PYTHON_EXEC_PYTHON",
+                    "KASTELLAN_PYTHON_EXEC_USE_MICROVM", "KASTELLAN_PYTHON_EXEC_USE_CONTAINER"):
+            path = self.tmp / "settings.env"
+            path.write_text(key + "=0\n")
+            with self.assertRaisesRegex(SettingsError, key):
+                read_settings(path)
+            with self.assertRaisesRegex(SettingsError, key):
+                daemon_env(self.p, {key: "0"}, None, self.base, None)
 
     def test_absent_pass_through_variables_stay_absent_and_no_model_keeps_the_setting(self):
         env = daemon_env(self.p, {"KASTELLAN_LLM_LOCAL_MODEL": "m1"}, None, {"HOME": "/h"}, None)
@@ -349,12 +382,39 @@ class CopyTest(Case):
         # Renamed into place, not written over: a running binary keeps its file.
         self.assertNotEqual((dst / "kastellan").stat().st_ino, old_inode)
 
+    def test_a_build_without_the_python_worker_is_refused_by_its_name(self):
+        src = self.build(tuple(name for name in REQUIRED if name != "kastellan-worker-python-exec"))
+        with self.assertRaisesRegex(FileNotFoundError, "lacks kastellan-worker-python-exec; build with"):
+            copy_binaries(src, self.tmp / "bin")
+
     def test_names_what_is_missing(self):
         src = self.build(("kastellan", "kastellan-cli", "kastellan-db-init"))
         with self.assertRaisesRegex(FileNotFoundError,
                                     "kastellan-worker-mail, kastellan-worker-egress-proxy"):
             copy_binaries(src, self.tmp / "bin")
         self.assertFalse((self.tmp / "bin").exists())
+
+
+
+class InterpreterTest(unittest.TestCase):
+    """`python_interpreter`: the interpreter the daemon will take, by the daemon's own order."""
+
+    def test_it_is_the_first_candidate_that_is_a_file(self):
+        linux = ("/usr/bin/python3", "/usr/local/bin/python3")
+        mac = ("/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+               "/Library/Developer/CommandLineTools/usr/bin/python3")
+        for platform, candidates in (("linux", linux), ("darwin", mac)):
+            for have in ([], candidates[:1], candidates[1:], candidates[-1:], list(candidates)):
+                found = python_interpreter(exists=lambda path: path in have, platform=platform)
+                self.assertEqual(found, have[0] if have else None, (platform, have))
+
+    def test_on_a_mac_the_python_in_usr_bin_is_not_taken(self):
+        """It is a shim that cannot run inside the sandbox, and the daemon leaves it out."""
+        self.assertIsNone(python_interpreter(exists=lambda path: path == "/usr/bin/python3", platform="darwin"))
+
+    def test_by_default_it_looks_at_this_host(self):
+        found = python_interpreter()
+        self.assertTrue(found is None or os.path.isfile(found))
 
 
 if __name__ == "__main__":

@@ -88,13 +88,13 @@ class DaemonTest(Case):
         with mock.patch.object(lifecycle, "launch", launch), mock.patch.object(lifecycle.time, "sleep"):
             return lifecycle._start_daemon(self.p, {}, said.append), said
 
-    def test_with_the_mail_tool_and_the_three_web_tools_it_is_ready(self):
-        pid, said = self.start(["web-research", "mail", "shell", "web-search", "web-fetch"])
+    def test_with_the_mail_tool_the_three_web_tools_and_python_it_is_ready(self):
+        pid, said = self.start(["web-research", "mail", "shell", "python-exec", "web-search", "web-fetch"])
         self.assertEqual(pid, 4711)
-        self.assertEqual(said, ["daemon ready; tools: web-research, mail, shell, web-search, web-fetch"])
+        self.assertEqual(said, ["daemon ready; tools: web-research, mail, shell, python-exec, web-search, web-fetch"])
 
     def test_a_daemon_that_lacks_a_tool_is_not_ready_and_the_tool_is_named(self):
-        every = ["mail", "web-fetch", "web-search", "web-research"]
+        every = ["mail", "web-fetch", "web-search", "web-research", "python-exec"]
         self.assertEqual(lifecycle.missing_tools(every), [])
         for lacking in every:
             have = [name for name in every if name != lacking]
@@ -102,8 +102,8 @@ class DaemonTest(Case):
             with self.assertRaisesRegex(RuntimeError, "^the daemon did not register {}; it has only: {}$".format(
                     lacking, ", ".join(have))):
                 self.start(have)
-        with self.assertRaisesRegex(RuntimeError, "did not register mail, web-fetch, web-search, web-research; "
-                                                  "it has only: no tool$"):
+        with self.assertRaisesRegex(RuntimeError, "did not register mail, web-fetch, web-search, web-research, "
+                                                  "python-exec; it has only: no tool$"):
             self.start([])
 
     def test_a_daemon_that_ends_first_is_said_with_its_log(self):

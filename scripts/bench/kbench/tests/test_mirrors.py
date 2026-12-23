@@ -12,12 +12,13 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import audit, lifecycle, live, precheck, replies, runner, turns, web
+from kbench import asking, audit, instance, lifecycle, live, precheck, replies, runner, score, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
 AUDIT = "core/src/scheduler/audit.rs"
 CONFIG = "llm-router/src/config.rs"
+PYTHON = "core/src/workers/python_exec.rs"
 
 
 def source(file: str) -> str:
@@ -39,21 +40,30 @@ def rust(name: str, file: str) -> str:
 # are compared in the tests below where they have a name.
 MIRRORS = (
     # What `ask` says, how it ends and what the other commands are called with.
-    ("runner", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
-    ("runner", CLI + "ask.rs", '"--classification-floor" =>'),
-    ("runner", CLI + "main.rs", '"ask" =>'),
-    ("runner", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
-    ("runner", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
-    ("runner", CLI + "tasks.rs", '"cancel"'),
+    ("asking", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
+    ("asking", CLI + "ask.rs", '"--classification-floor" =>'),
+    ("asking", CLI + "main.rs", '"ask" =>'),
+    ("asking", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
+    ("l1", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
+    ("asking", CLI + "tasks.rs", '"cancel"'),
     # The end of a task that `tasks cancel` ended: before it began, and while it waited for a person.
-    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": 0,'),
-    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": Value::Null,'),
-    ("runner", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
-    ("runner", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
-    ("runner", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
-    ("runner", CLI + "memory_l1.rs", '"--all" =>'),
-    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
-    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
+    ("asking", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": 0,'),
+    ("asking", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": Value::Null,'),
+    ("l1", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
+    ("l1", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
+    ("l1", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
+    ("l1", CLI + "memory_l1.rs", '"--all" =>'),
+    ("l1", CLI + "memory_l1.rs", '"add" => with_runtime("memory l1", memory_l1_add(&args[1..])),'),
+    ("l1", CLI + "memory_l1.rs", 'println!("inserted id={memory_id}");'),
+    ("l1", CLI + "memory_l1.rs", 'println!("skipped_duplicate id={memory_id} (body_sha256 already at layer 1)");'),
+    ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
+    ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
+    # What the daemon takes as an L1 line, and how much of L1 it puts into a prompt.
+    ("memfacts", "core/src/memory/l1_promote.rs", "pub const L1_MAX_BODY_BYTES: usize = 512;"),
+    ("memfacts", "core/src/memory/l1_promote.rs", "trimmed.bytes().any(|b| b < 0x20)"),
+    ("memfacts", "core/src/memory/l1_promote.rs", 'const RESERVED_TAG_OPEN: &str = "<l1_insights>";'),
+    ("memfacts", "core/src/memory/layers.rs", "pub const L1_DEFAULT_CAP_ROWS: usize = 32;"),
+    ("memfacts", "core/src/memory/layers.rs", "pub const L1_DEFAULT_CAP_BYTES: usize = 4096;"),
     # The audit mirror and the rows read from it.
     ("audit", "core/src/audit_mirror.rs", '"audit-{:04}-{:02}-{:02}.jsonl"'),
     ("audit", AUDIT, 'pub const ACTION_TASK_RUNNING: &str = "task.running";'),
@@ -67,6 +77,13 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'insert(pool, "agent", "plan.formulate", payload)'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("l1_count".into(), serde_json::json!(meta.l1_count));'),
+    # An answer the daemon wrote itself has a `plan.formulate` row whose author is "code" and whose
+    # prompt held nothing: `l1_rendered` leaves it out by the author.
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("llm_model".into(), serde_json::json!(meta.llm_model));'),
+    ("audit", "core/src/scheduler/notebook/partial.rs",
+     'llm_model: CODE_AUTHOR.into(), llm_backend: CODE_AUTHOR.into(), latency_ms: 0, retry_count: 0, '
+     'assembled_prompt_sha256: String::new(), l0_count: 0, l1_count: 0,'),
     ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
     # A failed call's row: `failed_tool_calls` reads the key.
     ("audit", "core/src/tool_host/post_process.rs", 'Err(text) => payload["err"] = serde_json::Value::String'),
@@ -111,6 +128,18 @@ MIRRORS = (
     ("precheck", CONFIG, "disable_thinking: true,"),
     ("precheck", CONFIG, "v.trim().to_ascii_lowercase()"),
     ("precheck", "llm-router/src/thinking.rs", "#[default] ChatTemplateKwargs,"),
+    # The Python tool: what it is called, the program that runs it and where the daemon looks for Python.
+    ("lifecycle", PYTHON, 'pub(crate) const TOOL_NAME: &str = "python-exec";'),
+    ("lifecycle", PYTHON, 'method: "python.exec",'),
+    ("instance", PYTHON, 'const DEFAULT_BIN_NAME: &str = "kastellan-worker-python-exec";'),
+    ("instance", PYTHON, '#[cfg(not(target_os = "macos"))] pub const PYTHON_CANDIDATES: &[&str] = '
+                         '&["/usr/bin/python3", "/usr/local/bin/python3"];'),
+    ("instance", PYTHON, '#[cfg(target_os = "macos")] pub const PYTHON_CANDIDATES: &[&str] = &[ '
+                         '"/opt/homebrew/bin/python3", "/usr/local/bin/python3", '
+                         '"/Library/Developer/CommandLineTools/usr/bin/python3", ];'),
+    # An interpreter is a file, not a directory; and nothing but a truthy value turns the tool on.
+    ("instance", PYTHON, "let is_runnable = |p: &Path| (ctx.exists)(p) && !(ctx.is_dir)(p);"),
+    ("instance", PYTHON, "if !env_flag_enabled(env_lookup(ENABLE_ENV)) { return Err(ResolveSkipReason::Disabled); }"),
     ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ChatTemplateKwargs => "chat_template_kwargs",'),
     ("precheck", "llm-router/src/thinking.rs", 'ThinkingSwitch::ReasoningEffort => "reasoning_effort",'),
     ("precheck", "llm-router/src/thinking.rs", 'pub const REASONING_EFFORT_NONE: &str = "none";'),
@@ -162,6 +191,8 @@ ENV = {
     "KASTELLAN_WEB_LOCAL_ENDPOINTS": ("net-classify/src/local_endpoint.rs",),
     "KASTELLAN_WEB_SEARCH_ENDPOINT": ("core/src/workers/web_search.rs",),
     "KASTELLAN_WEB_RESEARCH_ENDPOINT": ("core/src/workers/web_research.rs",),
+    "KASTELLAN_PYTHON_EXEC_ENABLE": (PYTHON,),
+    "KASTELLAN_TIMEZONE": ("core/src/main.rs",),
     "KASTELLAN_LLM_LOCAL_URL": (CONFIG,),
     "KASTELLAN_LLM_LOCAL_MODEL": (CONFIG,),
     "KASTELLAN_LLM_EMBEDDING_URL": (CONFIG,),
@@ -216,14 +247,21 @@ class MirrorTest(unittest.TestCase):
             with self.subTest(module=module, file=file, text=text):
                 self.assertTrue(text in squeezed(source(file)))
 
-    def test_every_skill_has_a_tool_whose_method_begins_with_its_name(self):
-        """`score._reached` tells the calls of a skill by that. A skill without such a method could never
-        have a question without an answer scored right."""
+    def test_every_skill_that_must_look_has_a_tool_whose_method_begins_as_score_expects(self):
+        """`score._reached` tells the calls of a skill by how a method begins. A skill whose beginning no
+        method has could never have a question without an answer scored right."""
         methods = re.findall(r'"(\w+\.\w+)"', " ".join(text for module, _, text in MIRRORS if module == "score"))
         self.assertGreater(len(methods), 6)
-        for skill in runner.SKILLS:
-            self.assertTrue([m for m in methods if m.startswith(skill + ".")], skill)
-        self.assertEqual({m.split(".")[0] for m in methods}, set(runner.SKILLS))
+        beginnings = {prefix for prefixes in score.LOOKS.values() for prefix in prefixes}
+        for prefix in beginnings:
+            self.assertTrue([m for m in methods if m.startswith(prefix)], prefix)
+        self.assertEqual({m.split(".")[0] + "." for m in methods}, beginnings)
+        # The tools a skill must have had alive are told by the same beginnings.
+        self.assertEqual({prefix for prefixes in score.TOOLS.values() for prefix in prefixes}, beginnings)
+        self.assertLessEqual(set(score.TOOLS), set(runner.SKILLS))
+        # Every skill with such a tool is one a run can ask about; "knowledge" has no tool to look with.
+        self.assertLessEqual(set(score.LOOKS), set(runner.SKILLS))
+        self.assertNotIn("knowledge", score.LOOKS)
 
     def test_every_module_with_a_copy_names_its_source_in_its_docstring(self):
         rows = {(module, file) for module, file, _ in MIRRORS}
@@ -246,13 +284,19 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(used - set(ENV), set())
 
     def test_the_named_copies_are_the_same_as_the_sources(self):
+        self.assertEqual(audit.CODE_AUTHOR, rust("CODE_AUTHOR", "core/src/scheduler/notebook/partial.rs"))
         self.assertEqual(live.UNIT, rust("CORE_SERVICE_NAME", "supervisor/src/specs.rs") + ".service")
         self.assertEqual(live._PROGRAM, ".local/lib/kastellan/kastellan")
         stop_s = int(re.search(r"const DEFAULT_TIMEOUT_STOP_SEC: u32 = (\d+);",
                                source("supervisor/src/systemd_user/builder.rs")).group(1))
         self.assertGreater(live._UNIT_TIMEOUT_S, 2 * stop_s)
         self.assertLess(live._TIMEOUT_S, live._UNIT_TIMEOUT_S)
-        self.assertEqual(runner._CANCELLED, "cancelled")
+        self.assertEqual(asking._CANCELLED, "cancelled")
+        lists = re.findall(r"pub const PYTHON_CANDIDATES: &\[&str\] = &\[(.*?)\];", source(PYTHON), re.DOTALL)
+        self.assertEqual([tuple(re.findall(r'"([^"]+)"', found)) for found in lists],
+                         [instance._PYTHON["linux"], instance._PYTHON["darwin"]])
+        self.assertIn("python-exec", lifecycle._TOOLS)
+        self.assertIn(rust("DEFAULT_BIN_NAME", PYTHON), instance._REQUIRED_BINARIES)
         self.assertEqual(set(audit._INSIGHT_ENDINGS), {
             rust(name, "core/src/scheduler/audit/memory_rows.rs")
             for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kbench.audit import failed_tool_calls, finalize_of, max_id, rows_after, tool_calls, unsettled
+from kbench.audit import failed_tool_calls, finalize_of, l1_rendered, max_id, rows_after, tool_calls, unsettled
 
 
 def row(number, action="x", actor="core", **payload):
@@ -55,6 +55,37 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(failed_tool_calls(rows), {"web.fetch": 1, "web.search": 1})
         self.assertEqual(tool_calls(rows), {"web.fetch": 2, "web.search": 1, "mail.search": 1})
         self.assertEqual(failed_tool_calls([]), {})
+
+    def test_the_memory_a_question_was_planned_with_is_the_least_any_plan_was_given(self):
+        def plan(number, **payload):
+            return row(number, "plan.formulate", "agent", task_id=9, **payload)
+
+        self.assertEqual(l1_rendered([plan(1, l1_count=8), plan(2, l1_count=8)]), 8)
+        self.assertEqual(l1_rendered([plan(1, l1_count=8), plan(2, l1_count=7), plan(3, l1_count=9)]), 7)
+        self.assertEqual(l1_rendered([plan(1, l1_count=0)]), 0)
+        # No plan was made, or none of its rows says: a row that was too long lacks the key.
+        self.assertIsNone(l1_rendered([]))
+        self.assertIsNone(l1_rendered([row(1, "task.running", "scheduler", task_id=9, l1_count=8)]))
+        self.assertIsNone(l1_rendered([plan(1), plan(2, l1_count=None), plan(3, l1_count="8"),
+                                       plan(4, l1_count=True)]))
+        self.assertEqual(l1_rendered([plan(1), plan(2, l1_count=8)]), 8)
+        self.assertIsNone(l1_rendered([{"id": 1, "action": "plan.formulate", "payload": "cut"}]))
+
+    def test_the_row_of_an_answer_that_code_wrote_says_nothing_about_the_memory(self):
+        """When a task runs out of time the daemon may write the answer itself, from what was found. That
+        answer gets a `plan.formulate` row too, with no model and no memory in it (`l1_count` 0). It is no
+        plan a model was given a prompt for, so it must not make a question look asked without its memory."""
+        def plan(number, **payload):
+            return row(number, "plan.formulate", "agent", task_id=9, **payload)
+
+        by_code = dict(l1_count=0, llm_model="code", llm_backend="code")
+        self.assertEqual(l1_rendered([plan(1, l1_count=8, llm_model="m"), plan(2, **by_code)]), 8)
+        self.assertEqual(l1_rendered([plan(1, **by_code), plan(2, l1_count=7, llm_model="m")]), 7)
+        # Nothing but the code's own answer: no plan of a model, so no number.
+        self.assertIsNone(l1_rendered([plan(1, **by_code)]))
+        # A model's plan without any memory still counts, whatever the model is called.
+        self.assertEqual(l1_rendered([plan(1, l1_count=8, llm_model="m"), plan(2, l1_count=0, llm_model="m")]), 0)
+        self.assertEqual(l1_rendered([plan(1, l1_count=0, llm_model="coder")]), 0)
 
     def test_a_half_written_last_line_is_ignored(self):
         with open(str(self.d / "audit-2026-12-23.jsonl"), "a") as log:

@@ -1,4 +1,4 @@
-"""The seven web question families and their answer keys.
+"""The eight web question families and their answer keys.
 
 Every key is computed from the web's facts (`webfacts`), never from a rendered page. The pages are
 looked at for two things only: that the pages an answer rests on exist, and how far apart the
@@ -15,6 +15,8 @@ Each family sets one trap, and the wrong answers it leads to are the key's decoy
 - `answer_changed`: the price changed twice; the question is about the last change.
 - `long_spread`: as `long_total`, for three wards whose chapters are far apart in the page.
 - `no_answer`: the organisation has a site and no permit. Any number given is invented.
+- `compare`: two organisations charge for the same thing, each on a page of its own. The comparison
+  site has both on one page, and for one of them the price before the current one.
 
 Where a family has a choice it draws from a stream of its own, so one family's choice never moves
 another's.
@@ -195,8 +197,39 @@ def no_answer(graph: Graph, web: WebFacts, pages: dict) -> Question:
         shapes=(PERMIT_SHAPE, ANY_REFERENCE), split="test")
 
 
+def compare(graph: Graph, web: WebFacts, pages: dict) -> Question:
+    """How far apart two organisations' current prices for the same thing are.
+
+    Each of the two has had three prices. Wrong is the difference of any other two of them, one of
+    each organisation: among those is the one the comparison site's page gives.
+    """
+    family = "web.compare"
+    # A careful answer says what each of the two charges, so no price any page states can be in the key.
+    stated = {price.cents for tariff in web.tariffs for price in tariff.prices}
+    choices = []
+    for item in sorted({tariff.item for tariff in web.tariffs}):
+        pair = sorted((t for t in web.tariffs if t.item == item), key=lambda t: t.org.name)
+        if len(pair) != 2:
+            continue
+        first, second = pair
+        wanted = abs(first.prices[-1].cents - second.prices[-1].cents)
+        every = {abs(p.cents - o.cents) for p in first.prices for o in second.prices}
+        # Nine pairs of prices; two of them may differ by the same amount, but none by the amount wanted.
+        if all(cents % 100 for cents in every) and not every & stated and \
+                sum(abs(p.cents - o.cents) == wanted for p in first.prices for o in second.prices) == 1:
+            choices.append((first, second, wanted, every - {wanted}))
+    if not choices:
+        raise _refuse(family, "no item's two organisations give differences with cents that are no stated price")
+    first, second, wanted, wrong = _stream(graph, web, family).pick(choices)
+    return _question(
+        family, "At their current prices, what is the difference between what {} and {} charge for one {}?".format(
+            first.org.name, second.org.name, first.unit),
+        (pages_of.prices_path(first.org.key), pages_of.prices_path(second.org.key)),
+        required=(_amount(wanted),), decoys=[_amount(cents) for cents in wrong])
+
+
 # The order of the questions.
-_FAMILIES = (one_fact, two_pages, sources_disagree, long_total, answer_changed, long_spread, no_answer)
+_FAMILIES = (one_fact, two_pages, sources_disagree, long_total, answer_changed, long_spread, no_answer, compare)
 
 
 def instantiate(graph: Graph, web: WebFacts, pages: list) -> list:

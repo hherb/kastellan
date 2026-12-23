@@ -1,4 +1,4 @@
-"""A whole world: the graph, its mail, its web and its questions, on disk and checked.
+"""A whole world: the graph, its mail, its web, its memory and its questions, on disk and checked.
 
 Nothing here reads a clock: the anchor date is given. The same
 (seed, anchor, mail_size, GENERATOR_VERSION) writes the same bytes.
@@ -12,11 +12,13 @@ import re
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
-from . import GENERATOR_VERSION, facts, mail, mbox, web, webfacts, webfiller
+from . import GENERATOR_VERSION, facts, mail, mbox, memfacts, web, webfacts, webfiller
 from .families import Key, Question, Unsatisfiable, Value, clashing
+from .families import knowledge as knowledge_families
 from .families import mail as mail_families
+from .families import plans as plans_families
 from .families import web as web_families
 
 BOXES = ("inbox", "sent")
@@ -25,9 +27,13 @@ QUESTIONS = "questions.json"
 _FACTS = "facts.json"
 # The pages of the world's web: a list of `web.record`s, sorted by path.
 WEB_PAGES = "web/pages.json"
+# What the agent is told to remember: the list of lines `memfacts.lines` gives, the first to be added first.
+MEMORY = "memory/l1.json"
 _ATTEMPTS = 50
 # For one graph: how many webs are tried before the seed is given up.
 _WEB_ATTEMPTS = 50
+# For one graph and web: how many memories are tried before the seed is given up.
+_MEMORY_ATTEMPTS = 50
 
 
 def _box_file(box: str) -> str:
@@ -35,7 +41,7 @@ def _box_file(box: str) -> str:
 
 
 # Every file of a world but the manifest, which holds their digests.
-_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS, WEB_PAGES)
+_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS, WEB_PAGES, MEMORY)
 
 
 # The seeds no model may be scored on. The tests build the worlds of seeds below this number, and a
@@ -63,6 +69,16 @@ def is_development_seed(seed: int) -> bool:
     return seed < _TEST_SEEDS_BELOW or seed == _RECORDED_SEED
 
 
+class Built(NamedTuple):
+    """A world in memory, before it is written: what `build` gives."""
+    graph: facts.Graph
+    messages: list  # of mail.Message
+    web: webfacts.WebFacts
+    pages: list  # of web.Page, sorted by path
+    memory: memfacts.Memory
+    questions: list  # of Question, in the order asked: the mail's, the web's, knowledge, plans
+
+
 def _build_web(graph: facts.Graph, mail_questions: list) -> tuple:
     """(web facts, pages, web questions) from the first web of this graph that gives every web question.
 
@@ -83,11 +99,39 @@ def _build_web(graph: facts.Graph, mail_questions: list) -> tuple:
         graph.seed, _WEB_ATTEMPTS, reason))
 
 
-def build(seed: int, anchor: date, mail_size: int) -> tuple:
-    """(graph, messages, web facts, pages, questions), the mail questions first.
+def _build_memory(graph: facts.Graph, messages: list, found: webfacts.WebFacts, pages: list,
+                  earlier: list) -> tuple:
+    """(memory, knowledge questions + plans questions) from the first memory of this graph and web
+    that gives every one of them.
+
+    `earlier` are the mail and web questions. The memory changes neither the graph nor the web, so
+    the mail and the pages of a world are the same whichever memory it ends up with.
+    """
+    # A plans question keeps off the pages that the web questions rest on.
+    taken = frozenset(path for q in earlier if q.skill == "web" for path in q.evidence)
+    reason = ""
+    for attempt in range(_MEMORY_ATTEMPTS):
+        try:
+            memory = memfacts.build(graph, found, attempt)
+            knowledge = knowledge_families.instantiate(graph, found, memory)
+            plans = plans_families.instantiate(graph, messages, found, pages, memory, taken)
+            if clashing(earlier, knowledge + plans):
+                raise Unsatisfiable("memory: a value of a knowledge or plans key is in a mail or web key")
+            if clashing(knowledge, plans):
+                raise Unsatisfiable("memory: a value of a knowledge key is in a plans key")
+            return memory, knowledge + plans
+        except Unsatisfiable as refused:
+            reason = refused.reason
+    raise RuntimeError("seed {}: none of {} memories gave every knowledge and plans question; the last: {}".format(
+        graph.seed, _MEMORY_ATTEMPTS, reason))
+
+
+def build(seed: int, anchor: date, mail_size: int) -> Built:
+    """The world of a seed, an anchor and a mail size.
 
     The graph is the first attempt that gives every mail question, exactly as before there was a web;
-    the web is then the first of that graph that gives every web question.
+    the web is then the first of that graph that gives every web question, and the memory the first
+    of that graph and web that gives every knowledge and plans question.
     """
     reason = ""
     for attempt in range(_ATTEMPTS):
@@ -99,7 +143,9 @@ def build(seed: int, anchor: date, mail_size: int) -> tuple:
             reason = refused.reason
             continue
         found, pages, web_questions = _build_web(graph, questions)
-        return graph, messages, found, pages, questions + web_questions
+        questions = questions + web_questions
+        memory, later = _build_memory(graph, messages, found, pages, questions)
+        return Built(graph, messages, found, pages, memory, questions + later)
     raise RuntimeError("seed {}: none of {} attempts gave every question; the last: {}".format(
         seed, _ATTEMPTS, reason))
 
@@ -116,7 +162,9 @@ def _sha256(path: Path) -> str:
 
 def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     """Write the world into `out` and return its manifest."""
-    graph, messages, found, pages, questions = build(seed, anchor, mail_size)
+    graph, messages, found, pages, memory, questions = build(seed, anchor, mail_size)
+    # Before anything is written: a memory with a line the daemon would refuse is a ValueError here.
+    lines = list(memfacts.lines(memory))
     out = Path(out)
     for name in _FILES:
         (out / name).parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +178,7 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     _write_json(out / _FACTS, asdict(graph))
     # The web's facts are not written: the pages state them, and the keys are in the questions.
     _write_json(out / WEB_PAGES, [web.record(page) for page in pages])
+    _write_json(out / MEMORY, lines)
 
     manifest = {
         "seed": seed,
@@ -139,6 +188,8 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
         "attempt": graph.attempt,
         "web_attempt": found.attempt,
         "pages": len(pages),
+        "memory_attempt": memory.attempt,
+        "memory_lines": len(lines),
         "messages": counts,
         "distinct_message_ids": len({m.message_id for m in messages}),
         "sha256": {name: _sha256(out / name) for name in _FILES},
@@ -159,6 +210,18 @@ def load_questions(world_dir: Path) -> list:
         Key(_values(q["key"]["required"]), _values(q["key"]["decoys"]), _values(q["key"]["items"]),
             tuple(q["key"].get("shapes", ()))),  # a version 1 world has none
         tuple(q["evidence"])) for q in found]
+
+
+def load_memory(world_dir: Path) -> list:
+    """The lines to put into the agent's memory before each question, the first to be added first.
+
+    In the one line that names a page, `web.URL` stands for the address of the world's web server.
+    ValueError for a file that is no list of texts.
+    """
+    found = json.loads((Path(world_dir) / MEMORY).read_bytes())
+    if not isinstance(found, list) or not all(isinstance(line, str) for line in found):
+        raise ValueError("{} is no list of lines".format(MEMORY))
+    return found
 
 
 def verify(world_dir: Path) -> list:
@@ -200,4 +263,12 @@ def verify(world_dir: Path) -> list:
             load_questions(world_dir)
         except (ValueError, KeyError, TypeError) as error:
             problems.append("The questions in {} do not load: {!r}.".format(QUESTIONS, error))
+    if MEMORY not in missing:
+        try:
+            lines = len(load_memory(world_dir))
+            if lines != manifest.get("memory_lines"):
+                problems.append("{} holds {} lines; the manifest says {}.".format(
+                    MEMORY, lines, manifest.get("memory_lines")))
+        except ValueError as error:
+            problems.append("The memory in {} does not load: {!r}.".format(MEMORY, error))
     return problems

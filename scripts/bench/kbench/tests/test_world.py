@@ -16,25 +16,34 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from kbench import GENERATOR_VERSION, __main__ as cli, mail, pdf, score, web, webfacts, webfiller, webserver, world
+from kbench import GENERATOR_VERSION, __main__ as cli, mail, memfacts, pdf, score, web, webfacts, webfiller
+from kbench import webserver, world
 from kbench.families import Unsatisfiable
 from kbench.families import mail as families
 from kbench.families import web as web_families
 
 ANCHOR = date(2026, 12, 22)
 SIZE = 600
-FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "questions.json", "web/pages.json"]
-# The files of a world of generator version 4, which had no web.
-FILES_4 = [name for name in FILES if name != "web/pages.json"]
+FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "memory/l1.json", "questions.json",
+         "web/pages.json"]
+# The files of a world of generator version 5, which had no memory, and of version 4, which had no web.
+FILES_5 = [name for name in FILES if name != "memory/l1.json"]
+FILES_4 = [name for name in FILES_5 if name != "web/pages.json"]
+# The skill of every question of a world, in the order they are asked.
+SKILLS = ["mail"] * 8 + ["web"] * 8 + ["knowledge"] * 5 + ["plans"] * 5
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
-# The graph and the mail are byte for byte those of version 4: version 5 added the web beside them, and
-# the web draws from streams of its own. Their three digests here are the ones pinned for version 4.
-PINNED = (5, {
+# The graph and the mail are byte for byte those of version 4: version 5 added the web beside them and
+# version 6 the memory, and each draws from streams of its own. Their three digests here are the ones
+# pinned for version 4.
+PINNED = (6, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
-    "questions.json": "779953000b462c077c0427d124cac7868a026d882f354292121192b5d07b4acc",
+    "memory/l1.json": "822e03cf60de27adb34886da1b9d5e9e76536cf318e72a3c6b79a446c48d8c72",
+    "questions.json": "fb8a6f68e2b01a8100f0b9ed3bef757dea8f91d342f33c421a0db99959383361",
+    # As version 5 pinned it: the eighth web family asks about pages that were there already. (It can
+    # make a seed take another web than it did; for this seed the first web gives it.)
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -62,11 +71,24 @@ def every_text(m):
     return "\n".join(parts)
 
 
+def parts(built):
+    """The graph, the messages, the web's facts, the pages and the questions of a built world."""
+    return built.graph, built.messages, built.web, built.pages, built.questions
+
+
 class BuildTest(unittest.TestCase):
+    def test_a_built_world_names_its_parts(self):
+        built = world.build(11, ANCHOR, SIZE)
+        self.assertEqual(built._fields, ("graph", "messages", "web", "pages", "memory", "questions"))
+        self.assertEqual(built.memory, memfacts.build(built.graph, built.web, built.memory.attempt))
+        self.assertEqual(built.messages, mail.render_world(built.graph, SIZE))
+        self.assertEqual(built.pages, webfiller.render(built.graph, built.web))
+        self.assertEqual(built.graph.seed, 11)
+
     def test_build_succeeds_for_twenty_seeds_and_records_its_attempt(self):
         for seed in range(1, 21):
-            graph, messages, found, pages, questions = world.build(seed, ANCHOR, SIZE)
-            self.assertEqual([q.skill for q in questions], ["mail"] * 8 + ["web"] * 7, seed)
+            graph, messages, found, pages, questions = parts(world.build(seed, ANCHOR, SIZE))
+            self.assertEqual([q.skill for q in questions], SKILLS, seed)
             self.assertEqual(len(messages), SIZE, seed)
             self.assertLess(graph.attempt, 50)
             self.assertLess(found.attempt, 50)
@@ -81,7 +103,7 @@ class BuildTest(unittest.TestCase):
             return real(graph, messages)
 
         with mock.patch.object(families, "instantiate", fourth):
-            graph, messages, _, _, _ = world.build(11, ANCHOR, SIZE)
+            graph, messages, _, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(graph.attempt, 3)
         self.assertEqual(messages, mail.render_world(graph, SIZE))
 
@@ -95,12 +117,12 @@ class BuildTest(unittest.TestCase):
 
         plain = world.build(11, ANCHOR, SIZE)
         with mock.patch.object(web_families, "instantiate", third):
-            graph, messages, found, pages, questions = world.build(11, ANCHOR, SIZE)
+            graph, messages, found, pages, questions = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found, webfacts.build(graph, 2))
         self.assertEqual(pages, webfiller.render(graph, found))
         # The mail and its questions are those of the world whose first web was taken.
-        self.assertEqual((graph, messages, questions[:8]), (plain[0], plain[1], plain[4][:8]))
-        self.assertNotEqual(questions[8:], plain[4][8:])
+        self.assertEqual((graph, messages, questions[:8]), (plain.graph, plain.messages, plain.questions[:8]))
+        self.assertNotEqual(questions[8:16], plain.questions[8:16])
 
     def test_a_web_whose_key_shares_a_value_with_a_mail_key_is_passed_over(self):
         seen = []
@@ -110,9 +132,9 @@ class BuildTest(unittest.TestCase):
             return ["a value"] if len(seen) == 1 else []
 
         with mock.patch.object(world, "clashing", first_clashes):
-            _, _, found, _, _ = world.build(11, ANCHOR, SIZE)
+            _, _, found, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found.attempt, 1)
-        self.assertEqual(seen, [(["mail"] * 8, ["web"] * 7)] * 2)
+        self.assertEqual(seen[:2], [(["mail"] * 8, ["web"] * 8)] * 2)
 
     def test_build_gives_up_after_fifty_webs_naming_the_seed_and_the_reason(self):
         tried = []
@@ -141,7 +163,7 @@ class BuildTest(unittest.TestCase):
 
     def test_evidence_messages_exist_and_carry_their_values(self):
         for seed in (1, 2, 11):
-            _, messages, _, _, questions = world.build(seed, ANCHOR, SIZE)
+            _, messages, _, _, questions = parts(world.build(seed, ANCHOR, SIZE))
             texts = {m.message_id: every_text(m) for m in messages}
             for q in questions[:8]:
                 evidence = "\n".join(texts[i] for i in q.evidence)
@@ -154,7 +176,7 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g5")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g6")
 
     def test_the_seed_is_read_back_from_a_name(self):
         for seed in (0, 11, 4711, 900001, -3):
@@ -188,10 +210,11 @@ def answers(question):
 class KeysTest(unittest.TestCase):
     def test_in_25_worlds_the_right_answer_is_right_and_every_decoy_is_wrong(self):
         for seed in range(1, 26):
-            for q in world.build(seed, ANCHOR, SIZE)[4]:
+            for q in world.build(seed, ANCHOR, SIZE).questions:
                 right, wrong = answers(q)
                 self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
-                self.assertTrue(wrong, (seed, q.id))
+                # One question has no wrong value on its list: see `families.knowledge.preference`.
+                self.assertEqual(not wrong, q.id == "knowledge.preference", (seed, q.id))
                 for text in wrong:
                     self.assertEqual(score.verdict(text, q.key, "completed"), "wrong", (seed, q.id, text))
 
@@ -217,12 +240,14 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(sorted(manifest["sha256"]), [f for f in FILES if f != "manifest.json"])
         for name, digest in manifest["sha256"].items():
             self.assertEqual(hashlib.sha256((out / name).read_bytes()).hexdigest(), digest, name)
-        graph, messages, found, pages, _ = world.build(11, ANCHOR, SIZE)
+        built = world.build(11, ANCHOR, SIZE)
+        graph, messages, found, pages, _ = parts(built)
         boxes = {box: sum(m.box == box for m in messages) for box in ("inbox", "sent")}
         self.assertEqual(
             {k: v for k, v in manifest.items() if k != "sha256"},
             {"seed": 11, "anchor": "2026-12-22", "mail_size": SIZE, "generator_version": GENERATOR_VERSION,
              "attempt": graph.attempt, "web_attempt": found.attempt, "pages": len(pages), "messages": boxes,
+             "memory_attempt": built.memory.attempt, "memory_lines": 8,
              "distinct_message_ids": len({m.message_id for m in messages})})
         for box, count in boxes.items():
             found = mailbox.mbox(str(out / "mail" / (box + ".mbox")), create=False)
@@ -245,7 +270,7 @@ class GenerateTest(unittest.TestCase):
 
     def test_json_is_sorted_indented_ascii_with_a_final_newline(self):
         out, _ = made(self)
-        for name in ("facts.json", "questions.json", "manifest.json", "web/pages.json"):
+        for name in ("facts.json", "questions.json", "manifest.json", "web/pages.json", "memory/l1.json"):
             data = (out / name).read_bytes()
             text = json.dumps(json.loads(data), sort_keys=True, indent=1) + "\n"
             self.assertEqual(data, text.encode("ascii"), name)
@@ -256,13 +281,13 @@ class GenerateTest(unittest.TestCase):
     def test_load_questions_round_trips(self):
         out, _ = made(self)
         questions = world.load_questions(out)
-        self.assertEqual(questions, world.build(11, ANCHOR, SIZE)[4])
-        self.assertEqual(len(questions), 15)
+        self.assertEqual(questions, world.build(11, ANCHOR, SIZE).questions)
+        self.assertEqual([q.skill for q in questions], SKILLS)
         self.assertTrue(any(q.key.shapes for q in questions))
 
     def test_the_pages_are_written_as_the_server_reads_them(self):
         out, manifest = made(self)
-        _, _, _, pages, _ = world.build(11, ANCHOR, SIZE)
+        _, _, _, pages, _ = parts(world.build(11, ANCHOR, SIZE))
         written = json.loads((out / "web" / "pages.json").read_bytes())
         self.assertEqual(written, [web.record(page) for page in pages])
         self.assertEqual([r["path"] for r in written], sorted(r["path"] for r in written))
@@ -270,7 +295,7 @@ class GenerateTest(unittest.TestCase):
         index, by_path = webserver.load(out)
         self.assertEqual(list(by_path), [page.path for page in pages])
         # Each question's pages are there, under the paths its evidence names.
-        for q in world.load_questions(out)[8:]:
+        for q in world.load_questions(out)[8:16]:
             self.assertTrue(q.evidence, q.id)
             for path in q.evidence:
                 status, _, body = webserver.respond(index, by_path, "http://[::1]:1", "GET", "/" + path)
@@ -321,22 +346,36 @@ class GenerateTest(unittest.TestCase):
             f.write(b"x")
         self.assertTrue(any("inbox.mbox" in p for p in world.verify(out)))
 
-    def test_a_world_of_generator_version_4_is_not_sound(self):
-        """It has no web, and its eight questions are not the fifteen this version asks."""
+    def older(self, version: int, kept: list, questions: int, dropped: tuple):
+        """A world as generator `version` wrote it: without the files and manifest entries added since."""
         out, manifest = made(self)
-        (out / "web" / "pages.json").unlink()
-        (out / "web").rmdir()
-        questions = json.loads((out / "questions.json").read_bytes())[:8]
-        (out / "questions.json").write_text(json.dumps(questions, sort_keys=True, indent=1) + "\n")
-        manifest = {name: value for name, value in manifest.items() if name not in ("web_attempt", "pages")}
-        manifest["generator_version"] = 4
+        for name in sorted(set(FILES) - set(kept)):
+            (out / name).unlink()
+            (out / name).parent.rmdir()
+        asked = json.loads((out / "questions.json").read_bytes())[:questions]
+        (out / "questions.json").write_text(json.dumps(asked, sort_keys=True, indent=1) + "\n")
+        manifest = {name: value for name, value in manifest.items() if name not in dropped}
+        manifest["generator_version"] = version
         manifest["sha256"] = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
-                              for name in FILES_4 if name != "manifest.json"}
+                              for name in kept if name != "manifest.json"}
         (out / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=1) + "\n")
-        self.assertEqual(files(out), FILES_4)
+        self.assertEqual(files(out), kept)
+        return out
+
+    def test_a_world_of_generator_version_5_is_not_sound(self):
+        """It has no memory, and its questions are not the twenty-six this version asks."""
+        out = self.older(5, FILES_5, 15, ("memory_attempt", "memory_lines"))
         self.assertEqual(world.verify(out), [
-            "The world has generator version 4; this tool has generator version 5.",
-            "web/pages.json is missing."])
+            "The world has generator version 5; this tool has generator version 6.",
+            "memory/l1.json is missing."])
+
+    def test_a_world_of_generator_version_4_is_not_sound(self):
+        """It has neither a web nor a memory."""
+        out = self.older(4, FILES_4, 8, ("memory_attempt", "memory_lines", "web_attempt", "pages"))
+        self.assertEqual(world.verify(out), [
+            "The world has generator version 4; this tool has generator version 6.",
+            "web/pages.json is missing.",
+            "memory/l1.json is missing."])
 
     def test_verify_reports_each_kind_of_problem(self):
         out, manifest = made(self)
@@ -394,7 +433,8 @@ class CommandTest(unittest.TestCase):
             str(out / "manifest.json"),
             "inbox: {} messages".format(counts["inbox"]),
             "sent: {} messages".format(counts["sent"]),
-            "web: {} pages".format(len(json.loads((out / "web" / "pages.json").read_bytes())))])
+            "web: {} pages".format(len(json.loads((out / "web" / "pages.json").read_bytes()))),
+            "memory: 8 lines"])
 
     def test_the_default_place_is_under_the_benchmark_home(self):
         root = temp(self)
@@ -404,7 +444,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g5"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g6"), FILES)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):

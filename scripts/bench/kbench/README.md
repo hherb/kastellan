@@ -1,16 +1,26 @@
 # kbench
 
-kbench measures how well a language model works as Kastellan's planner. It builds a world of invented mail and
-invented web pages from a seed, starts a second, separate Kastellan that can read only that mailbox and only those
-pages, asks it questions whose answers the generator knows, and scores the answers by the values in them (amounts,
-dates, identifiers, names). No person and no model judges an answer.
+kbench measures how well a language model works as Kastellan's planner. It builds a world of invented mail,
+invented web pages and a few things the agent is told to remember, all from a seed. It starts a second, separate
+Kastellan that can read only that mailbox and only those pages, asks it questions whose answers the generator knows,
+and scores the answers by the values in them (amounts, dates, identifiers, names). No person and no model judges an
+answer.
 
-It is a development tool: Python standard library only (3.9 syntax), run from the repository. Today it covers two
-skills: **mail**, with eight question families, and **web**, with seven. The quick size asks three of each.
-Knowledge and multi-step questions, confidence intervals and the overnight size are planned
-([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First runs and what is still
-unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md) and
-[web, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md).
+It is a development tool: Python standard library only (3.9 syntax), run from the repository. It covers four skills,
+26 question families in all:
+
+| Skill | Families | What a question rests on |
+| --- | --- | --- |
+| **mail** | 8 | the mailbox |
+| **web** | 8 | the world's web pages |
+| **knowledge** | 5 | what the agent was told to remember, a fact every model knows, or a calculation |
+| **plans** | 5 | several steps: two of the three sources together, or many messages added up |
+
+The quick size asks three questions of each skill, twelve in all. Confidence intervals and the overnight size are
+planned ([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First runs and what is still
+unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md),
+[web, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md) and
+[knowledge and plans, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
 
 ## Before the first run
 
@@ -22,6 +32,10 @@ unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-m
 - A model server that speaks the OpenAI chat API, and the guard's server if the settings name one. kbench starts
   neither. `up` refuses if one of them gives no HTTP answer within five seconds; any status counts as an answer.
 - On Ubuntu 24.04 and later, the bubblewrap AppArmor profile (`CLAUDE.md`, "Linux host setup").
+- A Python 3 interpreter where the daemon looks for one: `/usr/bin/python3` or `/usr/local/bin/python3` on Linux;
+  on macOS `/opt/homebrew/bin/python3`, `/usr/local/bin/python3` or the Command Line Tools' one. The benchmark daemon
+  runs with its Python tool (`python-exec`) switched on, because a plans question may need a calculation. `up`
+  refuses if there is none.
 - The IPv6 loopback address `::1`, with port 18712 free: the world's web is served there and nowhere else. `up`
   refuses, before it starts anything, on a host without it or with the port taken (`KBENCH_WEB_PORT` names another).
 - The settings file.
@@ -54,10 +68,10 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 
 | Command | What it does |
 | --- | --- |
-| `generate --seed N` | Writes the world: two mbox files, the web's pages, the facts, the questions with their keys, a manifest. About a second. |
+| `generate --seed N` | Writes the world: two mbox files, the web's pages, the memory lines, the facts, the questions with their keys, a manifest. About a second. |
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
-| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
-| `run --size quick` | Asks the questions, one at a time. `quick` is three mail and three web questions, `all` is every question of the split. |
+| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. The memory lines are not loaded here: `run` writes them before each question. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
+| `run --size quick` | Asks the questions, one at a time. `quick` is three questions of each skill (twelve), `all` is every question of the split. |
 | `score [RUN_DIR]` | Writes `report.md` and `report.json` into the run directory (default: the newest run) and prints the report. Needs no running instance. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
 | `status` | Says what runs. Changes nothing. |
@@ -85,8 +99,9 @@ the live data, or another run at work.
 - `--model M` (`precheck`, `up`, `bench`) replaces `KASTELLAN_LLM_LOCAL_MODEL`. `precheck` also takes `--url`.
 - `--bin-src DIR` (`up`, `bench`): where the built programs are. Default: `target/release`.
 - `--split dev|test|both` (`run`). Default `dev`. Keep `test` for confirming a change that was tuned on `dev`.
-- `--skill mail|web` (`run`, `bench`): ask only about this skill. It may be given twice; without it every skill of
-  the size is asked about, mail first. The instance is the same either way: `up` always serves both.
+- `--skill mail|web|knowledge|plans` (`run`, `bench`): ask only about this skill. It may be given more than once;
+  without it every skill of the size is asked about, in that order. The instance is the same either way: `up` always
+  serves the mail and the web, and every question is asked with the world's memory lines in place.
 - `--resume` (`run`): go on with the newest run of the same world, size, split and skills. Questions with a
   record are skipped. A newer run of another skill is not in the way.
 - `--no-precheck` (`bench`).
@@ -153,7 +168,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261223-m5000-g5`: seed, anchor, messages, generator version. `web/pages.json` holds the web's pages |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261223-m5000-g6`: seed, anchor, messages, generator version. `web/pages.json` holds the web's pages, `memory/l1.json` the memory lines |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
@@ -165,7 +180,7 @@ Every `up` starts the daemon with an empty database and moves the last daemon's 
 **Nothing ever clears `old/`, or removes a world and its mail database; they grow until you delete them.**
 
 Runs are in `~/.local/state/kastellan/bench/<UTC time>-<size>-s<seed>/` (or under `KBENCH_RUNS`): `run.json` (what was
-run, with the digests of the binaries and prompts), `answers/<question>.json`, `audit/<question>.jsonl` (the daemon's
+run, with the digests of the binaries, the prompts and the memory lines), `answers/<question>.json`, `audit/<question>.jsonl` (the daemon's
 raw audit rows), `report.md` and `report.json`. The answers and rows are what the model wrote and read; the keys are in
 the world's `questions.json`. The report holds neither.
 
@@ -207,12 +222,44 @@ Another wrong value, an amount that is on no list for example, is not noticed as
 `incomplete` if the required value is missing.
 
 **A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
-wording is read. That is why every question ends by asking for the answer alone.
+wording is read. That is why every question ends by asking for the answer alone. The rule also reaches what the
+daemon adds: below an answer it puts the rows a `sift` kept, and a kept row that states a listed wrong value makes
+a right first line `wrong` (seen once, 2026-12-23: the newest invoice was named, and the table held an older one).
 
-One question family of each skill has no answer in the world. An answer that names nothing is `right` there only if
-the task made at least one call that went through to a tool of the question's own skill (a method that begins with
-`mail.` for a mail question, with `web.` for a web question). Without one it is `incomplete`, because nobody can
-know that without a look: a search of the mail is no look at the web, and a call that failed reached nothing.
+One question family of the mail, of the web and of knowledge has no answer in the world. For the mail and the web,
+an answer that names nothing is `right` there only if the task made at least one call that went through to a tool of
+the question's own skill (a method that begins with `mail.` for a mail question, with `web.` for a web question).
+Without one it is `incomplete`, because nobody can know that without a look: a search of the mail is no look at the
+web, and a call that failed reached nothing. The knowledge question without an answer needs no call: what the agent
+remembers is in every prompt, and no tool reads it.
+
+**The memory lines.** A world tells the agent eight things to remember (`memory/l1.json`): three membership numbers
+of the user, three names the user has for suppliers ("the workshop"), the user's home time zone, and one line that
+is out of date on purpose, the address of a price list the world's web does not have. Each line states a fact about
+the user; none gives an order. Before **every** question, of any skill, `run` removes what the agent's short memory
+(L1) holds, adds the eight lines, and asks the daemon whether the part of L1 it puts into a prompt now has exactly
+eight rows; if not, the run stops. So a mail question is asked with the same memory as a knowledge question, and
+nothing an earlier question left is seen by a later one. A record says how many rows were put in place
+(`l1_seeded`) and the smallest number of memory lines any of its plans was given (`l1_rendered`, from the daemon's
+own `plan.formulate` rows).
+
+**Knowledge questions**: one of the membership numbers; the date of a call "for me" whose time the question gives
+in UTC, which needs the home time zone; what regular payments add up to between two dates, where one payment fewer
+or more is the listed wrong value; a fact every model knows; and a membership number the user does not have. Whether
+a model searched for what it could have known is not in the verdict; the record's tool calls show it. **The
+benchmark daemon's clock is in UTC on every host** (`KASTELLAN_TIMEZONE=UTC`): each prompt names the current time
+with its zone, and with the host's own zone there the question about "my" date would have one answer in Sydney
+and another in Denver.
+
+**Plans questions** take several steps, four of the five across two sources, and their keys are derived: the sum of an invoice's total in the mail and a
+current price on the web; the newest invoice from "the workshop", which only the memory names; the price times a
+number of units where the memory's own address for the price list is dead and the plan has to be replaced; the sum
+of the five to eight most recent bills of one utility; the difference between a line of a PDF in the mail and a
+current price on the web. Each has listed wrong values: an earlier price in place of the current one, an older
+invoice or another supplier's, one bill too few or too many. Except in the second family, whose answer is one
+invoice's total, no amount that a mail or a page states by itself is the wanted or a wrong value of such a key, so
+an answer that quotes the amounts it worked from is not marked down for them. A sum on the way is not covered (see
+"Known limits").
 
 **Each web question sets one trap**, and what the trap leads to is on its list of wrong values: a date of its own on
 the first of two pages; a comparison site that still shows the price before the current one; a report whose summary
@@ -237,10 +284,21 @@ before and after every question, by the process ids `up` recorded.
 whose audit row carries an error in place of a result. They are part of `tool_calls` too.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
-question, no task completed, the instance held another world, the world's questions cannot be read or are not the
-ones the run was asked from, or web questions were asked and not one of them was answered with a call to a web
-tool that returned something (the tools were dead or never used, so the answers say nothing about the web; a call
-that failed does not count). Do not quote its numbers.
+question, no task completed, the instance held another world, or the world's questions cannot be read or are not
+the ones the run was asked from. Two more rules are about whether a skill was measured at all:
+
+- **A tool the skill needs never answered.** Mail questions need a call that went through to a `mail.*` method in
+  the record of at least one of them, web questions one to a `web.*` method, and plans questions one of each
+  (in any of the plans records, not in every one). A daemon can advertise a tool while every call to it fails, and
+  a model can answer from what it believes; either way the answers say nothing about the skill. A call that failed
+  does not count. A fetch that the server answered with 404 is no failed call: it went through, and it is not in
+  `failed_tool_calls`. Knowledge has no such rule.
+- **A knowledge or plans question was planned without the memory.** A record holds the smallest number of memory
+  lines any of its plans was given. If that is not the world's number (fewer, or more because something else was
+  in the memory), or the record of a completed task does not say how many, the report is not valid: the answer
+  says nothing about what the agent was told to remember.
+
+Do not quote the numbers of a report that is not valid.
 
 **Compare only runs of the same generator version** (the `g` in the world's name). Another version is another mailbox.
 
@@ -328,14 +386,30 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
 - **No tool reads past 100 KiB of one page.** The long reports stay below it (about 78 KiB as HTML). The extractor
   also leaves a page's heading out of its text, so no question rests on a title. The guard reads the first 64 KiB
   of a result, which is less than a long report.
-- **`web.research` has not been called in a real run**, and three of the seven web families (the test split) have
-  not been asked; the [note](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md) has the list.
+- **`web.research` has not been called in a real run**, not even for `web.compare`, the family built to call for
+  it; and the test split (three web families, one of knowledge, one of plans) has not been asked. The notes have
+  the lists: [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
+  [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
+- **A right answer that shows a running total can be scored `wrong`.** Two keys list as a wrong value a sum that
+  a right answer passes on its way: for the bills of one utility, the sum before the last bill when they are added
+  newest first; for the regular payments, what was paid before the last one. The sum alone is `right`, and every
+  question asks for the answer alone. Whether the two traps stay is open
+  ([issue 1104](https://github.com/hherb/kastellan/issues/1104)).
+- **A page that does not exist is an answer, not a failure**, so a record does not show whether a model met the
+  out-of-date address; the audit rows do (`status: 404`). And a `plan.formulate` row over about 10 KB is cut by
+  the daemon's audit mirror and loses its count of memory lines; such a row is passed over
+  ([issue 1102](https://github.com/hherb/kastellan/issues/1102) lists these and the other small findings).
 - **The web is one server on one port.** Each "site" is a path prefix of `http://[::1]:<port>/`, not a host name; a
   model sees one origin with 27 sites under it. No page of the real web can be fetched because the benchmark
   database has no allowlist row for a web tool: do not add one.
 - **A world must have room for its filler.** `generate` refuses a `--mail-size` too small for a mail in the likeness
   of every mail with a fact (below 244 messages with today's facts), and says the size that fits.
-- **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
-  skills stay unlisted while untrusted; an approved or pinned one would carry over from one question to the next.
+- **Never approve or pin a skill in the benchmark database.** L1 memory is emptied and filled again with the world's
+  lines before each question, and stored skills stay unlisted while untrusted; an approved or pinned one would carry
+  over from one question to the next.
+- **Only the short memory (L1) is filled.** The spec also names stored documents; no question rests on one, and the
+  daemon's other memory layers start empty at every `up`.
+- **A memory line is in the prompt, not behind a tool.** Whether a model *uses* a line is measured; whether it would
+  find the line by searching its memory is not.
 - Never run `kastellan-cli install`, `uninstall` or `matrix` for this instance: they act on the live one. For any
   other `kastellan-cli` call, set `KASTELLAN_DATA_DIR` to `<benchmark home>/pg/data`, or it reaches the live agent.

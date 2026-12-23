@@ -3,9 +3,15 @@
 A report is made from a run directory and the world's questions alone, so it can be made after
 the instance is gone. It names no question's text, no answer and no value of a key.
 
-A call to a tool of a skill is known in a record by its method, whose name begins with the skill's and a
-dot: "mail.search", "web.fetch". The methods are those in `core/src/workers/mail.rs`, `web_fetch.rs`,
-`web_search.rs` and `web_research.rs` (`tests/test_mirrors.py` pins them).
+A call to a tool is known in a record by its method, whose name begins with the tool's kind and a dot:
+"mail.search", "web.fetch". The methods are those in `core/src/workers/mail.rs`, `web_fetch.rs`,
+`web_search.rs` and `web_research.rs` (`tests/test_mirrors.py` pins them). Which kinds a skill needs is
+in two tables here: `LOOKS`, for the verdict on a question without an answer, and `TOOLS`, for whether
+a run measured the skill at all.
+
+Two things make a report not valid for a skill, whatever the answers say: a tool of the skill that
+never answered (`DEAD`), and a knowledge or plans question that was planned without the memory the
+world tells the agent to keep (`NO_MEMORY`).
 """
 from __future__ import annotations
 
@@ -22,8 +28,12 @@ from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE
 
 POINTS = {"right": 1.0, "partial": 0.5, "incomplete": 0.0, "failed": 0.0, "wrong": -0.5}
-DEAD_WEB = ("no web question was answered with a call to a web tool, so the answers say nothing about the web; "
-            "see the daemon's log for the tools it had")
+# Filled with a skill and the beginning of the methods of a kind of tool (`TOOLS`).
+DEAD = ("no {0} question was answered with a call that went through to a `{1}*` tool, so the answers say nothing "
+        "about the skill {0}; see the daemon's log for the tools it had")
+# Filled with a question's id, the lines its plans were given and the lines of the world.
+NO_MEMORY = ("{} was planned with {} of the world's {} memory lines in the prompt, so its answer says nothing "
+             "about what the agent was told to remember")
 
 # The line that opens a fenced block, with at most one word of letters after the marks: its language.
 _FENCE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z+#]*[ \t]*$", re.MULTILINE)
@@ -67,15 +77,21 @@ def verdict(answer: str, key: Key, state: str) -> str:
     return "partial" if 2 * stated >= len(key.items) else "incomplete"
 
 
-def _reached(record: dict, skill: str) -> bool:
-    """Whether the record holds a call that went through to a tool of the skill.
+# The tools that hold what a question of a skill asks about, each by the beginning of its methods'
+# names. "There is none" is right only after a call that went through to one of them. A skill that is
+# not here needs no look: what the agent remembers is in every prompt, and no tool reads it.
+LOOKS = {"mail": ("mail.",), "web": ("web.",)}
+
+
+def _reached(record: dict, prefix: str) -> bool:
+    """Whether the record holds a call that went through to a method whose name begins with `prefix`.
 
     A call that failed shows nothing: with a server down every call is made, recorded and failed. A
     record from before failures were counted has no `failed_tool_calls`, and each of its calls counts
     as it did then.
     """
     failed = record.get("failed_tool_calls") or {}
-    return any(method.startswith(skill + ".") and (count or 0) > (failed.get(method) or 0)
+    return any(method.startswith(prefix) and (count or 0) > (failed.get(method) or 0)
                for method, count in (record.get("tool_calls") or {}).items())
 
 
@@ -83,13 +99,52 @@ def judge(record: dict, key: Key, skill: str) -> str:
     """The verdict on the answer record of a question of the skill.
 
     That there is no answer cannot be known without a look, so "right" on such a question takes at
-    least one call that went through to a tool of the question's own skill. A search of the mail is no
-    look at the web, and a fetch that reached nothing is no look at all.
+    least one call that went through to a tool of the question's own skill (`LOOKS`). A search of the
+    mail is no look at the web, and a fetch that reached nothing is no look at all.
     """
     found = verdict(record.get("answer") or "", key, record.get("state"))
-    if found == "right" and not (key.required or key.items) and not _reached(record, skill):
+    looks = LOOKS.get(skill, ())
+    if found == "right" and not (key.required or key.items) and looks \
+            and not any(_reached(record, prefix) for prefix in looks):
         return "incomplete"
     return found
+
+
+# The tools that must have been alive for a run to say anything of a skill: for each kind, at least
+# one call that went through, in the record of at least one of the skill's questions. A daemon can
+# advertise a tool while every call to it fails, and a model can answer from what it believes; either
+# way the skill was not measured. A plans question takes the mail and the web. "knowledge" is not
+# here: its questions are answered from what is in the prompt.
+TOOLS = {"mail": ("mail.",), "web": ("web.",), "plans": ("mail.", "web.")}
+# The skills whose keys rest on the world's memory lines.
+_REMEMBERING = ("knowledge", "plans")
+
+
+def _dead(lines: list) -> list:
+    """A reason for every kind of tool that a skill asked about needs and none of its records reached."""
+    reasons = []
+    for skill, prefixes in TOOLS.items():
+        asked = [line for line in lines if line["skill"] == skill]
+        reasons += [DEAD.format(skill, prefix) for prefix in prefixes
+                    if asked and not any(_reached(line, prefix) for line in asked)]
+    return reasons
+
+
+def _without_memory(run: dict, record: dict, skill: str) -> Optional[str]:
+    """The reason a record is of a question asked without the world's memory; None if it was asked with it.
+
+    `run.json` says how many lines the world has (`memory_lines`; a run from before there was a memory
+    does not, and has no such rule). A record says how many the planner was given, at the least
+    (`l1_rendered`). A task that ended before any plan was made has no number and no answer, so it says
+    nothing either way; an answer without a number cannot be told, and is not trusted.
+    """
+    lines = run.get("memory_lines")
+    if lines is None or skill not in _REMEMBERING:
+        return None
+    rendered = record.get("l1_rendered")
+    if rendered == lines or (rendered is None and record.get("state") != "completed"):
+        return None
+    return NO_MEMORY.format(record.get("question_id"), "an unknown number" if rendered is None else rendered, lines)
 
 
 NOTICE = "development run: no intervals, no seed ledger, no leak check (plan 5)"
@@ -159,13 +214,15 @@ def report(run_dir: Path) -> tuple:
             line["skill"] = questions[ident].skill
             line["verdict"] = judge(record, questions[ident].key, questions[ident].skill)
             line["points"] = POINTS[line["verdict"]]
+            forgotten = _without_memory(run, record, questions[ident].skill)
+            if forgotten:
+                reasons.append(forgotten)
         elif questions:
             reasons.append("the world has no question {}".format(ident))
 
     if not any(line["state"] == "completed" for line in lines):
         reasons.append("no task reached the state completed")
-    if not _web_was_used(lines):
-        reasons.append(DEAD_WEB)
+    reasons += _dead(lines)
     skills = {}
     for skill, demanded in run["demanded"].items():
         scored = [line for line in lines if line["skill"] == skill]
@@ -190,17 +247,6 @@ def report(run_dir: Path) -> tuple:
         + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, questions=lines)
     return made, reasons
-
-
-def _web_was_used(lines: list) -> bool:
-    """False only if web questions were asked and not one of them was answered with a call to a web tool.
-
-    A daemon can advertise its web tools while every call to them fails, or a model can answer from what
-    it believes. Either way the run measured nothing of the web skill; one call that went through
-    (`_reached`), for one web question, is enough to show that the tools were alive.
-    """
-    web = [line for line in lines if line["skill"] == "web"]
-    return not web or any(_reached(line, "web") for line in web)
 
 
 def _is_development_run(run: dict) -> bool:

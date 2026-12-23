@@ -2,7 +2,8 @@
 
 What tells that the daemon is ready follows `core/src/scheduler/audit.rs` (the row that lists its tools),
 `core/src/registry_build.rs` (the log line of a worker left out) and, for the names of the tools it must
-have, `mail.rs`, `web_fetch.rs`, `web_search.rs` and `web_research.rs` in `core/src/workers/`; the servers
+have, `mail.rs`, `web_fetch.rs`, `web_search.rs`, `web_research.rs` and `python_exec.rs` in
+`core/src/workers/`; the servers
 it needs are named by `llm-router/src/config.rs`. `tests/test_mirrors.py` pins them.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ INSTANCE_FILE = "instance.json"
 _PROCESSES = ("daemon", "tap", "web", "serve")
 # The tools a world's questions are asked through. A daemon without one of them is not ready: it would
 # answer the questions of that skill without ever looking.
-_TOOLS = ("mail", "web-fetch", "web-search", "web-research")
+_TOOLS = ("mail", "web-fetch", "web-search", "web-research", "python-exec")
 _SECRET_KEY = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL")
 _DAEMON_WAIT_S = 60
 _LOCK = "kbench.lock"
@@ -227,6 +228,10 @@ def _check_up(p: instance.Paths, world_dir: Path, settings_path: Path, bin_src: 
         raise Refused("the world {} is not sound: {}".format(world_dir, " ".join(problems)))
     if not localmail.program(env).is_file():
         raise Refused("{} does not exist; set KBENCH_LOCALMAIL_BIN".format(localmail.program(env)))
+    if instance.python_interpreter() is None:
+        # The daemon would start without its Python tool, and only then would `up` find it lacking.
+        raise Refused("this host has no Python interpreter where the daemon looks for one ({}), so its "
+                      "Python tool could not be registered".format(", ".join(instance.python_candidates())))
     try:
         instance.built_binaries(bin_src)
         pg_bin = instance.pg_bin_dir(env, run=run)
