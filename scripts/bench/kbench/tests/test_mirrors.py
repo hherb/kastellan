@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import audit, lifecycle, live, precheck, replies, runner, turns, web
+from kbench import asking, audit, lifecycle, live, precheck, replies, runner, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -39,21 +39,21 @@ def rust(name: str, file: str) -> str:
 # are compared in the tests below where they have a name.
 MIRRORS = (
     # What `ask` says, how it ends and what the other commands are called with.
-    ("runner", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
-    ("runner", CLI + "ask.rs", '"--classification-floor" =>'),
-    ("runner", CLI + "main.rs", '"ask" =>'),
-    ("runner", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
-    ("runner", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
-    ("runner", CLI + "tasks.rs", '"cancel"'),
+    ("asking", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
+    ("asking", CLI + "ask.rs", '"--classification-floor" =>'),
+    ("asking", CLI + "main.rs", '"ask" =>'),
+    ("asking", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
+    ("l1", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
+    ("asking", CLI + "tasks.rs", '"cancel"'),
     # The end of a task that `tasks cancel` ended: before it began, and while it waited for a person.
-    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": 0,'),
-    ("runner", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": Value::Null,'),
-    ("runner", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
-    ("runner", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
-    ("runner", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
-    ("runner", CLI + "memory_l1.rs", '"--all" =>'),
-    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
-    ("runner", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
+    ("asking", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": 0,'),
+    ("asking", AUDIT, '"state": "cancelled", "plan_count": plan_count, "total_llm_calls": Value::Null,'),
+    ("l1", CLI + "memory_l1.rs", '"l1" => run_memory_l1'),
+    ("l1", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
+    ("l1", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
+    ("l1", CLI + "memory_l1.rs", '"--all" =>'),
+    ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
+    ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
     # The audit mirror and the rows read from it.
     ("audit", "core/src/audit_mirror.rs", '"audit-{:04}-{:02}-{:02}.jsonl"'),
     ("audit", AUDIT, 'pub const ACTION_TASK_RUNNING: &str = "task.running";'),
@@ -252,7 +252,7 @@ class MirrorTest(unittest.TestCase):
                                source("supervisor/src/systemd_user/builder.rs")).group(1))
         self.assertGreater(live._UNIT_TIMEOUT_S, 2 * stop_s)
         self.assertLess(live._TIMEOUT_S, live._UNIT_TIMEOUT_S)
-        self.assertEqual(runner._CANCELLED, "cancelled")
+        self.assertEqual(asking._CANCELLED, "cancelled")
         self.assertEqual(set(audit._INSIGHT_ENDINGS), {
             rust(name, "core/src/scheduler/audit/memory_rows.rs")
             for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})

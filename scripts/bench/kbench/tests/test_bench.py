@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from kbench import GENERATOR_VERSION, __main__, bench, instance, lifecycle, live, precheck, runner
-from kbench.runner import RunError
+from kbench.asking import RunError
 from kbench.tests import test_lifecycle
 
 REAL_DOWN = lifecycle.down
