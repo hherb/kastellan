@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from kbench import facts, mail
-from kbench.families import ANSWER_RULE, ANY_REFERENCE, Unsatisfiable, Value
+from kbench.families import ANSWER_RULE, ANY_REFERENCE, Key, Question, Unsatisfiable, Value, check_key
 from kbench.families import mail as families
 
 ANCHOR = date(2026, 12, 22)
@@ -376,6 +376,43 @@ class UnsatisfiableTest(unittest.TestCase):
     def test_evidence_missing_from_the_mail_is_refused(self):
         gone = QS["mail.one_fact"].evidence[0]
         self.refused(G, "one_fact", [m for m in MS if m.message_id != gone])
+
+
+class CheckKeyTest(unittest.TestCase):
+    """`families.check_key`: the rules every key keeps, whatever its skill."""
+
+    def question(self, required=(), decoys=(), items=(), evidence=("m1",)):
+        return Question("q", "mail", "q", "dev", False, "?", Key(tuple(required), tuple(decoys), tuple(items)),
+                        tuple(evidence))
+
+    def refused(self, question, known=frozenset({"m1", "m2"})):
+        with self.assertRaises(Unsatisfiable) as raised:
+            check_key(question, set(known))
+        return raised.exception.reason
+
+    def test_a_key_that_keeps_every_rule_passes(self):
+        check_key(self.question([Value("amount", 12345)], [Value("amount", 54321)], [Value("id", "AB-12345")],
+                                ("m1", "m2")), {"m1", "m2", "m3"})
+        check_key(self.question(evidence=()), set())
+
+    def test_a_whole_amount_is_refused_wherever_it_stands(self):
+        for where in ("required", "decoys", "items"):
+            self.assertEqual(self.refused(self.question(**{where: [Value("amount", 12300)]})),
+                             "q: a whole amount in the key", where)
+
+    def test_a_value_both_wanted_and_a_decoy_is_refused(self):
+        date_ = Value("date", "2026-12-14")
+        for where in ("required", "items"):
+            self.assertEqual(self.refused(self.question(decoys=[date_], **{where: [date_]})),
+                             "q: a value is both wanted and a decoy", where)
+
+    def test_the_same_decoy_twice_is_refused(self):
+        self.assertEqual(self.refused(self.question(decoys=[Value("id", "X"), Value("id", "X")])),
+                         "q: two decoys are the same")
+
+    def test_evidence_that_is_not_known_is_refused(self):
+        self.assertEqual(self.refused(self.question(evidence=("m1", "m9"))),
+                         "q: the world lacks something the answer rests on: m9")
 
 
 if __name__ == "__main__":

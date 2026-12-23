@@ -43,7 +43,8 @@ class Question:
     quick: bool
     text: str
     key: Key
-    evidence: tuple[str, ...]  # message ids a correct answer rests on
+    # What a correct answer rests on: message ids for a mail question, page paths for a web question.
+    evidence: tuple[str, ...]
 
 
 class Unsatisfiable(Exception):
@@ -52,3 +53,26 @@ class Unsatisfiable(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def check_key(question: Question, known: set) -> None:
+    """The rules every key keeps, whatever its family; `Unsatisfiable` names the first one broken.
+
+    `known` holds the ids of everything the world has of the question's kind (message ids for mail,
+    page paths for the web): the question's evidence must be among them.
+    """
+    def refuse(why: str) -> Unsatisfiable:
+        return Unsatisfiable("{}: {}".format(question.id, why))
+
+    key = question.key
+    wanted = key.required + key.items
+    # "AUD 120.00" is also written "120", which a count or a year could state by accident.
+    if any(v.kind == "amount" and v.value % 100 == 0 for v in wanted + key.decoys):
+        raise refuse("a whole amount in the key")
+    if set(wanted) & set(key.decoys):
+        raise refuse("a value is both wanted and a decoy")
+    if len(set(key.decoys)) != len(key.decoys):
+        raise refuse("two decoys are the same")
+    missing = sorted(set(question.evidence) - known)
+    if missing:
+        raise refuse("the world lacks something the answer rests on: {}".format(", ".join(missing)))

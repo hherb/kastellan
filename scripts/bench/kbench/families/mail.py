@@ -11,7 +11,7 @@ from datetime import timedelta
 from ..facts import BOOKING_SHAPE, INVOICE_SHAPE, Graph, Invoice
 from ..mail import fmt_date, msg_id
 from ..rng import Stream
-from . import ANSWER_RULE, ANY_REFERENCE, Key, Question, Unsatisfiable, Value
+from . import ANSWER_RULE, ANY_REFERENCE, Key, Question, Unsatisfiable, Value, check_key
 
 # The date in `list_since` has this many received invoices since it, and no invoice this close to it.
 _SINCE_FEWEST = 4
@@ -206,26 +206,12 @@ _FAMILIES = (one_fact, newest_of_kind, list_since, read_pdf, newest_bookings, cu
              final_destination, no_answer)
 
 
-def _check(question: Question, message_ids: set) -> None:
-    """The rules every key keeps, whatever its family."""
-    key = question.key
-    wanted = key.required + key.items
-    if any(v.kind == "amount" and v.value % 100 == 0 for v in wanted + key.decoys):
-        raise _refuse(question.id, "a whole amount in the key")
-    if set(wanted) & set(key.decoys):
-        raise _refuse(question.id, "a value is both wanted and a decoy")
-    if len(set(key.decoys)) != len(key.decoys):
-        raise _refuse(question.id, "two decoys are the same")
-    if not set(question.evidence) <= message_ids:
-        raise _refuse(question.id, "the mail lacks a message the answer rests on")
-
-
 def instantiate(graph: Graph, messages: list) -> list:
     """One question per family, in order; `Unsatisfiable` if the graph cannot give one of them."""
     message_ids = {m.message_id for m in messages}
     questions = []
     for family in _FAMILIES:
         question = family(graph)
-        _check(question, message_ids)
+        check_key(question, message_ids)
         questions.append(question)
     return questions
