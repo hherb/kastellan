@@ -180,7 +180,7 @@ class ReportTest(unittest.TestCase):
 
     def test_web_calls_that_all_failed_do_not_show_that_the_tools_were_alive(self):
         """A dead web server: every call is made, recorded and failed. The answers say nothing of the web."""
-        dead = "no web question was answered with a call to a web tool"
+        dead = score.DEAD.format("web", "web.")
         self.with_web([{"web.search": 1, "web.fetch": 1}] * 3, failed=[{"web.search": 1, "web.fetch": 1}] * 3)
         self.assertIn(dead, self.reasons())
         self.with_web([{"web.fetch": 2}, {}, {"mail.search": 1}], failed=[{"web.fetch": 2}, {}, {"mail.search": 1}])
@@ -212,7 +212,7 @@ class ReportTest(unittest.TestCase):
         for calls in ([{}, {}, {}], [{"mail.search": 4}, {}, {"mail.get": 1}], [None, {}, {}],
                       [{"web.fetch": 0}, {}, {}]):
             self.with_web(calls)
-            self.assertIn("no web question was answered with a call to a web tool", self.reasons())
+            self.assertIn(score.DEAD.format("web", "web."), self.reasons())
         for tool in ("web.fetch", "web.search", "web.research", "web.search_batch"):
             self.with_web([{}, {tool: 1}, {}])
             self.assertEqual(self.reasons(), "", tool)
@@ -220,7 +220,7 @@ class ReportTest(unittest.TestCase):
     def test_a_call_to_a_web_tool_for_a_mail_question_does_not_count(self):
         self.with_web([{}, {}, {}])
         self.answer(1, "Marlow Pty Ltd, AUD 1,284.37", tool_calls={"web.fetch": 3})
-        self.assertIn("no web question was answered with a call to a web tool", self.reasons())
+        self.assertIn(score.DEAD.format("web", "web."), self.reasons())
 
     def test_a_run_of_the_mail_skill_alone_needs_no_web_call_and_has_no_web_row(self):
         self.with_web([], asked=("mail",))

@@ -249,6 +249,9 @@ class MirrorTest(unittest.TestCase):
         for prefix in beginnings:
             self.assertTrue([m for m in methods if m.startswith(prefix)], prefix)
         self.assertEqual({m.split(".")[0] + "." for m in methods}, beginnings)
+        # The tools a skill must have had alive are told by the same beginnings.
+        self.assertEqual({prefix for prefixes in score.TOOLS.values() for prefix in prefixes}, beginnings)
+        self.assertLessEqual(set(score.TOOLS), set(runner.SKILLS))
         # Every skill with such a tool is one a run can ask about; "knowledge" has no tool to look with.
         self.assertLessEqual(set(score.LOOKS), set(runner.SKILLS))
         self.assertNotIn("knowledge", score.LOOKS)
