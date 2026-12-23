@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+
+from kbench import score
+from kbench.families import Key, Question, Value
+
+NAMES = {"amount": "1,284.37", "date": "14 December 2026", "id": "QX7-KLM", "name": "Marlow Pty Ltd"}
+KEY = Key(required=(Value("amount", 128437), Value("name", "Marlow Pty Ltd")),
+          decoys=(Value("id", "QX7-KLM"), Value("date", "2026-12-14")), items=())
+WORLD = "s1-20261222-m50-g1"
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.world = Path(tmp.name) / "worlds" / WORLD
+        self.world.mkdir(parents=True)
+        self.dir = Path(tmp.name) / "20261222T010203-quick-s1"
+        (self.dir / "answers").mkdir(parents=True)
+        questions = [Question("mail.q{}".format(n), "mail", "mail.secretfamily", "dev", True,
+                              "What of the Zanzibar matter?", KEY, ("m1",)) for n in (1, 2, 3)]
+        (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in questions]))
+        self.run = {
+            "run_id": self.dir.name, "world_key": WORLD, "world_dir": str(self.world), "marker_at_start": WORLD,
+            "size": "quick", "split": "dev", "demanded": {"mail": 3}, "questions": [q.id for q in questions],
+            "model": "m", "settings": {}, "live_mode": "stop-live", "live_was_active": True,
+            "commit": "abc", "dirty": False}
+        self.pin_questions()
+        self.answer(1, "Marlow Pty Ltd, AUD 1,284.37")
+        self.answer(2, "It is QX7-KLM, 14 December 2026.")
+        self.answer(3, "1,284.37", state="timed_out")
+
+    def write_run(self, **changes):
+        self.run.update(changes)
+        (self.dir / "run.json").write_text(json.dumps(self.run))
+
+    def pin_questions(self):
+        digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
+        self.write_run(questions_sha256=digest)
+
+    def answer(self, number, text, **changes):
+        ident = "mail.q{}".format(number)
+        record = {"question_id": ident, "task_id": number, "state": "completed", "answer": text, "exit_code": 0,
+                  "seconds": 12.5, "planner_calls": 3, "dispatch_calls": 2, "tool_calls": {"mail.search": 2},
+                  "marker": WORLD}
+        (self.dir / "answers" / (ident + ".json")).write_text(json.dumps(dict(record, **changes)))
+
+    def reasons(self):
+        made, reasons = score.report(self.dir)
+        self.assertEqual(made["valid"], not reasons)
+        self.assertEqual("not valid" in score.markdown(made), bool(reasons))
+        return " / ".join(reasons)
+
+    def test_points_and_counts_per_skill(self):
+        made, reasons = score.report(self.dir)
+        self.assertEqual(reasons, [])
+        self.assertEqual([(q["verdict"], q["points"]) for q in made["questions"]],
+                         [("right", 1.0), ("wrong", -0.5), ("failed", 0.0)])
+        self.assertEqual(made["skills"]["mail"], {
+            "demanded": 3, "scored": 3, "mean_points": 0.167,
+            "verdicts": {"right": 1, "partial": 0, "incomplete": 0, "failed": 1, "wrong": 1}})
+        first = made["questions"][0]
+        self.assertEqual([first[n] for n in ("seconds", "planner_calls", "dispatch_calls", "tool_calls")],
+                         [12.5, 3, 2, {"mail.search": 2}])
+        text = score.markdown(made)
+        self.assertIn("| mail.q1 | right | 1.0 | completed | 12.5 | 3 | 2 | mail.search 2 |", text)
+        self.assertIn(score.NOTICE, text)
+
+    def test_planner_calls_are_named_so_and_read_from_an_old_record_too(self):
+        path = self.dir / "answers" / "mail.q1.json"
+        record = json.loads(path.read_text())
+        record["llm_calls"] = record.pop("planner_calls")
+        path.write_text(json.dumps(record))
+        made, _ = score.report(self.dir)
+        self.assertEqual([line["planner_calls"] for line in made["questions"]], [3, 3, 3])
+        self.assertNotIn("llm_calls", json.dumps(made))
+        self.assertIn("| planner calls |", score.markdown(made))
+        self.assertNotIn("model calls", score.markdown(made))
+
+    def test_missing_record_makes_the_report_invalid(self):
+        (self.dir / "answers" / "mail.q2.json").unlink()
+        self.assertEqual(self.reasons(), "mail.q2 has no record")
+
+    def test_all_failed_makes_the_report_invalid(self):
+        for number in (1, 2, 3):
+            self.answer(number, "1,284.37", state="parked")
+        self.assertIn("no task reached", self.reasons())
+
+    def test_a_skill_without_a_scored_question_makes_the_report_invalid(self):
+        self.write_run(demanded={"mail": 3, "calendar": 2})
+        self.assertIn("calendar has no scored question", self.reasons())
+
+    def test_marker_mismatch_makes_the_report_invalid(self):
+        self.write_run(marker_at_start="s2-x")
+        self.assertIn("s2-x", self.reasons())
+        self.write_run(marker_at_start=WORLD)
+        self.answer(2, "x", marker="s3-x")
+        self.assertIn("s3-x", self.reasons())
+        self.answer(2, "x", marker=None)
+        self.assertIn("None", self.reasons())
+
+    def test_a_world_that_is_gone_or_lacks_a_question_makes_the_report_invalid(self):
+        (self.world / "questions.json").write_text("[]")
+        self.assertIn("no scored question", self.reasons())
+        shutil.rmtree(str(self.world))
+        self.assertIn("cannot be read", self.reasons())
+
+    def test_questions_other_than_those_asked_make_the_report_invalid(self):
+        self.assertEqual(self.reasons(), "")
+        text = (self.world / "questions.json").read_text()
+        (self.world / "questions.json").write_text(text.replace("128437", "128438"))
+        self.assertRegex(self.reasons(), "questions.json is not the one the run was asked from")
+
+    def test_a_run_that_does_not_say_which_keys_it_had_gets_a_notice(self):
+        self.assertNotIn(score.UNPINNED, score.report(self.dir)[0]["notices"])
+        del self.run["questions_sha256"]
+        self.write_run()
+        self.assertEqual(self.reasons(), "")
+        self.assertIn(score.UNPINNED, score.markdown(score.report(self.dir)[0]))
+
+    def test_that_there_is_none_needs_a_tool_call(self):
+        none = Question("mail.q1", "mail", "mail.q1", "dev", True, "?", Key((), KEY.decoys, (), ("AA9-AAA",)), ())
+        (self.world / "questions.json").write_text(json.dumps([asdict(none)]))
+        self.write_run(questions=["mail.q1"])
+        self.pin_questions()
+        for calls, wanted in (({}, "incomplete"), ({"mail.search": 1}, "right")):
+            self.answer(1, "There is none.", tool_calls=calls)
+            self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
+
+    def test_a_directory_without_a_run_is_refused(self):
+        with self.assertRaises(score.NoRun):
+            score.report(self.world)
+
+    def test_beside_live_is_stated_in_the_markdown(self):
+        self.assertNotIn(score.BESIDE_LIVE, score.markdown(score.report(self.dir)[0]))
+        self.write_run(live_mode="beside-live")
+        self.assertIn(score.BESIDE_LIVE, score.markdown(score.report(self.dir)[0]))
+
+    def test_beside_a_live_core_that_did_not_run_the_notice_is_left_out(self):
+        for active, stated in ((False, False), (None, True)):
+            self.write_run(live_mode="beside-live", live_was_active=active)
+            self.assertEqual(score.BESIDE_LIVE in score.markdown(score.report(self.dir)[0]), stated)
+
+    def test_a_development_seed_is_stated_in_both_reports(self):
+        for key, stated in ((WORLD, True), ("s900001-20261222-m50-g1", True), ("s4711-20261222-m50-g1", False),
+                            ("a world named otherwise", False)):
+            self.write_run(world_key=key)
+            made = score.report(self.dir)[0]
+            self.assertEqual(score.DEVELOPMENT_SEED in made["notices"], stated, key)
+            self.assertEqual(score.DEVELOPMENT_SEED in score.markdown(made), stated, key)
+
+    def test_a_run_through_the_tap_says_so_in_both_reports(self):
+        for tapped in (None, False, True):
+            self.write_run(tap=tapped)
+            made = score.report(self.dir)[0]
+            self.assertEqual(score.TAPPED in made["notices"], tapped is True)
+            self.assertEqual(score.TAPPED in score.markdown(made), tapped is True)
+
+    def test_report_never_contains_an_answer_key(self):
+        def no_key_in_the_files():
+            score.save(self.dir, score.report(self.dir)[0])
+            for name in ("report.json", "report.md"):
+                text = (self.dir / name).read_text()
+                for value in KEY.required + KEY.decoys:
+                    self.assertFalse(score.states(text, value), (name, value.kind))
+                for word in list(NAMES.values()) + ["128437", "2026-12-14", "secretfamily", "Zanzibar"]:
+                    self.assertNotIn(word, text)
+
+        no_key_in_the_files()  # right, wrong and failed
+        (self.dir / "answers" / "mail.q1.json").unlink()
+        self.answer(2, "I do not know")  # incomplete
+        no_key_in_the_files()
+
+
+if __name__ == "__main__":
+    unittest.main()

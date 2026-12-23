@@ -1,0 +1,328 @@
+"""Building a world, writing it to disk and checking what was written."""
+from __future__ import annotations
+
+import contextlib
+import filecmp
+import hashlib
+import io
+import json
+import mailbox
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from kbench import GENERATOR_VERSION, __main__ as cli, mail, pdf, score, world
+from kbench.families import Unsatisfiable
+from kbench.families import mail as families
+
+ANCHOR = date(2026, 12, 22)
+SIZE = 600
+FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "questions.json"]
+
+# (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
+PINNED = (4, {
+    "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
+    "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
+    "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
+    "questions.json": "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b",
+})
+
+
+def temp(case):
+    directory = tempfile.TemporaryDirectory()
+    case.addCleanup(directory.cleanup)
+    return Path(directory.name)
+
+
+def made(case, seed=11):
+    out = temp(case) / "world"
+    return out, world.generate(seed, ANCHOR, out, SIZE)
+
+
+def files(directory):
+    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file())
+
+
+def every_text(m):
+    parts = [m.subject, m.sender, m.to, m.body]
+    for name, data in m.attachments:
+        parts.append(name)
+        parts.extend(pdf.text_lines(data))
+    return "\n".join(parts)
+
+
+class BuildTest(unittest.TestCase):
+    def test_build_succeeds_for_twenty_seeds_and_records_its_attempt(self):
+        for seed in range(1, 21):
+            graph, messages, questions = world.build(seed, ANCHOR, SIZE)
+            self.assertEqual(len(questions), 8, seed)
+            self.assertEqual(len(messages), SIZE, seed)
+            self.assertLess(graph.attempt, 50)
+
+    def test_build_takes_the_first_attempt_that_instantiates(self):
+        real = families.instantiate
+
+        def fourth(graph, messages):
+            if graph.attempt < 3:
+                raise Unsatisfiable("not yet")
+            return real(graph, messages)
+
+        with mock.patch.object(families, "instantiate", fourth):
+            graph, messages, _ = world.build(11, ANCHOR, SIZE)
+        self.assertEqual(graph.attempt, 3)
+        self.assertEqual(messages, mail.render_world(graph, SIZE))
+
+    def test_build_gives_up_after_fifty_naming_the_seed_and_the_reason(self):
+        tried = []
+
+        def never(graph, messages):
+            tried.append(graph.attempt)
+            raise Unsatisfiable("reason {}".format(graph.attempt))
+
+        with mock.patch.object(families, "instantiate", never):
+            with self.assertRaisesRegex(RuntimeError, "seed 11.*reason 49"):
+                world.build(11, ANCHOR, SIZE)
+        self.assertEqual(tried, list(range(50)))
+
+    def test_evidence_messages_exist_and_carry_their_values(self):
+        for seed in (1, 2, 11):
+            _, messages, questions = world.build(seed, ANCHOR, SIZE)
+            texts = {m.message_id: every_text(m) for m in messages}
+            for q in questions:
+                evidence = "\n".join(texts[i] for i in q.evidence)
+                for v in q.key.required + q.key.items:
+                    if v.kind == "id":
+                        self.assertIn(v.value, evidence, (seed, q.id))
+                    elif v.kind == "date":
+                        self.assertIn(mail.fmt_date(date.fromisoformat(v.value)), evidence, (seed, q.id))
+                    elif v.kind == "name":
+                        self.assertIn(v.value, evidence, (seed, q.id))
+
+    def test_key_name(self):
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g4")
+
+    def test_the_seed_is_read_back_from_a_name(self):
+        for seed in (0, 11, 4711, 900001, -3):
+            self.assertEqual(world.seed_of(world.key_name(seed, ANCHOR, 5000)), seed)
+        for name in ("", "world", "s11", "s11-m5000", "sx-20261222-m5000-g2", "old/s11-20261222-m5000-g2"):
+            self.assertIsNone(world.seed_of(name), name)
+
+
+class DevelopmentSeedTest(unittest.TestCase):
+    """The tests build worlds, and a failing test prints their values where anyone can read them."""
+
+    def test_every_seed_below_100_and_the_recorded_one_are_development_seeds(self):
+        for seed in list(range(-2, 100)) + [900001]:
+            self.assertTrue(world.is_development_seed(seed), seed)
+
+    def test_no_other_seed_is(self):
+        for seed in (100, 101, 4711, 900000, 900002):
+            self.assertFalse(world.is_development_seed(seed), seed)
+
+
+def answers(question):
+    """(answers that hold just what the key wants, answers with one decoy each, beside that and alone)"""
+    def said(value):
+        return {"amount": lambda v: mail.fmt_amount(v), "date": lambda v: mail.fmt_date(date.fromisoformat(v)),
+                "id": str, "name": str}[value.kind](value.value)
+
+    right = ", ".join(map(said, question.key.required + question.key.items)) or "There is none."
+    return right, [text for d in question.key.decoys for text in (said(d), right + " " + said(d))]
+
+
+class KeysTest(unittest.TestCase):
+    def test_in_25_worlds_the_right_answer_is_right_and_every_decoy_is_wrong(self):
+        for seed in range(1, 26):
+            for q in world.build(seed, ANCHOR, SIZE)[2]:
+                right, wrong = answers(q)
+                self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
+                self.assertTrue(wrong, (seed, q.id))
+                for text in wrong:
+                    self.assertEqual(score.verdict(text, q.key, "completed"), "wrong", (seed, q.id, text))
+
+
+class GenerateTest(unittest.TestCase):
+    def test_generate_twice_is_byte_identical(self):
+        first, _ = made(self)
+        second, _ = made(self)
+        self.assertEqual(files(first), FILES)
+        self.assertEqual(files(second), FILES)
+        for name in FILES:
+            self.assertTrue(filecmp.cmp(first / name, second / name, shallow=False), name)
+
+    def test_another_seed_differs(self):
+        first, _ = made(self)
+        second, _ = made(self, seed=12)
+        for name in FILES:
+            self.assertFalse(filecmp.cmp(first / name, second / name, shallow=False), name)
+
+    def test_manifest_hashes_match_the_files(self):
+        out, manifest = made(self)
+        self.assertEqual(json.loads((out / "manifest.json").read_bytes()), manifest)
+        self.assertEqual(sorted(manifest["sha256"]), [f for f in FILES if f != "manifest.json"])
+        for name, digest in manifest["sha256"].items():
+            self.assertEqual(hashlib.sha256((out / name).read_bytes()).hexdigest(), digest, name)
+        graph, messages, _ = world.build(11, ANCHOR, SIZE)
+        boxes = {box: sum(m.box == box for m in messages) for box in ("inbox", "sent")}
+        self.assertEqual(
+            {k: v for k, v in manifest.items() if k != "sha256"},
+            {"seed": 11, "anchor": "2026-12-22", "mail_size": SIZE, "generator_version": GENERATOR_VERSION,
+             "attempt": graph.attempt, "messages": boxes,
+             "distinct_message_ids": len({m.message_id for m in messages})})
+        for box, count in boxes.items():
+            found = mailbox.mbox(str(out / "mail" / (box + ".mbox")), create=False)
+            self.addCleanup(found.close)
+            self.assertEqual([m["Message-ID"] for m in found],
+                             [m.message_id for m in messages if m.box == box])
+
+    def test_json_is_sorted_indented_ascii_with_a_final_newline(self):
+        out, _ = made(self)
+        for name in ("facts.json", "questions.json", "manifest.json"):
+            data = (out / name).read_bytes()
+            text = json.dumps(json.loads(data), sort_keys=True, indent=1) + "\n"
+            self.assertEqual(data, text.encode("ascii"), name)
+        graph = json.loads((out / "facts.json").read_bytes())
+        self.assertEqual(graph["anchor"], "2026-12-22")
+        self.assertRegex(graph["bookings"][0]["legs"][0]["depart"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+00:00$")
+
+    def test_load_questions_round_trips(self):
+        out, _ = made(self)
+        questions = world.load_questions(out)
+        self.assertEqual(questions, world.build(11, ANCHOR, SIZE)[2])
+        self.assertTrue(any(q.key.shapes for q in questions))
+
+    def test_questions_of_a_world_from_before_there_were_shapes_load(self):
+        out, _ = made(self)
+        found = json.loads((out / "questions.json").read_bytes())
+        for q in found:
+            del q["key"]["shapes"]
+        (out / "questions.json").write_text(json.dumps(found))
+        self.assertEqual({q.key.shapes for q in world.load_questions(out)}, {()})
+
+    def test_the_bytes_of_a_small_world_are_pinned(self):
+        """Worlds are reused by name, and the name holds the generator version."""
+        _, manifest = made(self)
+        self.assertEqual(
+            (GENERATOR_VERSION, manifest["sha256"]), PINNED,
+            "The generator writes other bytes than when this was pinned. If a version of it is in use, raise "
+            "GENERATOR_VERSION in kbench/__init__.py; then pin the new version and digests here.")
+
+    def test_another_process_with_another_hash_seed_writes_the_same_bytes(self):
+        """Python orders a set of texts differently from one process to the next, unless PYTHONHASHSEED is set."""
+        script = ("import sys; from datetime import date; from pathlib import Path; from kbench import world; "
+                  "world.generate(11, date(2026, 12, 22), Path(sys.argv[1]), {})".format(SIZE))
+        for hash_seed in ("0", "7"):
+            out = temp(self) / "world"
+            subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=120,
+                           cwd=str(Path(world.__file__).resolve().parents[1]),
+                           env=dict(os.environ, PYTHONHASHSEED=hash_seed))
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["sha256"], PINNED[1], hash_seed)
+
+    def test_verify_is_clean_and_catches_a_tampered_mbox(self):
+        out, _ = made(self)
+        self.assertEqual(world.verify(out), [])
+        with open(out / "mail" / "inbox.mbox", "ab") as f:
+            f.write(b"x")
+        self.assertTrue(any("inbox.mbox" in p for p in world.verify(out)))
+
+    def test_verify_reports_each_kind_of_problem(self):
+        out, manifest = made(self)
+        sent = (out / "mail" / "sent.mbox").read_bytes()
+
+        (out / "facts.json").unlink()
+        self.assertEqual(world.verify(out), ["facts.json is missing."])
+
+        out, manifest = made(self)
+        with open(out / "mail" / "sent.mbox", "ab") as f:
+            f.write(sent)
+        found = world.verify(out)
+        self.assertTrue(any("sent.mbox" in p and "messages" in p for p in found), found)
+
+        out, manifest = made(self)
+        manifest["generator_version"] = GENERATOR_VERSION + 1
+        (out / "manifest.json").write_text(json.dumps(manifest))
+        self.assertTrue(any("generator version" in p for p in world.verify(out)))
+
+        out, manifest = made(self)
+        (out / "questions.json").write_text("[{}]\n")
+        self.assertTrue(any("questions" in p and "load" in p for p in world.verify(out)))
+
+        out, manifest = made(self)
+        (out / "manifest.json").unlink()
+        self.assertEqual(world.verify(out), ["manifest.json is missing."])
+        (out / "manifest.json").write_text("{")
+        self.assertTrue(any("manifest.json" in p for p in world.verify(out)))
+
+
+class CommandTest(unittest.TestCase):
+    def run_cli(self, *argv, env=None):
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, env or {}), contextlib.redirect_stdout(printed):
+            code = cli.main(list(argv))
+        return code, printed.getvalue()
+
+    def test_generate_writes_the_world_and_says_what_it_wrote(self):
+        out = temp(self) / "w"
+        code, printed = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
+                                     "--mail-size", str(SIZE), "--out", str(out))
+        self.assertEqual(code, 0)
+        self.assertEqual(files(out), FILES)
+        counts = json.loads((out / "manifest.json").read_bytes())["messages"]
+        self.assertEqual(printed.splitlines(), [
+            str(out / "manifest.json"),
+            "inbox: {} messages".format(counts["inbox"]),
+            "sent: {} messages".format(counts["sent"])])
+
+    def test_the_default_place_is_under_the_benchmark_home(self):
+        root = temp(self)
+        for env, home in (({"KBENCH_HOME": str(root / "b"), "HOME": str(root / "h")}, root / "b"),
+                          ({"KBENCH_HOME": "", "HOME": str(root / "h")},
+                           root / "h" / ".local" / "share" / "kastellan-bench")):
+            code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
+                                   "--mail-size", str(SIZE), env=env)
+            self.assertEqual(code, 0)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g4"), FILES)
+            self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+
+    def test_the_anchor_defaults_to_today_in_utc(self):
+        out = temp(self) / "w"
+        before = datetime.now(timezone.utc).date()
+        self.run_cli("generate", "--seed", "11", "--mail-size", str(SIZE), "--out", str(out))
+        after = datetime.now(timezone.utc).date()
+        anchor = json.loads((out / "manifest.json").read_bytes())["anchor"]
+        self.assertIn(anchor, (before.isoformat(), after.isoformat()))
+
+    def test_too_small_a_mail_size_is_said_without_a_traceback(self):
+        out = temp(self) / "w"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, printed = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
+                                         "--mail-size", "10", "--out", str(out))
+        self.assertEqual((code, printed), (2, ""))
+        self.assertRegex(err.getvalue(), r"^kbench generate: mail_size 10 is too small: .* \d+ messages\n$")
+        self.assertFalse(out.exists())
+
+    def test_any_other_value_error_shows_its_traceback(self):
+        with mock.patch.object(world, "generate", side_effect=ValueError("odd")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_cli("generate", "--seed", "11", "--out", str(temp(self) / "w"))
+        self.assertEqual(code, 1)
+        self.assertRegex(err.getvalue(), r"^Traceback[\s\S]*\nValueError: odd\n$")
+
+    def test_a_problem_found_by_verify_exits_1(self):
+        out = temp(self) / "w"
+        with mock.patch.object(world, "verify", return_value=["something is wrong."]), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
+                                   "--mail-size", str(SIZE), "--out", str(out))
+        self.assertEqual(code, 1)
+        self.assertIn("something is wrong.", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

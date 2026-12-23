@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Launcher: run the kbench package that this script sits in.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec env PYTHONPATH="$(dirname "$here")" python3 -m kbench "$@"

@@ -346,3 +346,46 @@ jobs:
       # tests are offline (a fake `.invalid` homeserver, a local stub proxy).
       - name: cargo test (matrix worker, live-matrix feature)
         run: cargo test -p kastellan-worker-matrix --features live-matrix --locked
+
+  # The benchmark tool under `scripts/bench/kbench/` is standard-library Python,
+  # so its tests need no toolchain, no packages and no network. The generated
+  # world must be byte-identical for a given seed, and the tests pinning that
+  # are worth running on every pull request. Once with the runner's own Python and
+  # once with 3.9, the oldest the tool promises to run on: the syntax test parses
+  # as 3.9, but only 3.9 itself shows a library call that is newer.
+  #
+  # The 3.9 leg names its runner image: `setup-python` has no 3.9 build for
+  # Ubuntu 26.04, which is what `ubuntu-latest` is now, and the leg failed there
+  # in eight seconds without running a test. 24.04 is the newest image that still
+  # has one. When that image is retired, this leg needs another source of 3.9;
+  # do not drop it while the tool promises to run on 3.9.
+  kbench-unit:
+    name: kbench unit tests (stdlib only, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "runner"
+            os: ubuntu-latest
+          - python: "3.9"
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        if: matrix.python != 'runner'
+        with:
+          python-version: ${{ matrix.python }}
+
+      # `shell: bash` and `pipefail`: without them `tee` would hide a failing suite.
+      - name: unittest, with a positive control
+        shell: bash
+        working-directory: scripts/bench
+        run: |
+          set -o pipefail
+          python3 --version
+          want='${{ matrix.python }}'   # the leg must not pass on another version than it names
+          if [ "$want" != runner ]; then python3 --version | grep -Fq "Python $want."; fi
+          python3 -m unittest discover -s kbench/tests -t . 2>&1 | tee /tmp/kbench-unit.log
+          grep -Eq '^Ran [1-9][0-9]* tests' /tmp/kbench-unit.log   # zero tests ran is a failure
