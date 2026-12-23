@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from . import guard, instance, l1, ledger, lifecycle, live, pg, provenance, score, web, world
+from . import guard, instance, l1, leak, ledger, lifecycle, live, pg, provenance, score, web, world
 from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
@@ -122,6 +122,26 @@ def gates(world_dir: Path, split: str, purpose: Optional[str], env: Mapping[str,
     if changes:
         raise lifecycle.Refused("the tree has uncommitted changes ({} paths); a result must be made from a "
                                 "commit, so commit them or put them aside first".format(len(changes.splitlines())))
+
+
+def _no_leak(directories: Sequence[Path], world_dir: Path) -> None:
+    """Refuse a run whose prompts or seeds hold a string of its world (`leak`): the model could answer from them.
+
+    For every seed, a development seed too: that is where a prompt is tuned, and so where a string
+    of a world is most likely to be copied into one. The refusal names files and kinds, no string.
+    """
+    try:
+        found = leak.check(directories, world_dir)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # Only the kind of error: what a broken file says of itself may quote the world.
+        raise lifecycle.Refused("the leak check cannot read the strings of the world {} ({}); `kbench generate` "
+                                "makes it anew".format(world_dir.name, type(error).__name__)) from None
+    if found:
+        named = ["{}/{} ({})".format(d.name, path.relative_to(d).as_posix(), kind)
+                 for path, kind in found for d in directories if d in path.parents]
+        raise lifecycle.Refused("a file the model is prompted from holds a string of the world {}, so the model "
+                                "could answer from it: {}. Take the string out; the check names none, and "
+                                "`kbench/leak.py` says what it compares".format(world_dir.name, "; ".join(named)))
 
 
 def _ledger_entry(described: dict, world_dir: Path) -> dict:
@@ -303,6 +323,8 @@ def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: 
     gates(world_dir, split, purpose, env, call)  # first: no other fault is worth mending for a seed that is spent
     _chosen(world_dir, size, split, skills)
     _memory(world_dir)
+    # What `up` will copy into the instance; `run` then checks the copies themselves.
+    _no_leak([lifecycle.REPO / "prompts", lifecycle.REPO / "seeds"], world_dir)
     with _alone(p):
         pass
 
@@ -370,6 +392,7 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     questions = _chosen(world_dir, size, split, skills)
     memory = _memory(world_dir)
     lines, base = memory[0], _web_base(found, memory[0])
+    _no_leak([p.prompts, p.seeds], world_dir)  # on --resume too: the files may have changed since
 
     with guard.interrupts(), _alone(p):
         marker = _checked_marker(p, found, call, env)

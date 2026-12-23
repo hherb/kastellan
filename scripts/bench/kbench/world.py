@@ -24,7 +24,8 @@ from .families import web as web_families
 BOXES = ("inbox", "sent")
 MANIFEST = "manifest.json"
 QUESTIONS = "questions.json"
-_FACTS = "facts.json"
+# The graph the world was made from. `leak` reads the names of the world from it.
+FACTS = "facts.json"
 # The pages of the world's web: a list of `web.record`s, sorted by path.
 WEB_PAGES = "web/pages.json"
 # What the agent is told to remember: the list of lines `memfacts.lines` gives, the first to be added first.
@@ -41,7 +42,7 @@ def _box_file(box: str) -> str:
 
 
 # Every file of a world but the manifest, which holds their digests.
-_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, _FACTS, WEB_PAGES, MEMORY)
+_FILES = tuple(_box_file(box) for box in BOXES) + (QUESTIONS, FACTS, WEB_PAGES, MEMORY)
 
 
 # The seeds no model may be scored on. The tests build the worlds of seeds below this number, and a
@@ -175,7 +176,7 @@ def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     counts = {box: mbox.write_box([m for m in messages if m.box == box], out / _box_file(box))
               for box in BOXES}
     _write_json(out / QUESTIONS, [asdict(q) for q in questions])
-    _write_json(out / _FACTS, asdict(graph))
+    _write_json(out / FACTS, asdict(graph))
     # The web's facts are not written: the pages state them, and the keys are in the questions.
     _write_json(out / WEB_PAGES, [web.record(page) for page in pages])
     _write_json(out / MEMORY, lines)

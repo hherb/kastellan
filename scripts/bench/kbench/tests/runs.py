@@ -187,6 +187,7 @@ class RunCase(Case):
         self.world = self.p.worlds / WORLD
         (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS]))
         self.digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
+        (self.world / "facts.json").write_text("{}")  # the leak check reads the names of the world from it
         (self.world / "memory").mkdir()
         self.memory_digest = self.write_memory(MEMORY)
         self.write_manifest(self.digest)

@@ -1,0 +1,96 @@
+"""The leak check: whether a file the model is prompted from holds a string of the world it is asked about.
+
+A prompt is tuned on the `dev` questions of some worlds. A sentence of a question, a value of an
+answer key or a name of a world that got into a prompt that way would let the model answer from its
+prompt; the score would then measure the prompt's memory, not the system (spec §8). So before the
+first question every file of the prompts and of the seeds is held against three kinds of string:
+
+- any `WORDS` words in a row of a question's text or of a memory line (the answer rule that ends
+  every question is among them);
+- every value of every answer key, found the way the scorer finds it in an answer
+  (`normalise.states`), so `1,284.37` and `3 November 2026` are seen as the values they state;
+- every name of two words or more in the world's facts.
+
+The mail and the pages are not compared: the model is meant to read those. What is found is given
+as a file and a kind, never as the string, since a refusal is printed and kept in logs.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import NamedTuple, Sequence
+
+from . import world
+from .normalise import has_name, states
+
+# So many words in a row of a question or a memory line are no chance. Fewer are: "the name of the".
+WORDS = 6
+# What a file can hold of a world, in the order `kinds` names them.
+KINDS = ("words of a question or a memory line", "a value of an answer key", "a name of the world")
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+class Strings(NamedTuple):
+    """What of a world must not be in a prompt."""
+    phrases: frozenset  # of str: `WORDS` words in a row, lowered, one space between them
+    values: tuple  # of families.Value: every value of every key, each once
+    names: tuple  # of str: the names of two words or more, lowered and sorted
+
+
+def _runs(text: str) -> list:
+    """Every run of `WORDS` words of the text. Case and whatever stands between two words do not count."""
+    words = _WORD.findall(text.lower())
+    return [" ".join(words[start:start + WORDS]) for start in range(len(words) - WORDS + 1)]
+
+
+def _names(found) -> set:
+    """Every string under a key "name", at any depth of the facts."""
+    names = set()
+    if isinstance(found, dict):
+        for name, value in found.items():
+            if name == "name" and isinstance(value, str):
+                names.add(value)
+            else:
+                names |= _names(value)
+    elif isinstance(found, (list, tuple)):  # a tuple: the facts as `dataclasses.asdict` gives them
+        for value in found:
+            names |= _names(value)
+    return names
+
+
+def gather(questions: Sequence, memory: Sequence[str], facts) -> Strings:
+    """The strings of a world, from its questions, its memory lines and its facts (as `facts.json` holds them)."""
+    phrases = frozenset(run for text in [q.text for q in questions] + list(memory) for run in _runs(text))
+    values = tuple(dict.fromkeys(v for q in questions for v in q.key.required + q.key.decoys + q.key.items))
+    # A name of one word ("Zed") is in too many texts to be a sign of this world.
+    names = tuple(sorted({name.lower() for name in _names(facts) if len(name.split()) >= 2}))
+    return Strings(phrases, values, names)
+
+
+def strings(world_dir: Path) -> Strings:
+    """The strings of a world on disk. OSError or ValueError for a world whose files cannot be read."""
+    world_dir = Path(world_dir)
+    facts = json.loads((world_dir / world.FACTS).read_bytes())
+    return gather(world.load_questions(world_dir), world.load_memory(world_dir), facts)
+
+
+def kinds(text: str, found: Strings) -> list:
+    """Which kinds of string of the world the text holds: of `KINDS`, each at most once, in that order."""
+    held = [bool(found.phrases.intersection(_runs(text))),
+            any(states(text, value) for value in found.values),
+            any(has_name(text, name) for name in found.names)]
+    return [kind for kind, has in zip(KINDS, held) if has]
+
+
+def check(directories: Sequence[Path], world_dir: Path) -> list:
+    """(file, kind) for every file under the directories that holds a string of the world, sorted.
+
+    A directory that is not there is passed over: an instance need not have seeds. A file is read as
+    text whatever its bytes are, so that one that is no text neither stops the check nor hides a
+    string that stands in it.
+    """
+    found = strings(world_dir)
+    files = sorted(path for directory in directories for path in Path(directory).rglob("*") if path.is_file())
+    return [(path, kind) for path in files
+            for kind in kinds(path.read_bytes().decode("utf-8", errors="replace"), found)]
