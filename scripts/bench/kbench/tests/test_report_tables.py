@@ -1,7 +1,12 @@
 """The tables of a report beside the verdicts: the intervals, what the tasks used, and the notices on them."""
 from __future__ import annotations
 
-from kbench import report, stats
+import io
+import json
+import os
+from contextlib import redirect_stderr, redirect_stdout
+
+from kbench import __main__, report, stats
 
 from .test_report_rules import ALIVE, SKILLS, Case
 
@@ -108,3 +113,66 @@ class EffortTest(Case):
         made, _ = report.report(self.dir)
         self.assertEqual(list(made["effort"]), list(SKILLS))
         self.assertEqual(sum(ALIVE["plans"][2].values()), 2)
+
+
+class HiddenLinesTest(Case):
+    """A run that confirms (`test`, or `both`, which holds the `test` questions) shows numbers only.
+
+    Whoever tunes reads the report. A verdict beside a question's name would tell them which `test`
+    question to tune for, and the questions would stop being a check on the tuning.
+    """
+
+    def confirming(self, split="test"):
+        self.asked(SKILLS, split=split)
+        self.answer("mail.q2", answer="AUD 999.01")  # wrong: a verdict worth hiding
+        made, reasons = report.report(self.dir)
+        self.assertEqual(reasons, [])
+        return made
+
+    def test_the_markdown_of_a_confirming_run_has_the_numbers_and_no_question(self):
+        for split in ("test", "both"):
+            made = self.confirming(split)
+            self.assertIs(made["questions_hidden"], True)
+            text = report.markdown(made)
+            self.assertIn("| mail | 3 | 3 | 2 | 0 | 0 | 0 | 1 | 0.5 |", text)
+            self.assertIn("## Effort", text)
+            self.assertNotIn("mail.q", text)
+            self.assertNotIn("| question |", text)
+            self.assertIn("report-questions.json", text)
+
+    def test_the_saved_report_has_no_line_and_the_lines_are_in_a_file_of_their_own(self):
+        made = self.confirming()
+        report.save(self.dir, made)
+        self.assertNotIn("mail.q", (self.dir / "report.md").read_text())
+        saved = json.loads((self.dir / "report.json").read_text())
+        self.assertEqual((saved["questions"], saved["questions_hidden"]), ([], True))
+        self.assertEqual(saved["skills"], made["skills"])
+        self.assertNotIn("mail.q", (self.dir / "report.json").read_text())
+        lines = json.loads((self.dir / "report-questions.json").read_text())
+        self.assertEqual([line["id"] for line in lines], ["{}.q{}".format(s, n) for s in SKILLS for n in (1, 2, 3)])
+        self.assertEqual(lines[1]["verdict"], "wrong")
+        self.assertEqual(os.stat(self.dir / "report-questions.json").st_mode & 0o777, 0o600)
+        self.assertEqual(len(made["questions"]), 12)  # what was given is not changed by saving it
+
+    def test_what_score_prints_of_a_confirming_run_names_no_question(self):
+        self.confirming()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(__main__.main(["score", str(self.dir)]), 0)
+        self.assertIn("| mail | 3 | 3 |", out.getvalue())
+        self.assertNotIn("mail.q", out.getvalue() + err.getvalue())
+
+    def test_a_dev_report_is_as_it_was(self):
+        made, _ = report.report(self.dir)
+        self.assertIs(made["questions_hidden"], False)
+        report.save(self.dir, made)
+        self.assertIn("| mail.q1 | right |", (self.dir / "report.md").read_text())
+        self.assertEqual(len(json.loads((self.dir / "report.json").read_text())["questions"]), 12)
+        self.assertFalse((self.dir / "report-questions.json").exists())
+
+    def test_a_report_made_again_as_dev_leaves_no_old_file_of_lines(self):
+        """Never by kbench itself; but a file of lines beside a report that shows them would be taken for its own."""
+        report.save(self.dir, self.confirming())
+        self.asked(SKILLS)
+        report.save(self.dir, report.report(self.dir)[0])
+        self.assertFalse((self.dir / "report-questions.json").exists())

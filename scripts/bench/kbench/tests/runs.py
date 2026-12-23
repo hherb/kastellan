@@ -60,13 +60,17 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
-        self.env = {"HOME": str(self.tmp / "h"), "KBENCH_HOME": str(self.tmp / "bench"), "USER": "u"}
+        # The ledger is named here, so that no test ever writes the repository's own.
+        self.env = {"HOME": str(self.tmp / "h"), "KBENCH_HOME": str(self.tmp / "bench"), "USER": "u",
+                    "KBENCH_LEDGER": str(self.tmp / "ledger.jsonl")}
         self.p = instance.paths(self.env)
         for made in (self.p.state, self.p.artifacts, self.p.run, self.p.prompts, self.p.worlds / WORLD, self.tmp / "rows"):
             made.mkdir(parents=True)
         self.clock = Clock()
         self.children, self.cli_calls, self.said, self.l1 = [], [], [], []
         self.ids, self.live = 0, "inactive"
+        # What the fake `git status --porcelain` prints, and every `git` call made.
+        self.git_status, self.git_calls = " M f\n", []
         # The fake L1: the id the next row gets, how many rows the prompt's slice holds, and the
         # bodies whose `add` fails.
         self.l1_next, self.l1_slice, self.l1_refused = 100, 32, ()
@@ -89,7 +93,10 @@ class Case(unittest.TestCase):
             self.assertEqual(argv[2], "is-active")
             return CompletedProcess(argv, 0, self.live + "\n" if self.live else "", "")
         if argv[0] == "git":
-            return CompletedProcess(argv, 0, "abc\n" if "rev-parse" in argv else " M f\n", "")
+            self.git_calls.append(argv)
+            if self.git_status is None and "status" in argv:
+                return CompletedProcess(argv, 128, "", "fatal: not a git repository\n")
+            return CompletedProcess(argv, 0, "abc\n" if "rev-parse" in argv else self.git_status, "")
         args = argv[1:]
         self.cli_calls.append(args)
         out = ""
@@ -193,7 +200,7 @@ class RunCase(Case):
         self.write_instance()
         self.markers = []
         self.patch(runner, "running", lambda p, name: 77)
-        self.patch(instance, "marker", lambda p, run, env: self.markers.pop(0) if self.markers else WORLD)
+        self.patch(instance, "marker", lambda p, run, env: self.markers.pop(0) if self.markers else self.found["world_key"])
         self.runs = self.tmp / "runs"
         self.dir = self.runs / "20261222T010203-quick-s5"
 
@@ -213,11 +220,16 @@ class RunCase(Case):
         self.found.update(changes)
         (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(self.found))
 
-    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",)):
+    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",), purpose=None):
         """A run of the mail questions, which are all this world has unless `with_web` was called."""
-        return runner.run(self.p, self.world, self.dir, size, split, resume, skills=skills, env=self.env,
-                          call=self.call, popen=fake or self.fake_ask(), now=self.clock.now, sleep=self.clock.sleep,
-                          clock=lambda: 0, say=self.said.append)
+        return runner.run(self.p, self.world, self.dir, size, split, resume, skills=skills, purpose=purpose,
+                          env=self.env, call=self.call, popen=fake or self.fake_ask(), now=self.clock.now,
+                          sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+
+    def move_world(self, name):
+        """Give the world and the instance another name, and so another seed."""
+        self.world = self.world.rename(self.p.worlds / name)
+        self.write_instance(world_key=name, world_dir=str(self.world))
 
     def with_web(self, more=()):
         (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS + WEB + list(more)]))

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from . import guard, instance, l1, lifecycle, live, pg, provenance, score, web, world
+from . import guard, instance, l1, ledger, lifecycle, live, pg, provenance, score, web, world
 from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
@@ -65,6 +65,72 @@ def _git(call, env: Mapping[str, str], *args: str) -> Optional[str]:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _changes(call, env: Mapping[str, str]) -> Optional[str]:
+    """What `git status` lists as changed or untracked in the repository; None if that cannot be told.
+
+    The ledger is left out: a run appends its own line to it, and the next world of the same night
+    must not find the tree changed by that.
+    """
+    try:
+        own = ledger.path(env).resolve().relative_to(lifecycle.REPO)
+    except ValueError:  # a ledger outside the repository changes nothing in it
+        return _git(call, env, "status", "--porcelain")
+    return _git(call, env, "status", "--porcelain", "--", ".", ":(exclude)" + own.as_posix())
+
+
+_PURPOSE_MAX = 200
+
+
+def gates(world_dir: Path, split: str, purpose: Optional[str], env: Mapping[str, str], call) -> None:
+    """Refuse a run that would be a result and could not stand as one. A development seed passes untouched.
+
+    A run on any other seed spends that seed, so it must be worth it and must be on record:
+    it says what it is for; the ledger can be read and written; a run that confirms does not use a
+    seed that tuning has seen (`ledger.refusal`); and the tree has no uncommitted change, since the
+    commit in `run.json` would otherwise not name what ran.
+    """
+    seed = world.seed_of(world_dir.name)
+    if seed is None:
+        raise lifecycle.Refused("cannot tell the seed of the world {} from its name".format(world_dir.name))
+    if world.is_development_seed(seed):
+        return
+    if not (purpose or "").strip():
+        raise lifecycle.Refused("seed {} is no development seed, so this run spends it and goes into the seed "
+                                "ledger: say what the run is for with --purpose \"...\"".format(seed))
+    if len(purpose) > _PURPOSE_MAX:
+        raise lifecycle.Refused("--purpose takes at most {} characters".format(_PURPOSE_MAX))
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in purpose):
+        raise lifecycle.Refused("--purpose takes one line of plain text")
+    where = ledger.path(env)
+    try:
+        entries = ledger.read(where)
+    except ledger.Unreadable as error:
+        raise lifecycle.Refused("the seed ledger {} cannot be read, so no seed can be taken for unused: {}".format(
+            where, error)) from None
+    refused = ledger.refusal(entries, seed, split)
+    if refused:
+        raise lifecycle.Refused(refused)
+    problem = ledger.unwritable(where)
+    if problem:
+        raise lifecycle.Refused("the seed ledger {} cannot be written: {}".format(where, problem))
+    changes = _changes(call, env)
+    if changes is None or _git(call, env, "rev-parse", "HEAD") is None:
+        raise lifecycle.Refused("the commit and the state of the tree cannot be told (is `git` there?); a result "
+                                "must name the commit it was made from")
+    if changes:
+        raise lifecycle.Refused("the tree has uncommitted changes ({} paths); a result must be made from a "
+                                "commit, so commit them or put them aside first".format(len(changes.splitlines())))
+
+
+def _ledger_entry(described: dict, world_dir: Path) -> dict:
+    """The line a run leaves in the ledger: what was asked of which seed and why. No setting and no path."""
+    manifest = _manifest(world_dir)
+    entry = {"date": described["started"][:10], "seed": world.seed_of(world_dir.name), "anchor": manifest.get("anchor")}
+    entry.update((name, described[name]) for name in ("generator_version", "size", "split", "skills", "purpose",
+                                                      "run_id", "model"))
+    return entry
 
 
 def _write_json(path: Path, value: dict) -> None:
@@ -145,13 +211,13 @@ def _web_base(found: dict, lines: list) -> str:
 
 
 def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, size: str, split: str,
-              skills: tuple, questions: list, memory: tuple, marker: Optional[str], call,
-              env: Mapping[str, str], clock) -> dict:
+              skills: tuple, questions: list, memory: tuple, marker: Optional[str], purpose: Optional[str],
+              call, env: Mapping[str, str], clock) -> dict:
     """The contents of `run.json`. `memory` is what `_memory` gave."""
     demanded = {}
     for q in questions:
         demanded[q.skill] = demanded.get(q.skill, 0) + 1
-    changes = _git(call, env, "status", "--porcelain")
+    changes = _changes(call, env)
     return {
         "run_id": run_dir.name, "world_key": found["world_key"], "world_dir": str(world_dir),
         "marker_at_start": marker, "questions_sha256": _questions_sha256(world_dir), "size": size, "split": split,
@@ -171,6 +237,7 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
         "model_digest": provenance.model_digest(found["settings"].get("KASTELLAN_LLM_LOCAL_URL"), found["model"],
                                                 provenance.http_get),
         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
+        "purpose": purpose,
     }
 
 
@@ -229,10 +296,11 @@ def _chosen(world_dir: Path, size: str, split: str, skills: Optional[Sequence[st
 
 
 def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: Mapping[str, str],
-                skills: Optional[Sequence[str]] = None) -> None:
+                skills: Optional[Sequence[str]] = None, purpose: Optional[str] = None, call=subprocess.run) -> None:
     """Raise what `run` would refuse for, as far as it shows before there is an instance."""
     instance.assert_isolated(p, env)
     instance.runs_dir(env)
+    gates(world_dir, split, purpose, env, call)  # first: no other fault is worth mending for a seed that is spent
     _chosen(world_dir, size, split, skills)
     _memory(world_dir)
     with _alone(p):
@@ -281,12 +349,15 @@ def _note_live(run_dir: Path, call) -> None:
 
 
 def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str, resume: bool, *,
-        skills: Optional[Sequence[str]] = None, env: Mapping[str, str] = os.environ, call=subprocess.run,
+        skills: Optional[Sequence[str]] = None, purpose: Optional[str] = None,
+        env: Mapping[str, str] = os.environ, call=subprocess.run,
         popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, clock=time.time, say=print) -> int:
     """Ask the questions into `run_dir`; returns 0 when each has a record.
 
     `skills` names the skills to ask about; None is every skill of the size. With `resume`, `run_dir` is
-    an earlier run of the same skills and the questions that have a record are skipped.
+    an earlier run of the same skills and the questions that have a record are skipped. `purpose` is
+    what the run is for: asked of every run on a seed that is no development seed (`gates`), which
+    also leaves a line in the seed ledger once its `run.json` is written.
     """
     instance.assert_isolated(p, env)
     say = guard.quiet(say)  # a closed terminal costs the lines, not the run
@@ -294,6 +365,8 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     if found["world_key"] != world_dir.name:
         raise lifecycle.Refused("the instance holds the world {}, not {}".format(
             found["world_key"], world_dir.name))
+    if not resume:  # a run that goes on was let through when it began, and is in the ledger already
+        gates(world_dir, split, purpose, env, call)
     questions = _chosen(world_dir, size, split, skills)
     memory = _memory(world_dir)
     lines, base = memory[0], _web_base(found, memory[0])
@@ -301,12 +374,14 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     with guard.interrupts(), _alone(p):
         marker = _checked_marker(p, found, call, env)
         described = _describe(p, found, world_dir, run_dir, size, split, skills_of(size, skills), questions,
-                              memory, marker, call, env, clock)
+                              memory, marker, purpose, call, env, clock)
         if resume:
             _check_same(json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8")), described)
         else:
             run_dir.mkdir(parents=True, mode=0o700)
             _write_json(run_dir / RUN_FILE, described)
+            if not world.is_development_seed(world.seed_of(world_dir.name)):
+                ledger.append(ledger.path(env), _ledger_entry(described, world_dir))
         for name in (ANSWERS, AUDIT):
             (run_dir / name).mkdir(exist_ok=True)
 

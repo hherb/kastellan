@@ -95,7 +95,8 @@ def _run(args: argparse.Namespace) -> int:
         run_dir = runner.new_run_dir(runs, args.size, seed)
     guard.quiet(_say)(str(run_dir))
     args.run_dir = run_dir
-    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, skills=args.skill, say=_say)
+    return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, skills=args.skill,
+                      purpose=args.purpose, say=_say)
 
 
 def _score(args: argparse.Namespace) -> int:
@@ -199,9 +200,17 @@ def _instance_options(parser: argparse.ArgumentParser, mode_required: bool) -> N
                       help="leave the live core running")
 
 
-def _skill_option(parser: argparse.ArgumentParser) -> None:
+def _question_options(parser: argparse.ArgumentParser) -> None:
+    """Which questions a run asks, and what it is for."""
+    parser.add_argument("--size", choices=sorted(runner.SIZES), required=True)
+    parser.add_argument("--split", choices=runner.SPLITS, default="dev",
+                        help="dev: the questions to tune by; test: those that confirm a change, on a seed that "
+                             "was not tuned on; default: %(default)s")
     parser.add_argument("--skill", action="append", choices=runner.SKILLS,
                         help="ask only about this skill; may be given more than once. Default: every skill")
+    parser.add_argument("--purpose", metavar="TEXT",
+                        help="what the run is for, in one line. Needed for a seed that is no development seed: "
+                             "the run spends it and leaves a line in the seed ledger")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -241,9 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands["status"].set_defaults(handler=_status)
 
     run = commands["run"]
-    run.add_argument("--size", choices=sorted(runner.SIZES), required=True)
-    run.add_argument("--split", choices=runner.SPLITS, default="dev", help="default: %(default)s")
-    _skill_option(run)
+    _question_options(run)
     run.add_argument("--resume", action="store_true",
                      help="go on with the newest run of the same world, size and split; the skills must be "
                           "the same too")
@@ -262,10 +269,9 @@ def build_parser() -> argparse.ArgumentParser:
     whole = commands["bench"]
     _world_options(whole)
     _instance_options(whole, mode_required=True)
-    whole.add_argument("--size", choices=sorted(runner.SIZES), required=True)
-    _skill_option(whole)
+    _question_options(whole)
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
-    whole.set_defaults(handler=_bench, out=None, split="dev", resume=False, url=None, tap=False)
+    whole.set_defaults(handler=_bench, out=None, resume=False, url=None, tap=False)
     return parser
 
 

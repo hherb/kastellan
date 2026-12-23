@@ -1,7 +1,8 @@
 """The report of a run: its records judged, counted per skill, and written down.
 
 A report is made from a run directory and the world's questions alone, so it can be made after
-the instance is gone. It names no question's text, no answer and no value of a key.
+the instance is gone. It names no question's text, no answer and no value of a key. Of a run that
+asked `test` questions it shows the numbers alone: its lines per question go into a file of their own.
 
 The verdict on one record and the rules that make a run not valid are in `score`.
 """
@@ -30,6 +31,11 @@ DEVELOPMENT_SEED = ("development seed: values of its world may be public (a test
 NO_MODEL_DIGEST = ("the run holds no digest of the model (the server gave none, or the run is from before one was "
                    "asked for); the report names the model by its tag alone, which can be made to point elsewhere")
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
+# Where the lines of a run that confirms are kept, beside a report that shows none of them.
+QUESTIONS_FILE = "report-questions.json"
+HIDDEN = ("Not shown: this run asked `test` questions, which are there to confirm a change and not to tune by. "
+          "Whoever tunes should not read which of them went wrong; the lines are in `{}` beside this "
+          "report.").format(QUESTIONS_FILE)
 _NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls", "failed_tool_calls", "usage")
 
 
@@ -134,8 +140,9 @@ def report(run_dir: Path) -> tuple:
         + ([] if run.get("questions_sha256") else [UNPINNED]) \
         + ([] if run.get("model_digest") else [NO_MODEL_DIGEST]) + unconfirmed
     made["provenance"] = _provenance(run)
+    # The lines stay in what is returned, since a campaign pools them; `markdown` and `save` leave them out.
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, overall=overall, effort=effort,
-                questions=lines)
+                questions=lines, questions_hidden=run.get("split", "dev") != "dev")
     return made, reasons
 
 
@@ -294,6 +301,8 @@ def markdown(made: dict) -> str:
     tree = {True: ", with uncommitted changes", False: "", None: ", state of the tree unknown"}[made["dirty"]]
     out += ["- commit: {}{}".format(made["commit"] or "unknown", tree), ""]
     out += skills_tables(made) + [""] + provenance_lines(made["provenance"]) + ["", "## Questions", ""]
+    if made.get("questions_hidden"):
+        return "\n".join(out + [HIDDEN]) + "\n"
     out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "sorter calls", "dispatches",
                    "tool calls", "not found"], [
         [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
@@ -304,7 +313,18 @@ def markdown(made: dict) -> str:
 
 
 def save(run_dir: Path, made: dict) -> None:
-    """Write `report.json` and `report.md` into the run directory."""
-    text = json.dumps(made, indent=1) + "\n"
-    replace_file(Path(run_dir) / "report.json", text.encode("utf-8"), 0o600)
+    """Write `report.json` and `report.md` into the run directory.
+
+    The lines of a run that confirms go into `QUESTIONS_FILE` and not into the report, so that the
+    two files a person opens name no `test` question. `made` itself is not changed.
+    """
+    lines_file = Path(run_dir) / QUESTIONS_FILE
+    if made.get("questions_hidden"):
+        replace_file(lines_file, (json.dumps(made["questions"], indent=1) + "\n").encode("utf-8"), 0o600)
+        shown = dict(made, questions=[])
+    else:
+        if lines_file.exists():  # of an earlier report: beside this one it would be taken for its lines
+            lines_file.unlink()
+        shown = made
+    replace_file(Path(run_dir) / "report.json", (json.dumps(shown, indent=1) + "\n").encode("utf-8"), 0o600)
     replace_file(Path(run_dir) / "report.md", markdown(made).encode("utf-8"), 0o600)
