@@ -10,7 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from kbench import __main__, lifecycle, runner
 from kbench.runner import select
 
-from .runs import QUESTIONS, WEB, WORLD, Case
+from .runs import KNOWLEDGE, PLANS, QUESTIONS, WEB, WORLD, Case
 
 
 class SelectTest(unittest.TestCase):
@@ -21,8 +21,19 @@ class SelectTest(unittest.TestCase):
         return [q.id for q in select(WEB[:2] + QUESTIONS + WEB[2:], size, split, skills)]
 
     def test_the_sizes(self):
-        self.assertEqual(runner.SIZES, {"quick": {"mail": 3, "web": 3}, "all": {"mail": None, "web": None}})
-        self.assertEqual(runner.SKILLS, ("mail", "web"))
+        self.assertEqual(runner.SIZES, {"quick": {"mail": 3, "web": 3, "knowledge": 3, "plans": 3},
+                                        "all": {"mail": None, "web": None, "knowledge": None, "plans": None}})
+        self.assertEqual(runner.SKILLS, ("mail", "web", "knowledge", "plans"))
+
+    def test_quick_takes_three_of_each_of_the_four_skills_in_the_order_of_the_size(self):
+        every = PLANS + KNOWLEDGE + WEB + QUESTIONS
+        self.assertEqual([q.id for q in select(every, "quick", "dev")], [
+            "mail.one", "mail.two", "mail.three", "web.page", "web.pages", "web.sites",
+            "knowledge.number", "knowledge.zone", "knowledge.sum", "plans.both", "plans.alias", "plans.dead"])
+        self.assertEqual([q.id for q in select(every, "quick", "dev", ["knowledge"])],
+                         ["knowledge.number", "knowledge.zone", "knowledge.sum"])
+        self.assertEqual([q.id for q in select(every, "all", "test", ["plans", "knowledge"])],
+                         ["knowledge.none", "plans.pdf"])
 
     def test_quick_takes_three_quick_questions_of_each_skill_mail_first(self):
         self.assertEqual(self.both("quick", "dev"), ["mail.one", "mail.two", "mail.three",
@@ -40,7 +51,8 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(self.both("quick", "dev", ["web", "mail", "web"]), self.both("quick", "dev"))
         self.assertEqual(self.both("all", "test", ["web"]), ["web.gone"])
         self.assertEqual(self.both("all", "both", []), [])
-        self.assertEqual(runner.skills_of("quick", None), ("mail", "web"))
+        self.assertEqual(runner.skills_of("quick", None), ("mail", "web", "knowledge", "plans"))
+        self.assertEqual(runner.skills_of("quick", ["plans", "mail"]), ("mail", "plans"))
         self.assertEqual(runner.skills_of("all", ["web", "calendar"]), ("web",))
 
     def test_select_quick_takes_the_three_quick_mail_questions(self):
@@ -81,8 +93,10 @@ class CommandTest(Case):
             self.assertEqual(__main__.main(["run", "--size", "all", "--skill", "web", "--skill", "mail"]), 0)
             with self.assertRaises(SystemExit):
                 __main__.main(["run", "--size", "all", "--skill", "calendar"])
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--skill", "knowledge", "--skill", "plans"]), 0)
         self.assertIn("invalid choice: 'calendar'", err.getvalue())
-        self.assertEqual(calls[1:], [(WORLD, runs, "all", "dev", False, ["web", "mail"])])
+        self.assertEqual(calls[1:], [(WORLD, runs, "all", "dev", False, ["web", "mail"]),
+                                     (WORLD, runs, "quick", "dev", False, ["knowledge", "plans"])])
 
         for name in ("20261222T01-quick-s5", "20261222T02-quick-s5"):
             (runs / name).mkdir(parents=True)

@@ -16,13 +16,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from . import guard, instance, l1, lifecycle, live, pg, world
+from . import guard, instance, l1, lifecycle, live, pg, web, world
 from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
 # How many questions of each skill a run of a size asks; None: every one. The skills are asked about
 # in this order.
-SIZES = {"quick": {"mail": 3, "web": 3}, "all": {"mail": None, "web": None}}
+SIZES = {"quick": {"mail": 3, "web": 3, "knowledge": 3, "plans": 3},
+         "all": {"mail": None, "web": None, "knowledge": None, "plans": None}}
 SKILLS = tuple(SIZES["all"])
 SPLITS = ("dev", "test", "both")
 RUN_FILE = "run.json"
@@ -109,9 +110,40 @@ def _questions_sha256(world_dir: Path) -> str:
     return json.loads((world_dir / world.MANIFEST).read_text(encoding="utf-8"))["sha256"][world.QUESTIONS]
 
 
+def _memory(world_dir: Path) -> tuple:
+    """(the world's memory lines, the digest of their file); Refused for a world without them.
+
+    Every question is asked with these lines in the daemon's L1, so a world that has none, or whose
+    file is not the one it was generated with, cannot be asked about.
+    """
+    manifest = json.loads((world_dir / world.MANIFEST).read_text(encoding="utf-8"))
+    digest = manifest.get("sha256", {}).get(world.MEMORY)
+    if digest is None:
+        raise lifecycle.Refused(
+            "the world {} has no memory: it is of generator version {}; `kbench generate` makes one of "
+            "version {}".format(world_dir, manifest.get("generator_version"), world.GENERATOR_VERSION))
+    path = world_dir / world.MEMORY
+    if not path.is_file():
+        raise lifecycle.Refused("{} of the world {} is missing".format(world.MEMORY, world_dir))
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise lifecycle.Refused("{} of the world {} differs from the sha256 in its manifest".format(
+            world.MEMORY, world_dir))
+    return world.load_memory(world_dir), digest
+
+
+def _web_base(found: dict, lines: list) -> str:
+    """The address of the world's web server, which a memory line that names a page is given."""
+    base = found.get("web_url")
+    if base is None and any(web.URL in line for line in lines):
+        raise lifecycle.Refused("the instance does not say where the world's web is, and a memory line names "
+                                "a page of it; run `kbench down` and `kbench up` with this version")
+    return base or ""
+
+
 def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, size: str, split: str,
-              skills: tuple, questions: list, marker: Optional[str], call, env: Mapping[str, str], clock) -> dict:
-    """The contents of `run.json`."""
+              skills: tuple, questions: list, memory: tuple, marker: Optional[str], call,
+              env: Mapping[str, str], clock) -> dict:
+    """The contents of `run.json`. `memory` is what `_memory` gave."""
     demanded = {}
     for q in questions:
         demanded[q.skill] = demanded.get(q.skill, 0) + 1
@@ -120,6 +152,8 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
         "run_id": run_dir.name, "world_key": found["world_key"], "world_dir": str(world_dir),
         "marker_at_start": marker, "questions_sha256": _questions_sha256(world_dir), "size": size, "split": split,
         "skills": list(skills), "demanded": demanded, "questions": [q.id for q in questions],
+        # What every question was to be asked with in the daemon's L1; `score` holds each record against it.
+        "memory_lines": len(memory[0]), "memory_sha256": memory[1],
         "model": found["model"], "settings": lifecycle.shown_settings(found["settings"]),
         "live_mode": found["live_mode"], "live_was_active": found["live_was_active"],
         "tap": bool(found.get("tap")),  # it adds to each model call's time
@@ -137,7 +171,8 @@ def _check_same(before: dict, now: dict) -> None:
     before = dict({"tap": False, "questions_sha256": now["questions_sha256"],
                    "skills": list(before.get("demanded") or now["skills"])}, **before)
     differences = []
-    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256", "skills"):
+    # A run from before there was a memory has no digest of one, and so cannot go on with one.
+    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256", "memory_sha256", "skills"):
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.
@@ -186,6 +221,7 @@ def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: 
     instance.assert_isolated(p, env)
     instance.runs_dir(env)
     _chosen(world_dir, size, split, skills)
+    _memory(world_dir)
     with _alone(p):
         pass
 
@@ -246,11 +282,13 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
         raise lifecycle.Refused("the instance holds the world {}, not {}".format(
             found["world_key"], world_dir.name))
     questions = _chosen(world_dir, size, split, skills)
+    memory = _memory(world_dir)
+    lines, base = memory[0], _web_base(found, memory[0])
 
     with guard.interrupts(), _alone(p):
         marker = _checked_marker(p, found, call, env)
         described = _describe(p, found, world_dir, run_dir, size, split, skills_of(size, skills), questions,
-                              marker, call, env, clock)
+                              memory, marker, call, env, clock)
         if resume:
             _check_same(json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8")), described)
         else:
@@ -270,7 +308,8 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                     continue
                 marker = _checked_marker(p, found, call, env)
                 confirmed = settled(ctx, now, sleep)
-                l1.empty(ctx)
+                # Only now: the last question's task may add an insight of its own until it has settled.
+                seeded = l1.restore(ctx, lines, base)
                 record = ask_one(q, ctx, popen, now, sleep)
                 try:  # Also after an answer: a model can answer without the server that went away.
                     _checked_marker(p, found, call, env)
@@ -278,7 +317,7 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                     # Not the model's failure. Without a record, --resume asks the question again.
                     raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
                         q.id, error)) from None
-                record.update(marker=marker, l1_cleanup_confirmed=confirmed)
+                record.update(marker=marker, l1_cleanup_confirmed=confirmed, l1_seeded=seeded)
                 _write_json(record_file, record)
                 say(title + "{state}, {seconds:.0f} s".format(**record))
         finally:

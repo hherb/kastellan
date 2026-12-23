@@ -197,6 +197,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         # The planner's only: what a tool's worker asks the model, the sifting for one, is not in it.
         "planner_calls": end.get("total_llm_calls"), "dispatch_calls": end.get("total_dispatch_calls"),
         "tool_calls": audit.tool_calls(rows), "failed_tool_calls": audit.failed_tool_calls(rows),
+        # How many L1 memories the planner was given; None if no plan was made.
+        "l1_rendered": audit.l1_rendered(rows),
     }
 
 

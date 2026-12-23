@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import asking, audit, instance, lifecycle, live, precheck, replies, runner, turns, web
+from kbench import asking, audit, instance, lifecycle, live, precheck, replies, runner, score, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -53,6 +53,9 @@ MIRRORS = (
     ("l1", CLI + "memory_l1.rs", '"list" => with_runtime("memory l1"'),
     ("l1", CLI + "memory_l1.rs", '"remove" => with_runtime("memory l1"'),
     ("l1", CLI + "memory_l1.rs", '"--all" =>'),
+    ("l1", CLI + "memory_l1.rs", '"add" => with_runtime("memory l1", memory_l1_add(&args[1..])),'),
+    ("l1", CLI + "memory_l1.rs", 'println!("inserted id={memory_id}");'),
+    ("l1", CLI + "memory_l1.rs", 'println!("skipped_duplicate id={memory_id} (body_sha256 already at layer 1)");'),
     ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} BODY", "ID", "CREATED_AT");'),
     ("l1", CLI + "memory_l1.rs", 'println!("{:<8} {:<32} {}", r.id, r.created_at, r.body);'),
     # What the daemon takes as an L1 line, and how much of L1 it puts into a prompt.
@@ -74,6 +77,7 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'insert(pool, "agent", "plan.formulate", payload)'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
+    ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("l1_count".into(), serde_json::json!(meta.l1_count));'),
     ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
     # A failed call's row: `failed_tool_calls` reads the key.
     ("audit", "core/src/tool_host/post_process.rs", 'Err(text) => payload["err"] = serde_json::Value::String'),
@@ -236,14 +240,18 @@ class MirrorTest(unittest.TestCase):
             with self.subTest(module=module, file=file, text=text):
                 self.assertTrue(text in squeezed(source(file)))
 
-    def test_every_skill_has_a_tool_whose_method_begins_with_its_name(self):
-        """`score._reached` tells the calls of a skill by that. A skill without such a method could never
-        have a question without an answer scored right."""
+    def test_every_skill_that_must_look_has_a_tool_whose_method_begins_as_score_expects(self):
+        """`score._reached` tells the calls of a skill by how a method begins. A skill whose beginning no
+        method has could never have a question without an answer scored right."""
         methods = re.findall(r'"(\w+\.\w+)"', " ".join(text for module, _, text in MIRRORS if module == "score"))
         self.assertGreater(len(methods), 6)
-        for skill in runner.SKILLS:
-            self.assertTrue([m for m in methods if m.startswith(skill + ".")], skill)
-        self.assertEqual({m.split(".")[0] for m in methods}, set(runner.SKILLS))
+        beginnings = {prefix for prefixes in score.LOOKS.values() for prefix in prefixes}
+        for prefix in beginnings:
+            self.assertTrue([m for m in methods if m.startswith(prefix)], prefix)
+        self.assertEqual({m.split(".")[0] + "." for m in methods}, beginnings)
+        # Every skill with such a tool is one a run can ask about; "knowledge" has no tool to look with.
+        self.assertLessEqual(set(score.LOOKS), set(runner.SKILLS))
+        self.assertNotIn("knowledge", score.LOOKS)
 
     def test_every_module_with_a_copy_names_its_source_in_its_docstring(self):
         rows = {(module, file) for module, file, _ in MIRRORS}

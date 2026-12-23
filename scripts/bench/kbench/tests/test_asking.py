@@ -17,7 +17,7 @@ class AskTest(Case):
         self.assertEqual(self.ask(self.fake_ask()), {
             "question_id": Q.id, "task_id": 7, "state": "completed", "answer": "AUD 1,284.37\n", "exit_code": 0,
             "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1},
-            "failed_tool_calls": {}})
+            "failed_tool_calls": {}, "l1_rendered": 0})
         self.assertEqual(self.children[0].text, Q.text)
         rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
         self.assertEqual([row["id"] for row in rows], [2, 3, 4, 5])

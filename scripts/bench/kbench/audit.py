@@ -80,6 +80,20 @@ def failed_tool_calls(rows: list) -> dict:
     return counts
 
 
+def l1_rendered(rows: list) -> Optional[int]:
+    """How many L1 memories the planner was given, at the least, in the plans these rows are of.
+
+    Every `plan.formulate` row says how many the prompt of that plan held (`l1_count`). The daemon can
+    leave a memory out of a prompt without saying so anywhere else, so the smallest number is what a
+    question can be said to have been asked with. None when no row says: no plan was made, or its
+    row was too long to keep the key.
+    """
+    counts = [_payload(row).get("l1_count") for row in rows if row.get("action") == "plan.formulate"]
+    # `bool` is an `int` in Python, and no count.
+    counts = [count for count in counts if isinstance(count, int) and not isinstance(count, bool)]
+    return min(counts) if counts else None
+
+
 def insight_settled(rows: list, task_id: int) -> bool:
     """Whether the rows prove that the task will not write to L1 any more.
 

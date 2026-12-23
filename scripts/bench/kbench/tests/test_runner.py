@@ -1,61 +1,21 @@
 """A run: which questions it asks, its directory and the loop, with a fake `ask` behind it (`runs.Case`)."""
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
 import re
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
 from kbench import __main__, guard, instance, lifecycle, runner, score
 from kbench.asking import RunError
 
-from .runs import QUESTIONS, WEB, WORLD, Case
+from .runs import WORLD, RunCase
 
-class RunTest(Case):
-    def setUp(self):
-        super().setUp()
-        self.world = self.p.worlds / WORLD
-        (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS]))
-        self.digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
-        self.write_manifest(self.digest)
-        (self.p.prompts / "sub").mkdir()
-        (self.p.prompts / "sub" / "a.md").write_text("prompt")
-        self.found = {
-            "world_key": WORLD, "world_dir": str(self.world), "model": "m", "live_mode": "beside-live",
-            "live_was_active": True, "pids": {"daemon": 77}, "binaries_sha256": {"kastellan": "d1"},
-            "settings": {"KASTELLAN_LLM_LOCAL_MODEL": "m", "KASTELLAN_LLM_FRONTIER_API_KEY": "hush"}}
-        self.write_instance()
-        self.markers = []
-        self.patch(runner, "running", lambda p, name: 77)
-        self.patch(instance, "marker", lambda p, run, env: self.markers.pop(0) if self.markers else WORLD)
-        self.runs = self.tmp / "runs"
-        self.dir = self.runs / "20261222T010203-quick-s5"
 
-    def write_manifest(self, digest):
-        (self.world / "manifest.json").write_text(json.dumps({"sha256": {"questions.json": digest}}))
-
-    def write_instance(self, **changes):
-        self.found.update(changes)
-        (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(self.found))
-
-    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",)):
-        """A run of the mail questions, which are all this world has unless `with_web` was called."""
-        return runner.run(self.p, self.world, self.dir, size, split, resume, skills=skills, env=self.env,
-                          call=self.call, popen=fake or self.fake_ask(), now=self.clock.now, sleep=self.clock.sleep,
-                          clock=lambda: 0, say=self.said.append)
-
-    def with_web(self):
-        (self.world / "questions.json").write_text(json.dumps([asdict(q) for q in QUESTIONS + WEB]))
-        self.digest = hashlib.sha256((self.world / "questions.json").read_bytes()).hexdigest()
-        self.write_manifest(self.digest)
-
-    def records(self):
-        return {path.stem: json.loads(path.read_text()) for path in (self.dir / "answers").glob("*.json")}
+class RunTest(RunCase):
 
     def test_a_run_leaves_what_score_needs(self):
         self.assertEqual(self.go(), 0)
@@ -76,18 +36,29 @@ class RunTest(Case):
         want = {"run_id": self.dir.name, "world_key": WORLD, "world_dir": str(self.world),
                 "marker_at_start": WORLD, "questions_sha256": self.digest, "size": "quick", "split": "dev", "model": "m", "commit": "abc",
                 "dirty": True, "binaries_sha256": {"kastellan": "d1"}, "live_mode": "beside-live",
-                "demanded": {"mail": 3}, "skills": ["mail"], "questions": ["mail.one", "mail.two", "mail.three"]}
+                "demanded": {"mail": 3}, "skills": ["mail"], "questions": ["mail.one", "mail.two", "mail.three"],
+                "memory_lines": 2, "memory_sha256": self.memory_digest}
         self.assertEqual({name: run[name] for name in want}, want)
         self.assertEqual(list(run["prompts_sha256"]), ["sub/a.md"])
 
     def test_without_a_skill_named_every_skill_of_the_size_is_asked_about(self):
-        self.with_web()
+        self.with_all()
         self.assertEqual(self.go(skills=None), 0)
         run = json.loads((self.dir / "run.json").read_text())
-        self.assertEqual((run["skills"], run["demanded"]), (["mail", "web"], {"mail": 3, "web": 3}))
-        self.assertEqual(run["questions"], ["mail.one", "mail.two", "mail.three", "web.page", "web.pages", "web.sites"])
-        self.assertEqual([child.text for child in self.children],
-                         ["Text of {}?".format(name) for name in ("one", "two", "three", "page", "pages", "sites")])
+        self.assertEqual((run["skills"], run["demanded"]), (
+            ["mail", "web", "knowledge", "plans"], {"mail": 3, "web": 3, "knowledge": 3, "plans": 3}))
+        self.assertEqual(run["questions"], [
+            "mail.one", "mail.two", "mail.three", "web.page", "web.pages", "web.sites",
+            "knowledge.number", "knowledge.zone", "knowledge.sum", "plans.both", "plans.alias", "plans.dead"])
+        self.assertEqual([child.text for child in self.children], ["Text of {}?".format(name) for name in (
+            "one", "two", "three", "page", "pages", "sites", "number", "zone", "sum", "both", "alias", "dead")])
+
+    def test_the_knowledge_questions_alone(self):
+        self.with_all()
+        self.assertEqual(self.go(skills=["knowledge"]), 0)
+        run = json.loads((self.dir / "run.json").read_text())
+        self.assertEqual((run["skills"], run["demanded"]), (["knowledge"], {"knowledge": 3}))
+        self.assertEqual(sorted(self.records()), ["knowledge.number", "knowledge.sum", "knowledge.zone"])
 
     def test_one_skill_of_a_world_with_two_asks_only_its_questions(self):
         self.with_web()
@@ -108,7 +79,7 @@ class RunTest(Case):
         self.with_web()
         self.go(skills=["mail"])
         self.children.clear()
-        for skills, now in ((None, "['mail', 'web']"), (["web"], "['web']")):
+        for skills, now in ((["web", "mail"], "['mail', 'web']"), (["web"], "['web']")):
             with self.assertRaisesRegex(lifecycle.Refused, re.escape(
                     "skills was ['mail'], now it is {}".format(now))):
                 self.go(resume=True, skills=skills)
@@ -123,25 +94,13 @@ class RunTest(Case):
         (self.dir / "run.json").write_text(json.dumps(run))
         self.assertEqual(self.go(resume=True, skills=["mail"]), 0)
         with self.assertRaisesRegex(lifecycle.Refused, "skills was .'mail'., now it is .'mail', 'web'."):
-            self.go(resume=True, skills=None)
+            self.go(resume=True, skills=["mail", "web"])
 
     def test_settings_not_masked_in_the_instance_file_are_masked_here(self):
         self.assertEqual(self.found["settings"]["KASTELLAN_LLM_FRONTIER_API_KEY"], "hush")
         self.go()
         for path in self.dir.rglob("*.json"):
             self.assertNotIn("hush", path.read_text())
-
-    def test_l1_is_emptied_before_each_question(self):
-        real, seen = self.fake_ask(), []
-
-        def ask(argv, **kwargs):
-            seen.append(list(self.l1))
-            self.l1.append((len(seen), "left by a question"))
-            return real(argv, **kwargs)
-
-        self.l1 = [(9, "x")]
-        self.go(fake=ask)
-        self.assertEqual(seen, [[], [], []])
 
     def test_a_wrong_marker_aborts_the_run(self):
         self.markers = [WORLD, WORLD, WORLD, "s6-x"]  # at the start, then before and after the first question
@@ -194,37 +153,6 @@ class RunTest(Case):
         with self.assertRaises(RunError):
             self.go(fake=ask)
         self.assertEqual(sorted(self.records()), ["mail.one", "mail.two"])
-
-    def test_l1_is_emptied_only_after_the_last_tasks_insight_is_stored(self):
-        real, seen, pending = self.fake_ask(insight="i"), [], []
-
-        def ask(argv, **kwargs):
-            seen.append(list(self.l1))
-            pending.append(self.clock.time)
-            return real(argv, **kwargs)
-
-        def sleep(seconds):
-            self.clock.sleep(seconds)
-            if pending and self.clock.time > pending[0] + 30:
-                pending.clear()
-                self.l1.append((len(seen), "late"))
-                self.audit("l1.promoted", task_id=len(self.children) + 6)
-
-        runner.run(self.p, self.world, self.dir, "quick", "dev", False, skills=["mail"], env=self.env, call=self.call,
-                   popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
-        self.assertEqual(seen, [[], [], []])
-        self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
-        self.assertEqual([n for n in score.report(self.dir)[0]["notices"] if "L1" in n], [])
-
-    def test_a_clean_up_that_cannot_be_confirmed_is_noted_with_the_next_question(self):
-        first, rest = self.fake_ask(insight="i"), self.fake_ask()
-        self.go(fake=lambda argv, **kw: (first if not self.children else rest)(argv, **kw))
-        self.assertEqual({name: r["l1_cleanup_confirmed"] for name, r in self.records().items()},
-                         {"mail.one": True, "mail.two": False, "mail.three": True})
-        made, reasons = score.report(self.dir)
-        self.assertEqual(reasons, [])
-        self.assertIn("L1 clean-up before mail.two could not be confirmed", made["notices"])
-        self.assertIn("L1 clean-up before mail.two could not be confirmed", score.markdown(made))
 
     def test_the_run_goes_on_after_a_parked_question(self):
         self.go(fake=self.fake_ask(finalize=None))
@@ -442,9 +370,12 @@ class RunTest(Case):
         write("20261222T01-a", skills=["mail"], demanded={"mail": 3})
         write("20261222T02-b", skills=["web"], demanded={"web": 3})
         write("20261222T03-c", skills=["mail", "web"], demanded={"mail": 3, "web": 3})
+        every = ["mail", "web", "knowledge", "plans"]
+        write("20261222T03-d", skills=every, demanded={skill: 3 for skill in every})
         self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail"]).name, "20261222T01-a")
         self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web"]).name, "20261222T02-b")
-        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev").name, "20261222T03-c")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail", "web"]).name, "20261222T03-c")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev").name, "20261222T03-d")
         # The order in which the skills were named does not matter: the size's order is what a run records.
         self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web", "mail"]).name, "20261222T03-c")
         # A run from before the skills were named asked about every skill it demanded questions of.
