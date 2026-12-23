@@ -36,7 +36,8 @@ class Built:
 
     def __init__(self, seed: int) -> None:
         self.seed = seed
-        self.graph, _, self.web, pages, questions = world.build(seed, ANCHOR, SIZE)
+        found = world.build(seed, ANCHOR, SIZE)
+        self.graph, self.web, pages, questions = found.graph, found.web, found.pages, found.questions
         self.pages = {p.path: p for p in pages}
         self.mail = [q for q in questions if q.skill == "mail"]
         self.asked = [q for q in questions if q.skill == "web"]
@@ -102,7 +103,7 @@ class QuestionsTest(unittest.TestCase):
                 self.assertTrue(q.text.endswith("? " + ANSWER_RULE), (seed, q.text))
 
     def test_the_web_questions_follow_the_mail_questions(self):
-        _, _, _, _, questions = world.build(11, ANCHOR, SIZE)
+        questions = world.build(11, ANCHOR, SIZE).questions
         self.assertEqual([q.skill for q in questions], ["mail"] * 8 + ["web"] * 7)
 
     def test_every_key_keeps_the_rules_of_every_key(self):

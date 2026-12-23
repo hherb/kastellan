@@ -21,8 +21,8 @@ def built(seed: int, anchor: date = ANCHORS[0]):
     """(graph, messages, web facts, pages, the mail and web questions) of a world, built once."""
     if (seed, anchor) not in _BUILT:
         found = world.build(seed, anchor, SIZE)
-        questions = [q for q in found[-1] if q.skill in ("mail", "web")]
-        _BUILT[seed, anchor] = (found[0], found[1], found[2], found[3], questions)
+        questions = [q for q in found.questions if q.skill in ("mail", "web")]
+        _BUILT[seed, anchor] = (found.graph, found.messages, found.web, found.pages, questions)
     return _BUILT[seed, anchor]
 
 

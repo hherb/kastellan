@@ -31,7 +31,7 @@ class Built:
 
     def __init__(self, seed: int, anchor: date) -> None:
         found = world.build(seed, anchor, SIZE)
-        self.graph, self.web = found[0], found[2]
+        self.graph, self.web = found.graph, found.web
         self.memory = memfacts.build(self.graph, self.web, 0)
         self.lines = memfacts.lines(self.memory)
         self.asked = families.instantiate(self.graph, self.web, self.memory)

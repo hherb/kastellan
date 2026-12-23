@@ -62,10 +62,23 @@ def every_text(m):
     return "\n".join(parts)
 
 
+def parts(built):
+    """The graph, the messages, the web's facts, the pages and the questions of a built world."""
+    return built.graph, built.messages, built.web, built.pages, built.questions
+
+
 class BuildTest(unittest.TestCase):
+    def test_a_built_world_names_its_parts(self):
+        built = world.build(11, ANCHOR, SIZE)
+        self.assertEqual(built._fields[:4], ("graph", "messages", "web", "pages"))
+        self.assertEqual(built._fields[-1], "questions")
+        self.assertEqual(built.messages, mail.render_world(built.graph, SIZE))
+        self.assertEqual(built.pages, webfiller.render(built.graph, built.web))
+        self.assertEqual(built.graph.seed, 11)
+
     def test_build_succeeds_for_twenty_seeds_and_records_its_attempt(self):
         for seed in range(1, 21):
-            graph, messages, found, pages, questions = world.build(seed, ANCHOR, SIZE)
+            graph, messages, found, pages, questions = parts(world.build(seed, ANCHOR, SIZE))
             self.assertEqual([q.skill for q in questions], ["mail"] * 8 + ["web"] * 7, seed)
             self.assertEqual(len(messages), SIZE, seed)
             self.assertLess(graph.attempt, 50)
@@ -81,7 +94,7 @@ class BuildTest(unittest.TestCase):
             return real(graph, messages)
 
         with mock.patch.object(families, "instantiate", fourth):
-            graph, messages, _, _, _ = world.build(11, ANCHOR, SIZE)
+            graph, messages, _, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(graph.attempt, 3)
         self.assertEqual(messages, mail.render_world(graph, SIZE))
 
@@ -95,12 +108,12 @@ class BuildTest(unittest.TestCase):
 
         plain = world.build(11, ANCHOR, SIZE)
         with mock.patch.object(web_families, "instantiate", third):
-            graph, messages, found, pages, questions = world.build(11, ANCHOR, SIZE)
+            graph, messages, found, pages, questions = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found, webfacts.build(graph, 2))
         self.assertEqual(pages, webfiller.render(graph, found))
         # The mail and its questions are those of the world whose first web was taken.
-        self.assertEqual((graph, messages, questions[:8]), (plain[0], plain[1], plain[4][:8]))
-        self.assertNotEqual(questions[8:], plain[4][8:])
+        self.assertEqual((graph, messages, questions[:8]), (plain.graph, plain.messages, plain.questions[:8]))
+        self.assertNotEqual(questions[8:], plain.questions[8:])
 
     def test_a_web_whose_key_shares_a_value_with_a_mail_key_is_passed_over(self):
         seen = []
@@ -110,7 +123,7 @@ class BuildTest(unittest.TestCase):
             return ["a value"] if len(seen) == 1 else []
 
         with mock.patch.object(world, "clashing", first_clashes):
-            _, _, found, _, _ = world.build(11, ANCHOR, SIZE)
+            _, _, found, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found.attempt, 1)
         self.assertEqual(seen, [(["mail"] * 8, ["web"] * 7)] * 2)
 
@@ -141,7 +154,7 @@ class BuildTest(unittest.TestCase):
 
     def test_evidence_messages_exist_and_carry_their_values(self):
         for seed in (1, 2, 11):
-            _, messages, _, _, questions = world.build(seed, ANCHOR, SIZE)
+            _, messages, _, _, questions = parts(world.build(seed, ANCHOR, SIZE))
             texts = {m.message_id: every_text(m) for m in messages}
             for q in questions[:8]:
                 evidence = "\n".join(texts[i] for i in q.evidence)
@@ -188,7 +201,7 @@ def answers(question):
 class KeysTest(unittest.TestCase):
     def test_in_25_worlds_the_right_answer_is_right_and_every_decoy_is_wrong(self):
         for seed in range(1, 26):
-            for q in world.build(seed, ANCHOR, SIZE)[4]:
+            for q in world.build(seed, ANCHOR, SIZE).questions:
                 right, wrong = answers(q)
                 self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
                 self.assertTrue(wrong, (seed, q.id))
@@ -217,7 +230,7 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(sorted(manifest["sha256"]), [f for f in FILES if f != "manifest.json"])
         for name, digest in manifest["sha256"].items():
             self.assertEqual(hashlib.sha256((out / name).read_bytes()).hexdigest(), digest, name)
-        graph, messages, found, pages, _ = world.build(11, ANCHOR, SIZE)
+        graph, messages, found, pages, _ = parts(world.build(11, ANCHOR, SIZE))
         boxes = {box: sum(m.box == box for m in messages) for box in ("inbox", "sent")}
         self.assertEqual(
             {k: v for k, v in manifest.items() if k != "sha256"},
@@ -256,13 +269,13 @@ class GenerateTest(unittest.TestCase):
     def test_load_questions_round_trips(self):
         out, _ = made(self)
         questions = world.load_questions(out)
-        self.assertEqual(questions, world.build(11, ANCHOR, SIZE)[4])
+        self.assertEqual(questions, world.build(11, ANCHOR, SIZE).questions)
         self.assertEqual(len(questions), 15)
         self.assertTrue(any(q.key.shapes for q in questions))
 
     def test_the_pages_are_written_as_the_server_reads_them(self):
         out, manifest = made(self)
-        _, _, _, pages, _ = world.build(11, ANCHOR, SIZE)
+        _, _, _, pages, _ = parts(world.build(11, ANCHOR, SIZE))
         written = json.loads((out / "web" / "pages.json").read_bytes())
         self.assertEqual(written, [web.record(page) for page in pages])
         self.assertEqual([r["path"] for r in written], sorted(r["path"] for r in written))

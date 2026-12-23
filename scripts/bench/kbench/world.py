@@ -12,7 +12,7 @@ import re
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from . import GENERATOR_VERSION, facts, mail, mbox, web, webfacts, webfiller
 from .families import Key, Question, Unsatisfiable, Value, clashing
@@ -63,6 +63,15 @@ def is_development_seed(seed: int) -> bool:
     return seed < _TEST_SEEDS_BELOW or seed == _RECORDED_SEED
 
 
+class Built(NamedTuple):
+    """A world in memory, before it is written: what `build` gives."""
+    graph: facts.Graph
+    messages: list  # of mail.Message
+    web: webfacts.WebFacts
+    pages: list  # of web.Page, sorted by path
+    questions: list  # of Question: the mail's first, then the web's
+
+
 def _build_web(graph: facts.Graph, mail_questions: list) -> tuple:
     """(web facts, pages, web questions) from the first web of this graph that gives every web question.
 
@@ -83,8 +92,8 @@ def _build_web(graph: facts.Graph, mail_questions: list) -> tuple:
         graph.seed, _WEB_ATTEMPTS, reason))
 
 
-def build(seed: int, anchor: date, mail_size: int) -> tuple:
-    """(graph, messages, web facts, pages, questions), the mail questions first.
+def build(seed: int, anchor: date, mail_size: int) -> Built:
+    """The world of a seed, an anchor and a mail size.
 
     The graph is the first attempt that gives every mail question, exactly as before there was a web;
     the web is then the first of that graph that gives every web question.
@@ -99,7 +108,7 @@ def build(seed: int, anchor: date, mail_size: int) -> tuple:
             reason = refused.reason
             continue
         found, pages, web_questions = _build_web(graph, questions)
-        return graph, messages, found, pages, questions + web_questions
+        return Built(graph, messages, found, pages, questions + web_questions)
     raise RuntimeError("seed {}: none of {} attempts gave every question; the last: {}".format(
         seed, _ATTEMPTS, reason))
 
@@ -116,7 +125,7 @@ def _sha256(path: Path) -> str:
 
 def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
     """Write the world into `out` and return its manifest."""
-    graph, messages, found, pages, questions = build(seed, anchor, mail_size)
+    graph, messages, found, pages, questions = build(seed, anchor, mail_size)  # a Built of five parts
     out = Path(out)
     for name in _FILES:
         (out / name).parent.mkdir(parents=True, exist_ok=True)
