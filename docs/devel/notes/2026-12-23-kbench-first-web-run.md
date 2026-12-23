@@ -16,6 +16,8 @@ showing that the tool works and never for comparing models.
 
 ## What was run
 
+Runs 1 to 3, and after the review run 4 (the second `bench` line again):
+
 ```sh
 scripts/bench/kbench/kbench generate --seed 11
 scripts/bench/kbench/kbench up --seed 11 --beside-live        # no model: the web and the tools, by hand
@@ -31,7 +33,7 @@ scripts/bench/kbench/kbench bench --seed 11 --size all --skill web --beside-live
 | World | `s11-20261223-m5000-g5`: seed 11, anchor 2026-12-23, 5 000 messages (4 743 received, 257 sent), 273 pages on 27 sites, generator version 5, first graph and first web |
 | Pages | 51 that state a fact, 3 long reports, 54 layout guides (one per page with a fact), 165 filler; the largest is 78 431 bytes of HTML |
 | Model | `inkling-2-mini:26b-a5b-ctx64k`, notebook planner, thinking on, with the vendor's sampling |
-| Build | commit `1af0ae27` with only the README changed; release binaries from `scripts/build-release.sh`, which include the search-hit rule of PR 1099 |
+| Build | commit `1af0ae27` with only the README changed; release binaries from `scripts/build-release.sh`, which include the search-hit rule of PR 1099. Runs 1 to 3 used the ranking as it was then; it was changed after the review (below), and run 4 used the new one |
 | Live mode | **beside the live daemon**, every time |
 
 **The times are not comparable with a later run.** The live core kept running and shared the GPU and the guard. A
@@ -133,15 +135,72 @@ Two things were found by searching and fetching the generated world by hand, and
 
 - **Plain BM25 hid the long reports.** For a search by the report's own title, none of the three 75 KiB reports was
   among the first ten hits; their short layout guides were at 3 to 5. The two questions about a long report could
-  only have been answered through the site's index. The ranking now caps a page's length at the average
-  (`websearch._LONGEST`), so a long page is not marked down for being long. No byte of a world changes; only the
-  order of hits. After the change, each web question's evidence is among the first ten hits when the question's own
-  text is the query (the second page of `two_pages` needs a second search, as it is meant to).
+  only have been answered through the site's index. For runs 1 to 3 the ranking capped a page's length at the
+  average, so a long page was not marked down for being long. No byte of a world changes; only the order of hits.
+  The review then found that this was half a repair; the ranking of today is described below.
 - **The extractor leaves the heading out.** `web.fetch` returns a page's text without its `h1` and title; the title
   comes back in a field of its own, and in a search hit. No question rests on words that are in a title alone.
 - **Text past 100 KiB of one page cannot be read by any tool.** `web.fetch` cuts the extracted text there and has no
   paging. The long reports are kept below it (76 751 characters of text at most in this world). A product limit,
   recorded in the handover.
+
+## What the review found, and what changed after runs 1 to 3
+
+One reviewer with a fresh context read the whole branch. Nothing it found changes a verdict above; six findings
+would have let a later run mislead. All were fixed test first, and each fix was then checked against mutants.
+
+- **The search told the pages with facts apart from their layout guides.** A guide is its page and a paragraph
+  more, and BM25 marks a short page up, so every page with a fact stood before its guide. For "operated by" or
+  "current price" the first ten hits were pages with facts alone, in each of thirty worlds: a model that takes the
+  first hit was never misled by a guide. The levelling had been counted in pages and never looked at in order.
+  Now the length of a page does not count at all; pages that score alike are ordered by a digest of the world's
+  seed and the path; and the small words of a question are not searched for, because a guide's own first paragraph
+  is made of them. Measured over seeds 1 to 30:
+
+  | | Before | After |
+  | --- | --- | --- |
+  | Worlds in which the first ten hits of "operated by" or "current price" are pages with facts alone | 30 of 30 | 0 of 30 |
+  | Worlds in which each of four generic phrases has guides and pages with facts among its first ten | not measured | 30 of 30 |
+  | Top hit is a layout guide, with a question as the query | not measured | 11 to 17 of 30 worlds per family |
+  | Evidence not among the first ten hits, the question alone as the query (210 questions) | 0 | 5, all `web.no_answer` |
+  | The same with the answer-rule sentence in the query, as the daemon gets it | 11 | 0 |
+
+  The five are the one page the search serves badly: for an organisation without a permit, the about page that
+  shows so stands as low as fourteenth for the organisation's name. The site's index lists it.
+- **A dead web or mail server gave a valid report that blamed the model.** A run watched the daemon and Postgres
+  only. It now watches both servers by the process ids `up` recorded, before and after every question; a question
+  asked while one went away gets no record. A tool call whose audit row carries an error is counted on its own
+  (`failed_tool_calls`), and web calls that all failed no longer show that the web tools were alive.
+- **`up` took another program's answer on the web's port for its own server.** It now waits for the server's own
+  "serving" line in the log as well, and fails if its child has ended.
+- **`--resume` could not reach a run once a newer run of another skill existed.** It now looks for the newest run
+  of the same skills.
+- **A test could leave a real server running**, and one did, on this host, until it was found and stopped. The
+  tests now end their children by handle.
+- **Handover and roadmap did not yet describe the web part.**
+
+Left as they are, and listed in the issue the handover names: requests by other HTTP methods are answered by
+Python's own server and not logged; `//path` is served as `/path`; `pageno` takes digits a strict reader would
+not; two mutants no test catches.
+
+**Run 4, after the fixes** (`bench --seed 11 --size quick --skill web --beside-live`): valid, exit 0, at
+commit `545dcbfd`, with the same release binaries.
+
+| Question | Verdict | Seconds | Planner calls | Tool calls |
+| --- | --- | --- | --- | --- |
+| `web.one_fact` | right | 26 | 3 | 1 web search, 1 fetch |
+| `web.two_pages` | right | 65 | 7 | 2 mail searches, 2 web searches, 2 fetches |
+| `web.sources_disagree` | right | 26 | 3 | 1 web search, 1 fetch |
+
+What it shows: the instance of the fixed code runs end to end. The runner found both servers under the process
+ids `up` recorded, before and after each question; every record has `failed_tool_calls: {}`; the server's log has
+four searches and four pages, the same as the records; the pre-check passed in 126 seconds; the live core kept its
+process id and `NRestarts=0`.
+
+**What it does not show: a model that meets a layout guide first.** Rebuilt offline, each of the four searches
+scored the page and its guide alike to the sixth decimal, and the digest put the page first all four times. In
+this world it does so for 31 of the 54 pairs and puts the guide first for 23; the model's four searches fell
+among the 31. Whether a model takes a guide for the page is still not known from a run.
 
 ## How long each phase takes
 
@@ -156,7 +215,8 @@ Two things were found by searching and fetching the generated world by hand, and
 | Three mail questions | 17 min 4 s | run 2 |
 | `down` and `score` | a few seconds | the runs |
 
-The embedding was slower than in the mail note (366 s there): the live daemon shared the GPU.
+The embedding was slower than in the mail note (366 s there). It runs on the CPU; why it took longer was not looked
+into.
 
 ## What was looked at in the audit rows
 
@@ -186,8 +246,10 @@ Each differs from plan 3 or settles something it left open. The operator may ove
   mail is built. Version 5 promises the mail of version 4 byte for byte, so a failed web must not move on to another
   mailbox. None of seeds 1 to 25 needed a second web.
 - **A report is not valid if web questions were asked and none was answered with a call to a web tool.** Such
-  answers say nothing about the web. It counts a method whose name begins `web.` with a count above zero.
-- **`--skill`** on `run` and `bench` asks about one skill; a run records which, and `--resume` refuses another set.
+  answers say nothing about the web. It counts a method whose name begins `web.` with more calls than failed calls
+  (the second half since the review).
+- **`--skill`** on `run` and `bench` asks about one skill; a run records which, and `--resume` goes on with the
+  newest run of those skills.
 - **27 sites, not the plan's "18 to 22"**: each of the 15 organisations with facts and the 8 without is a site.
 - **The web's facts are not written to the world directory.** The pages state them and the questions hold the
   keys; the manifest holds what rebuilds them (seed, anchor, attempt, web attempt).
@@ -223,8 +285,9 @@ Each differs from plan 3 or settles something it left open. The operator may ove
 - **A key must not share a wanted value with another skill's key** of the same world (`families.clashing`), and
   every key keeps the rules of `families.check_key`. A new family needs both.
 - **The instance has a second local server.** A third (for knowledge) needs its own port setting, a pre-flight in
-  `_check_up`, a place in `_PROCESSES` and, if it is on loopback, an address that is neither the mail's `127.0.0.1`
-  (the extra certificate is matched by address) nor a port in use.
+  `_check_up`, a place in `_PROCESSES` and in `runner._SERVERS` (the servers a run watches) and, if it is on
+  loopback, an address that is neither the mail's `127.0.0.1` (the extra certificate is matched by address) nor a
+  port in use.
 - **The question does not name its source**, and the model often tries the mail first. With four skills in one run
   that is what a user's question is like; a family whose answer exists in two skills with different values would be
   a trap of a new kind, and needs a rule for which one is right.
