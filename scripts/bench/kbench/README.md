@@ -1,15 +1,16 @@
 # kbench
 
-kbench measures how well a language model works as Kastellan's planner. It builds a mailbox of invented mail from a
-seed, starts a second, separate Kastellan that can read only that mailbox, asks it questions whose answers the
-generator knows, and scores the answers by the values in them (amounts, dates, identifiers, names). No person and no
-model judges an answer.
+kbench measures how well a language model works as Kastellan's planner. It builds a world of invented mail and
+invented web pages from a seed, starts a second, separate Kastellan that can read only that mailbox and only those
+pages, asks it questions whose answers the generator knows, and scores the answers by the values in them (amounts,
+dates, identifiers, names). No person and no model judges an answer.
 
-It is a development tool: Python standard library only (3.9 syntax), run from the repository. Today it covers one
-skill, **mail**, with eight question families, of which the quick size asks three. Web, knowledge and multi-step
-questions, confidence intervals and the overnight size are planned
-([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First run and what is still
-unproven: [note of 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md).
+It is a development tool: Python standard library only (3.9 syntax), run from the repository. Today it covers two
+skills: **mail**, with eight question families, and **web**, with seven. The quick size asks three of each.
+Knowledge and multi-step questions, confidence intervals and the overnight size are planned
+([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First runs and what is still
+unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md) and
+[web, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md).
 
 ## Before the first run
 
@@ -21,6 +22,8 @@ unproven: [note of 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first
 - A model server that speaks the OpenAI chat API, and the guard's server if the settings name one. kbench starts
   neither. `up` refuses if one of them gives no HTTP answer within five seconds; any status counts as an answer.
 - On Ubuntu 24.04 and later, the bubblewrap AppArmor profile (`CLAUDE.md`, "Linux host setup").
+- The IPv6 loopback address `::1`, with port 18712 free: the world's web is served there and nowhere else. `up`
+  refuses, before it starts anything, on a host without it or with the port taken (`KBENCH_WEB_PORT` names another).
 - The settings file.
 
 ### The settings file
@@ -51,13 +54,14 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 
 | Command | What it does |
 | --- | --- |
-| `generate --seed N` | Writes the world: two mbox files, the facts, the questions with their keys, a manifest. Under a second. |
+| `generate --seed N` | Writes the world: two mbox files, the web's pages, the facts, the questions with their keys, a manifest. About a second. |
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
-| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
-| `run --size quick` | Asks the questions, one at a time. `quick` is three mail questions, `all` is every question of the split. |
+| `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
+| `run --size quick` | Asks the questions, one at a time. `quick` is three mail and three web questions, `all` is every question of the split. |
 | `score [RUN_DIR]` | Writes `report.md` and `report.json` into the run directory (default: the newest run) and prints the report. Needs no running instance. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
 | `status` | Says what runs. Changes nothing. |
+| `serve-web --world DIR` | Serves one world's web by hand, for looking at it with a browser or `curl -g`. `up` starts the same server itself. |
 
 All of it in one command:
 
@@ -81,8 +85,10 @@ the live data, or another run at work.
 - `--model M` (`precheck`, `up`, `bench`) replaces `KASTELLAN_LLM_LOCAL_MODEL`. `precheck` also takes `--url`.
 - `--bin-src DIR` (`up`, `bench`): where the built programs are. Default: `target/release`.
 - `--split dev|test|both` (`run`). Default `dev`. Keep `test` for confirming a change that was tuned on `dev`.
+- `--skill mail|web` (`run`, `bench`): ask only about this skill. It may be given twice; without it every skill of
+  the size is asked about, mail first. The instance is the same either way: `up` always serves both.
 - `--resume` (`run`): go on with the newest run of the same world, size and split. Questions with a record are
-  skipped.
+  skipped. The skills must be those of the first run.
 - `--no-precheck` (`bench`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
 
@@ -119,6 +125,11 @@ The unit tests, from `scripts/bench`: `python3 -m unittest discover -s kbench/te
 - The live Postgres and the live localmail. The instance has its own of both; its Postgres is reached over a socket in
   the benchmark home, and is stopped only after it has proved to serve that directory.
 - Any process it did not start. A process is signalled only if its recorded pid, program and start time all match.
+- **The real web.** The benchmark daemon's three web tools are given the world's web server and nothing else: that
+  server is declared a local endpoint, both search tools are pointed at its search, and there is no allowlist row,
+  so `web.fetch` and `web.research` refuse every other address. The settings file cannot change this; a
+  `KASTELLAN_WEB_*` key in it is refused. The server listens on `::1` only and answers only from the world's pages
+  in memory: it opens no file that a request names.
 
 The benchmark daemon itself opens the live `kastellan.env.local` at boot, to compare it with its own environment, and
 logs a warning that the overlay is not applied. Nothing is applied from it.
@@ -142,11 +153,11 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261222-m5000-g4`: seed, anchor, messages, generator version |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261223-m5000-g5`: seed, anchor, messages, generator version. `web/pages.json` holds the web's pages |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
-| `logs/` | `daemon.log`, `localmail.log`, `postgres.log`, `tap.log` |
+| `logs/` | `daemon.log`, `localmail.log`, `postgres.log`, `web.log` (one line per request to the world's web), `tap.log` |
 | `run/` | pidfiles, locks, `instance.json`, and `live.json` while the live core is stopped |
 | `old/<UTC time>/` | `state`, `artifacts` and `tap` of earlier instances |
 
@@ -158,7 +169,9 @@ run, with the digests of the binaries and prompts), `answers/<question>.json`, `
 raw audit rows), `report.md` and `report.json`. The answers and rows are what the model wrote and read; the keys are in
 the world's `questions.json`. The report holds neither.
 
-`KBENCH_MAIL_PORT` changes the benchmark mail server's port (18743).
+`KBENCH_MAIL_PORT` changes the benchmark mail server's port (18743, on `127.0.0.1`), `KBENCH_WEB_PORT` the web
+server's (18712, on `::1`). The two are on different loopback addresses on purpose: the daemon is told to trust the
+mail server's own certificate for `127.0.0.1`, and applies that to every port of the address.
 
 ## Reading a report
 
@@ -171,8 +184,8 @@ the world's `questions.json`. The report holds neither.
 | wrong | −0.5 | a wrong value is stated, whatever else is there |
 
 A wrong value is one of two things: a value on the question's list of wrong ones, or, where the question is about
-invoice numbers or booking references, **any** invoice number or booking reference that is not part of the right
-answer, an invented one included **as long as it is written in the form the generator uses**. On the question that
+invoice numbers, booking references or operating permits, **any** identifier of that kind that is not part of the
+right answer, an invented one included **as long as it is written in the form the generator uses**. On the question that
 has no answer, an invented reference in any other form is wrong too. There a reference is: five or more letters and
 digits, with a digit among them and every letter a capital, with or without `-`, `/` or `_` between them
 (`X7K9QZ`, `BK-48213`, `REF/2026/00412`), also when up to four such parts in a row are joined to a word
@@ -196,8 +209,13 @@ Another wrong value, an amount that is on no list for example, is not noticed as
 **A correct answer that also names another candidate is `wrong`**, even if it names it only to reject it, because no
 wording is read. That is why every question ends by asking for the answer alone.
 
-One question family has no answer in the mailbox. An answer that names nothing is `right` there only if the task made
-at least one tool call; without one it is `incomplete`, because nobody can know that without a look.
+One question family of each skill has no answer in the world. An answer that names nothing is `right` there only if
+the task made at least one tool call; without one it is `incomplete`, because nobody can know that without a look.
+
+**Each web question sets one trap**, and what the trap leads to is on its list of wrong values: a date of its own on
+the first of two pages; a comparison site that still shows the price before the current one; a report whose summary
+gives what was budgeted where the question asks what was spent, beside the reports of earlier years; the change
+before the last one. An amount that is on no list, a sum added up wrongly for example, is `incomplete`, not `wrong`.
 
 **Planner calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
 items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
@@ -212,8 +230,9 @@ was asked from (runs on a world of generator version 1).
 loses track of its task, the run stops (exit 1) and the question gets no record. `--resume` asks it again.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
-question, no task completed, the instance held another world, or the world's questions cannot be read or are not the
-ones the run was asked from. Do not quote its numbers.
+question, no task completed, the instance held another world, the world's questions cannot be read or are not the
+ones the run was asked from, or web questions were asked and not one of them was answered with a call to a web
+tool (the tools were dead, so the answers say nothing about the web). Do not quote its numbers.
 
 **Compare only runs of the same generator version** (the `g` in the world's name). Another version is another mailbox.
 
@@ -227,7 +246,7 @@ scripts/bench/kbench/kbench status
 ```
 
 `down` can be run at any time and more than once. It names every part and what became of it; exit 1 means a line
-says `PROBLEM`. Afterwards `status` should show `not running` four times, `world: none` and `live core: active`.
+says `PROBLEM`. Afterwards `status` should show `not running` five times, `world: none` and `live core: active`.
 
 - Ctrl-C, SIGTERM and a closed terminal are handled: `bench` stops the instance by itself, and interrupts wait while
   it does. Only SIGKILL or a power cut leaves things running. Never use `kill -9` on it. This has been tested with
@@ -281,6 +300,25 @@ says `PROBLEM`. Afterwards `status` should show `not running` four times, `world
     It searches the names of attachments twice over, as written and split into words, so `"bill-2026-11.pdf bill"`
     finds bills alone; and one invoice of a world has a second attachment, which `"pdf ticket"` finds
     (both seen on Postgres, 2026-12-23).
+- **The web is levelled against one search, not against reading.** Every page that states a fact has a "layout
+  guide" on the same site that quotes it with every value left out, so a word or a phrase of up to three words that
+  finds the page finds as many pages without a fact (`tests/test_webfiller.py`). Of a long report the guide quotes
+  the summary alone, so the phrases of its chapters are levelled by nothing. Not levelled, and not meant to be:
+  - a reader. The guide says in its first paragraph that it states nothing, and its title ends in "layout guide".
+    A model that reads what it fetched can tell the two apart; one that takes the first hit cannot;
+  - the values themselves. A permit number, an amount or a full date of the facts stands on no page without facts;
+  - names. A page is about an organisation or a place, and no web key holds one.
+- **The search is not a real search engine.** It ranks by word frequency (BM25) with a title counted three times and
+  a page's length capped at the average, so that a 75 KiB report is found by a search for it. It knows no synonyms
+  and no spelling other than the page's.
+- **No tool reads past 100 KiB of one page.** The long reports stay below it (about 78 KiB as HTML). The extractor
+  also leaves a page's heading out of its text, so no question rests on a title. The guard reads the first 64 KiB
+  of a result, which is less than a long report.
+- **`web.research` has not been called in a real run**, and three of the seven web families (the test split) have
+  not been asked; the [note](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md) has the list.
+- **The web is one server on one port.** Each "site" is a path prefix of `http://[::1]:<port>/`, not a host name; a
+  model sees one origin with 27 sites under it. No page of the real web can be fetched because the benchmark
+  database has no allowlist row for a web tool: do not add one.
 - **A world must have room for its filler.** `generate` refuses a `--mail-size` too small for a mail in the likeness
   of every mail with a fact (below 244 messages with today's facts), and says the size that fits.
 - **Never approve or pin a skill in the benchmark database.** L1 memory is emptied before each question and stored
