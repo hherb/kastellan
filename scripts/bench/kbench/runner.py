@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from . import guard, instance, l1, lifecycle, live, pg, score, web, world
+from . import guard, instance, l1, lifecycle, live, pg, provenance, score, web, world
 from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
@@ -105,9 +105,13 @@ def resumable(runs: Path, world_key: str, size: str, split: str, skills: Optiona
         world_key, size, split, ", ".join(wanted), runs))
 
 
+def _manifest(world_dir: Path) -> dict:
+    return json.loads((world_dir / world.MANIFEST).read_text(encoding="utf-8"))
+
+
 def _questions_sha256(world_dir: Path) -> str:
     """The digest of the questions and keys, by which `score` knows that they are still the same."""
-    return json.loads((world_dir / world.MANIFEST).read_text(encoding="utf-8"))["sha256"][world.QUESTIONS]
+    return _manifest(world_dir)["sha256"][world.QUESTIONS]
 
 
 def _memory(world_dir: Path) -> tuple:
@@ -160,6 +164,12 @@ def _describe(p: instance.Paths, found: dict, world_dir: Path, run_dir: Path, si
         "commit": _git(call, env, "rev-parse", "HEAD"),
         "dirty": None if changes is None else bool(changes),
         "binaries_sha256": found["binaries_sha256"], "prompts_sha256": _sha256_tree(p.prompts),
+        # Which generator made the world, which kbench asked, and what the model's tag pointed at
+        # (None: the server has no list that says). The explicit `http_get` is so that a test can replace it.
+        "generator_version": _manifest(world_dir).get("generator_version"),
+        "tool_sha256": provenance.tool_sha256(),
+        "model_digest": provenance.model_digest(found["settings"].get("KASTELLAN_LLM_LOCAL_URL"), found["model"],
+                                                provenance.http_get),
         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
     }
 
@@ -168,11 +178,14 @@ def _check_same(before: dict, now: dict) -> None:
     """Refuse to continue a run with anything that decides its answers or its times changed."""
     # What a run from before there was a tap, or before the questions' digest was kept, does not say.
     # One from before the skills were named asked about every skill it demanded questions of.
-    before = dict({"tap": False, "questions_sha256": now["questions_sha256"],
+    # Nor does one from before the model's digest was asked for say what the tag pointed at.
+    before = dict({"tap": False, "questions_sha256": now["questions_sha256"], "model_digest": now["model_digest"],
                    "skills": list(before.get("demanded") or now["skills"])}, **before)
     differences = []
     # A run from before there was a memory has no digest of one, and so cannot go on with one.
-    for name in ("model", "live_mode", "live_was_active", "tap", "questions_sha256", "memory_sha256", "skills"):
+    # Not the digest of kbench itself: a fault in it can be mended in the middle of a run.
+    for name in ("model", "model_digest", "live_mode", "live_was_active", "tap", "questions_sha256", "memory_sha256",
+                 "skills"):
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.

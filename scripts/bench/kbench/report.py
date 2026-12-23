@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from . import audit, stats, world
+from . import audit, provenance, stats, world
 from .procs import replace_file
 from .runner import ANSWERS, AUDIT, RUN_FILE
 from .score import POINTS, _dead, judge, without_memory
@@ -27,6 +27,8 @@ LIVE_UNKNOWN = "whether the live core stayed stopped could not be told; do not c
 TAPPED = "requests went through the recording proxy; times include it"
 DEVELOPMENT_SEED = ("development seed: values of its world may be public (a test builds it, or its questions are recorded); "
                     "do not compare models on it")
+NO_MODEL_DIGEST = ("the run holds no digest of the model (the server gave none, or the run is from before one was "
+                   "asked for); the report names the model by its tag alone, which can be made to point elsewhere")
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
 _NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls", "failed_tool_calls", "usage")
 
@@ -129,10 +131,38 @@ def report(run_dir: Path) -> tuple:
         + {True: [LIVE_CAME_BACK], None: [LIVE_UNKNOWN]}.get(run.get("live_at_end", False), []) \
         + ([TAPPED] if run.get("tap") else []) \
         + ([DEVELOPMENT_SEED] if _is_development_run(run) else []) \
-        + ([] if run.get("questions_sha256") else [UNPINNED]) + unconfirmed
+        + ([] if run.get("questions_sha256") else [UNPINNED]) \
+        + ([] if run.get("model_digest") else [NO_MODEL_DIGEST]) + unconfirmed
+    made["provenance"] = _provenance(run)
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, overall=overall, effort=effort,
                 questions=lines)
     return made, reasons
+
+
+def _provenance(run: dict) -> dict:
+    """What a score rests on, each as one value: a report without these is no result (spec §8).
+
+    A whole map of digests (the binaries, the prompt files) is given as the one digest that stands for
+    it (`provenance.tree_sha256`); `run.json` has each file's. None for what an older run did not keep.
+    """
+    def tree(name: str) -> Optional[str]:
+        return provenance.tree_sha256(run[name]) if isinstance(run.get(name), dict) else None
+
+    found = {name: run.get(name) for name in ("commit", "dirty", "generator_version", "tool_sha256", "model",
+                                               "model_digest", "questions_sha256", "memory_sha256")}
+    found.update(binaries_sha256=tree("binaries_sha256"), prompts_sha256=tree("prompts_sha256"))
+    return found
+
+
+_SHOWN = (("generator version", "generator_version"), ("tool", "tool_sha256"), ("model digest", "model_digest"),
+          ("binaries", "binaries_sha256"), ("prompt files", "prompts_sha256"), ("questions", "questions_sha256"),
+          ("memory lines", "memory_sha256"))
+
+
+def provenance_lines(found: dict) -> list:
+    """The section of a report that says where it came from; the commit and the model are at its top already."""
+    return ["## Provenance", ""] + ["- {}: {}".format(label, "unknown" if found.get(name) is None else found[name])
+                                    for label, name in _SHOWN]
 
 
 def _few(skills: dict) -> bool:
@@ -263,7 +293,7 @@ def markdown(made: dict) -> str:
     out += ["- model: {model}".format(**made), "- world: {world_key}; size {size}; split {split}".format(**made)]
     tree = {True: ", with uncommitted changes", False: "", None: ", state of the tree unknown"}[made["dirty"]]
     out += ["- commit: {}{}".format(made["commit"] or "unknown", tree), ""]
-    out += skills_tables(made) + ["", "## Questions", ""]
+    out += skills_tables(made) + [""] + provenance_lines(made["provenance"]) + ["", "## Questions", ""]
     out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "sorter calls", "dispatches",
                    "tool calls", "not found"], [
         [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
