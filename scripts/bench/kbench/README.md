@@ -87,8 +87,8 @@ the live data, or another run at work.
 - `--split dev|test|both` (`run`). Default `dev`. Keep `test` for confirming a change that was tuned on `dev`.
 - `--skill mail|web` (`run`, `bench`): ask only about this skill. It may be given twice; without it every skill of
   the size is asked about, mail first. The instance is the same either way: `up` always serves both.
-- `--resume` (`run`): go on with the newest run of the same world, size and split. Questions with a record are
-  skipped. The skills must be those of the first run.
+- `--resume` (`run`): go on with the newest run of the same world, size, split and skills. Questions with a
+  record are skipped. A newer run of another skill is not in the way.
 - `--no-precheck` (`bench`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
 
@@ -226,13 +226,19 @@ this could not be found out; that requests went through the tap; that the seed i
 own L1 memory before a question could not be confirmed, so an earlier question may have influenced it; that the run does not say which questions it
 was asked from (runs on a world of generator version 1).
 
-**A failure of the instance is not a verdict.** If the daemon or Postgres goes away while a question is asked, or `ask`
-loses track of its task, the run stops (exit 1) and the question gets no record. `--resume` asks it again.
+**A failure of the instance is not a verdict.** If the daemon, Postgres, the mail server or the world's web server
+goes away while a question is asked (or another process has taken a server's place), or `ask` loses track of its
+task, the run stops (exit 1) and the question gets no record. `--resume` asks it again. The servers are looked at
+before and after every question, by the process ids `up` recorded.
+
+**A tool call that failed is counted on its own.** A record's `failed_tool_calls` holds, per method, the calls
+whose audit row carries an error in place of a result. They are part of `tool_calls` too.
 
 **A report is not valid** (exit 1, with the reasons at its top) if a question has no record, a skill has no scored
 question, no task completed, the instance held another world, the world's questions cannot be read or are not the
 ones the run was asked from, or web questions were asked and not one of them was answered with a call to a web
-tool (the tools were dead, so the answers say nothing about the web). Do not quote its numbers.
+tool that returned something (the tools were dead or never used, so the answers say nothing about the web; a call
+that failed does not count). Do not quote its numbers.
 
 **Compare only runs of the same generator version** (the `g` in the world's name). Another version is another mailbox.
 
@@ -302,15 +308,21 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
     (both seen on Postgres, 2026-12-23).
 - **The web is levelled against one search, not against reading.** Every page that states a fact has a "layout
   guide" on the same site that quotes it with every value left out, so a word or a phrase of up to three words that
-  finds the page finds as many pages without a fact (`tests/test_webfiller.py`). Of a long report the guide quotes
-  the summary alone, so the phrases of its chapters are levelled by nothing. Not levelled, and not meant to be:
+  finds the page finds as many pages without a fact (`tests/test_webfiller.py`), and the order of the hits does
+  not set the two apart: a page and its guide score alike or nearly so, and which of them comes first changes from
+  world to world (`tests/test_websearch.py`). Of a long report the guide quotes the summary alone, so the phrases
+  of its chapters are levelled by nothing. Not levelled, and not meant to be:
   - a reader. The guide says in its first paragraph that it states nothing, and its title ends in "layout guide".
     A model that reads what it fetched can tell the two apart; one that takes the first hit cannot;
   - the values themselves. A permit number, an amount or a full date of the facts stands on no page without facts;
   - names. A page is about an organisation or a place, and no web key holds one.
-- **The search is not a real search engine.** It ranks by word frequency (BM25) with a title counted three times and
-  a page's length capped at the average, so that a 75 KiB report is found by a search for it. It knows no synonyms
-  and no spelling other than the page's.
+- **The search is not a real search engine.** It ranks by how often a page has the query's words and how rare
+  each word is (BM25 without its length term), with a title counted three times. The length of a page does not
+  count, so a 75 KiB report is found by a search for it and a short page does not stand before its longer layout
+  guide. Pages that score alike are ordered by a digest of the world's seed and the path. The small words of a
+  question ("what", "is", "the", "of") are not searched for. It knows no synonyms and no spelling other than the
+  page's. One page it does not serve well: for an organisation that has no permit, the about page that shows so
+  can stand as low as fourteenth for the organisation's name; the site's index lists it.
 - **No tool reads past 100 KiB of one page.** The long reports stay below it (about 78 KiB as HTML). The extractor
   also leaves a page's heading out of its text, so no question rests on a title. The guard reads the first 64 KiB
   of a result, which is less than a long report.

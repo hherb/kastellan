@@ -581,7 +581,7 @@ class RunTest(Case):
         self.assertEqual(seen, [[], [], []])
 
     def test_a_wrong_marker_aborts_the_run(self):
-        self.markers = [WORLD, WORLD, "s6-x"]
+        self.markers = [WORLD, WORLD, WORLD, "s6-x"]  # at the start, then before and after the first question
         with self.assertRaisesRegex(RunError, "s6-x"):
             self.go()
         self.assertEqual(sorted(self.records()), ["mail.one"])
@@ -815,6 +815,27 @@ class RunTest(Case):
                 self.go()
         self.patch(runner, "running", lambda p, asked: {"daemon": 77, "web": 81, "serve": 82}[asked])
         self.assertEqual(self.go(), 0)
+
+    def test_a_server_lost_while_a_question_is_answered_leaves_no_record_of_it(self):
+        """The model may still answer, from the mail or with "I cannot tell": that says nothing about it."""
+        for last in (False, True):
+            self.dir = self.runs / "lost-{}".format(last)
+            self.write_instance(pids={"daemon": 77, "tap": None, "web": 81, "serve": 82})
+            pids, count, good = {"daemon": 77, "web": 81, "serve": 82}, len(self.children), self.fake_ask()
+            self.patch(runner, "running", lambda p, asked, pids=pids: pids[asked])
+            lost_at = count + (1 if last else 0)  # the quick size asks two questions
+
+            def ask(argv, **kwargs):
+                if len(self.children) == lost_at:
+                    pids["web"] = None
+                return good(argv, **kwargs)
+
+            with self.assertRaisesRegex(RunError, "instance failed while .* was asked.*web server does not run"):
+                self.go(fake=ask)
+            self.assertEqual(len(self.records()), lost_at - count)
+            pids["web"] = 81
+            self.assertEqual(self.go(resume=True), 0)
+            self.assertEqual(score.report(self.dir)[1], [])
 
     def test_an_instance_file_from_before_there_was_a_web_server_is_not_asked_for_one(self):
         self.write_instance(pids={"daemon": 77})

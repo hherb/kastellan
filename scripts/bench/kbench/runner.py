@@ -484,13 +484,12 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
                 confirmed = settled(ctx, now, sleep)
                 empty_l1(ctx)
                 record = ask_one(q, ctx, popen, now, sleep)
-                if record["state"] != "completed":
-                    try:
-                        _checked_marker(p, found, call, env)
-                    except RunError as error:
-                        # Not the model's failure. Without a record, --resume asks the question again.
-                        raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
-                            q.id, error)) from None
+                try:  # Also after an answer: a model can answer without the server that went away.
+                    _checked_marker(p, found, call, env)
+                except RunError as error:
+                    # Not the model's failure. Without a record, --resume asks the question again.
+                    raise RunError("the instance failed while {} was asked, so it has no record: {}".format(
+                        q.id, error)) from None
                 record.update(marker=marker, l1_cleanup_confirmed=confirmed)
                 _write_json(record_file, record)
                 say(title + "{state}, {seconds:.0f} s".format(**record))
