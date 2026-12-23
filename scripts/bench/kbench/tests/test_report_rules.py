@@ -7,7 +7,7 @@ import unittest
 from dataclasses import asdict
 from pathlib import Path
 
-from kbench import score
+from kbench import report, score
 from kbench.families import Key, Question, Value
 
 KEY = Key(required=(Value("amount", 128437),), decoys=(Value("amount", 99901),), items=())
@@ -60,7 +60,7 @@ class Case(unittest.TestCase):
             self.answer("{}.q{}".format(skill, number), called, (failed or [{}] * 3)[number - 1])
 
     def reasons(self) -> list:
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((made["valid"], made["not_valid_because"]), (not reasons, reasons))
         return reasons
 
@@ -70,7 +70,7 @@ class DeadToolTest(Case):
 
     def test_with_every_tool_alive_the_report_is_valid(self):
         self.assertEqual(self.reasons(), [])
-        made, _ = score.report(self.dir)
+        made, _ = report.report(self.dir)
         self.assertEqual({skill: made["skills"][skill]["mean_points"] for skill in SKILLS}, dict.fromkeys(SKILLS, 1.0))
 
     def test_the_tools_a_skill_needs(self):
@@ -101,7 +101,7 @@ class DeadToolTest(Case):
         self.assertEqual(reason, "no mail question was answered with a call that went through to a `mail.*` tool, "
                                  "so the answers say nothing about the skill mail; see the daemon's log for the "
                                  "tools it had")
-        self.assertIn("- " + reason, score.markdown(score.report(self.dir)[0]))
+        self.assertIn("- " + reason, report.markdown(report.report(self.dir)[0]))
 
     def test_the_plans_need_the_mail_and_the_web_alive_in_any_of_their_records(self):
         mail, web = score.DEAD.format("plans", "mail."), score.DEAD.format("plans", "web.")
@@ -202,9 +202,9 @@ class NoMemoryTest(Case):
 
 class MarkdownTest(Case):
     def test_there_is_a_row_for_each_of_the_four_skills_in_the_order_asked(self):
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((reasons, list(made["skills"])), ([], list(SKILLS)))
-        text = score.markdown(made)
+        text = report.markdown(made)
         rows = [line.split(" | ")[0][2:] for line in text.split("\n") if line.endswith("| 1.0 |")]
         self.assertEqual(rows, list(SKILLS))
         for skill in SKILLS:

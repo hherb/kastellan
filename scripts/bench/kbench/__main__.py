@@ -12,7 +12,7 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import (GENERATOR_VERSION, asking, bench, facts, guard, instance, lifecycle, precheck, runner, score, tap,
+from kbench import (GENERATOR_VERSION, asking, bench, facts, guard, instance, lifecycle, precheck, report, runner, tap,
                     webserver, world)
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
@@ -103,12 +103,12 @@ def _score(args: argparse.Namespace) -> int:
     if run_dir is None:
         found = runner.run_dirs(instance.runs_dir(os.environ))
         if not found:
-            raise score.NoRun("there is no run in {}".format(instance.runs_dir(os.environ)))
+            raise report.NoRun("there is no run in {}".format(instance.runs_dir(os.environ)))
         run_dir = found[-1]
-    made, reasons = score.report(run_dir)
-    score.save(run_dir, made)
+    made, reasons = report.report(run_dir)
+    report.save(run_dir, made)
     say = guard.quiet(_say)  # the report is on disk by now
-    say(score.markdown(made))
+    say(report.markdown(made))
     say(str(run_dir / "report.md"))
     for reason in reasons:
         _complain("kbench score: not valid: " + reason)
@@ -274,7 +274,7 @@ def main(argv=None) -> int:
     try:
         return args.handler(args)
     except (instance.IsolationError, lifecycle.Refused, instance.SettingsError,
-            score.NoRun) as refused:
+            report.NoRun) as refused:
         _complain("kbench {}: {}".format(args.command, refused))
         return 2
     except lifecycle.UpError as failed:

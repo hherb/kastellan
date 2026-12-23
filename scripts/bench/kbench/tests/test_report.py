@@ -8,7 +8,7 @@ import unittest
 from dataclasses import asdict
 from pathlib import Path
 
-from kbench import score
+from kbench import report, score
 from kbench.families import Key, Question, Value
 
 NAMES = {"amount": "1,284.37", "date": "14 December 2026", "id": "QX7-KLM", "name": "Marlow Pty Ltd"}
@@ -54,13 +54,13 @@ class ReportTest(unittest.TestCase):
         (self.dir / "answers" / (ident + ".json")).write_text(json.dumps(dict(record, **changes)))
 
     def reasons(self):
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual(made["valid"], not reasons)
-        self.assertEqual("not valid" in score.markdown(made), bool(reasons))
+        self.assertEqual("not valid" in report.markdown(made), bool(reasons))
         return " / ".join(reasons)
 
     def test_points_and_counts_per_skill(self):
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual(reasons, [])
         self.assertEqual([(q["verdict"], q["points"]) for q in made["questions"]],
                          [("right", 1.0), ("wrong", -0.5), ("failed", 0.0)])
@@ -70,20 +70,20 @@ class ReportTest(unittest.TestCase):
         first = made["questions"][0]
         self.assertEqual([first[n] for n in ("seconds", "planner_calls", "dispatch_calls", "tool_calls")],
                          [12.5, 3, 2, {"mail.search": 2}])
-        text = score.markdown(made)
+        text = report.markdown(made)
         self.assertIn("| mail.q1 | right | 1.0 | completed | 12.5 | 3 | 2 | mail.search 2 |", text)
-        self.assertIn(score.NOTICE, text)
+        self.assertIn(report.NOTICE, text)
 
     def test_planner_calls_are_named_so_and_read_from_an_old_record_too(self):
         path = self.dir / "answers" / "mail.q1.json"
         record = json.loads(path.read_text())
         record["llm_calls"] = record.pop("planner_calls")
         path.write_text(json.dumps(record))
-        made, _ = score.report(self.dir)
+        made, _ = report.report(self.dir)
         self.assertEqual([line["planner_calls"] for line in made["questions"]], [3, 3, 3])
         self.assertNotIn("llm_calls", json.dumps(made))
-        self.assertIn("| planner calls |", score.markdown(made))
-        self.assertNotIn("model calls", score.markdown(made))
+        self.assertIn("| planner calls |", report.markdown(made))
+        self.assertNotIn("model calls", report.markdown(made))
 
     def test_missing_record_makes_the_report_invalid(self):
         (self.dir / "answers" / "mail.q2.json").unlink()
@@ -120,11 +120,11 @@ class ReportTest(unittest.TestCase):
         self.assertRegex(self.reasons(), "questions.json is not the one the run was asked from")
 
     def test_a_run_that_does_not_say_which_keys_it_had_gets_a_notice(self):
-        self.assertNotIn(score.UNPINNED, score.report(self.dir)[0]["notices"])
+        self.assertNotIn(report.UNPINNED, report.report(self.dir)[0]["notices"])
         del self.run["questions_sha256"]
         self.write_run()
         self.assertEqual(self.reasons(), "")
-        self.assertIn(score.UNPINNED, score.markdown(score.report(self.dir)[0]))
+        self.assertIn(report.UNPINNED, report.markdown(report.report(self.dir)[0]))
 
     def test_that_there_is_none_needs_a_tool_call(self):
         none = Question("mail.q1", "mail", "mail.q1", "dev", True, "?", Key((), KEY.decoys, (), ("AA9-AAA",)), ())
@@ -133,7 +133,7 @@ class ReportTest(unittest.TestCase):
         self.pin_questions()
         for calls, wanted in (({}, "incomplete"), ({"mail.search": 1}, "right")):
             self.answer(1, "There is none.", tool_calls=calls)
-            self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
+            self.assertEqual(report.report(self.dir)[0]["questions"][0]["verdict"], wanted)
 
     def test_that_there_is_none_on_the_web_needs_a_web_call_that_went_through(self):
         """The report is valid, since another web question reached the web; this one's answer is still no look."""
@@ -155,7 +155,7 @@ class ReportTest(unittest.TestCase):
                                       ({"mail.search": 3, "web.search": 1}, {}, "right"),
                                       ({"web.fetch": 2}, {"web.fetch": 1}, "right")):
             answer("web.q2", "There is none.", calls, failed)
-            made, reasons = score.report(self.dir)
+            made, reasons = report.report(self.dir)
             self.assertEqual(reasons, [], (calls, failed))
             self.assertEqual([line["verdict"] for line in made["questions"]], ["right", wanted], (calls, failed))
 
@@ -199,13 +199,13 @@ class ReportTest(unittest.TestCase):
 
     def test_there_is_a_row_for_each_skill_asked(self):
         self.with_web([{"web.search": 1, "web.fetch": 2}, {"web.research": 1}, {}])
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual(reasons, [])
         self.assertEqual(list(made["skills"]), ["mail", "web"])
         self.assertEqual(made["skills"]["web"], {"demanded": 3, "scored": 3, "mean_points": 1.0, "verdicts": {
             "right": 3, "partial": 0, "incomplete": 0, "failed": 0, "wrong": 0}})
         self.assertEqual([line["skill"] for line in made["questions"]], ["mail"] * 3 + ["web"] * 3)
-        self.assertRegex(score.markdown(made), r"\| web \| 3 \| 3 \| 3 \| 0 \| 0 \| 0 \| 0 \| 1\.0 \|")
+        self.assertRegex(report.markdown(made), r"\| web \| 3 \| 3 \| 3 \| 0 \| 0 \| 0 \| 0 \| 1\.0 \|")
 
     def test_web_questions_answered_without_one_call_to_a_web_tool_make_the_report_invalid(self):
         """The tools were advertised and dead, or never there: the answers say nothing about the web."""
@@ -224,47 +224,47 @@ class ReportTest(unittest.TestCase):
 
     def test_a_run_of_the_mail_skill_alone_needs_no_web_call_and_has_no_web_row(self):
         self.with_web([], asked=("mail",))
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((reasons, list(made["skills"])), ([], ["mail"]))
-        self.assertNotIn("| web |", score.markdown(made))
+        self.assertNotIn("| web |", report.markdown(made))
 
     def test_a_run_of_the_web_skill_alone_has_no_mail_row(self):
         self.with_web([{"web.fetch": 1}, {}, {}], asked=("web",))
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((reasons, list(made["skills"])), ([], ["web"]))
 
     def test_a_directory_without_a_run_is_refused(self):
-        with self.assertRaises(score.NoRun):
-            score.report(self.world)
+        with self.assertRaises(report.NoRun):
+            report.report(self.world)
 
     def test_beside_live_is_stated_in_the_markdown(self):
-        self.assertNotIn(score.BESIDE_LIVE, score.markdown(score.report(self.dir)[0]))
+        self.assertNotIn(report.BESIDE_LIVE, report.markdown(report.report(self.dir)[0]))
         self.write_run(live_mode="beside-live")
-        self.assertIn(score.BESIDE_LIVE, score.markdown(score.report(self.dir)[0]))
+        self.assertIn(report.BESIDE_LIVE, report.markdown(report.report(self.dir)[0]))
 
     def test_beside_a_live_core_that_did_not_run_the_notice_is_left_out(self):
         for active, stated in ((False, False), (None, True)):
             self.write_run(live_mode="beside-live", live_was_active=active)
-            self.assertEqual(score.BESIDE_LIVE in score.markdown(score.report(self.dir)[0]), stated)
+            self.assertEqual(report.BESIDE_LIVE in report.markdown(report.report(self.dir)[0]), stated)
 
     def test_a_development_seed_is_stated_in_both_reports(self):
         for key, stated in ((WORLD, True), ("s900001-20261222-m50-g1", True), ("s4711-20261222-m50-g1", False),
                             ("a world named otherwise", False)):
             self.write_run(world_key=key)
-            made = score.report(self.dir)[0]
-            self.assertEqual(score.DEVELOPMENT_SEED in made["notices"], stated, key)
-            self.assertEqual(score.DEVELOPMENT_SEED in score.markdown(made), stated, key)
+            made = report.report(self.dir)[0]
+            self.assertEqual(report.DEVELOPMENT_SEED in made["notices"], stated, key)
+            self.assertEqual(report.DEVELOPMENT_SEED in report.markdown(made), stated, key)
 
     def test_a_run_through_the_tap_says_so_in_both_reports(self):
         for tapped in (None, False, True):
             self.write_run(tap=tapped)
-            made = score.report(self.dir)[0]
-            self.assertEqual(score.TAPPED in made["notices"], tapped is True)
-            self.assertEqual(score.TAPPED in score.markdown(made), tapped is True)
+            made = report.report(self.dir)[0]
+            self.assertEqual(report.TAPPED in made["notices"], tapped is True)
+            self.assertEqual(report.TAPPED in report.markdown(made), tapped is True)
 
     def test_report_never_contains_an_answer_key(self):
         def no_key_in_the_files():
-            score.save(self.dir, score.report(self.dir)[0])
+            report.save(self.dir, report.report(self.dir)[0])
             for name in ("report.json", "report.md"):
                 text = (self.dir / name).read_text()
                 for value in KEY.required + KEY.decoys:

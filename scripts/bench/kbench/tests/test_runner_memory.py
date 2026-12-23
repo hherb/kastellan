@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from kbench import lifecycle, runner, score
+from kbench import lifecycle, report, runner
 from kbench.asking import RunError
 
 from .runs import MEMORY, SEEDED, RunCase
@@ -132,17 +132,17 @@ class MemoryTest(RunCase):
                    popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
         self.assertEqual([[body for _, body in rows] for rows in seen], [SEEDED] * 3)
         self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
-        self.assertEqual([n for n in score.report(self.dir)[0]["notices"] if "L1" in n], [])
+        self.assertEqual([n for n in report.report(self.dir)[0]["notices"] if "L1" in n], [])
 
     def test_a_clean_up_that_cannot_be_confirmed_is_noted_with_the_next_question(self):
         first, rest = self.fake_ask(insight="i"), self.fake_ask()
         self.go(fake=lambda argv, **kw: (first if not self.children else rest)(argv, **kw))
         self.assertEqual({name: r["l1_cleanup_confirmed"] for name, r in self.records().items()},
                          {"mail.one": True, "mail.two": False, "mail.three": True})
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual(reasons, [])
         self.assertIn("L1 clean-up before mail.two could not be confirmed", made["notices"])
-        self.assertIn("L1 clean-up before mail.two could not be confirmed", score.markdown(made))
+        self.assertIn("L1 clean-up before mail.two could not be confirmed", report.markdown(made))
 
 
 if __name__ == "__main__":
