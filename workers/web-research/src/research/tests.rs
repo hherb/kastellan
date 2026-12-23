@@ -1,4 +1,5 @@
 use super::*;
+use kastellan_worker_web_common::fetch::SearchOrigin;
 use kastellan_worker_web_common::http::RawResponse;
 use kastellan_worker_web_common::search_provider::DirectSearchProvider;
 use kastellan_worker_web_common::testing::{al, json_resp, ok_resp, policy, redirect_to, FakeGet, KeyedFakeGet};
@@ -50,7 +51,7 @@ fn happy_path_search_then_fetch_ranks_passages() {
             content_type: "text/plain; charset=utf-8".into(), body: page.as_bytes().to_vec() },
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap user namespaces", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap user namespaces", 3, 3).unwrap();
     assert_eq!(out.sources.len(), 1);
     assert_eq!(out.sources[0].url, "https://docs.example.org/bwrap");
     assert!(!out.sources[0].passages.is_empty());
@@ -67,7 +68,7 @@ fn off_allowlist_hit_is_recorded_not_fetched() {
     let s = direct_json(&search_json(&[("Evil", "https://evil.test/x")]));
     let t = FakeGet::new(vec![]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "q term", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "q term", 3, 3).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.unfetched.len(), 1);
     assert_eq!(out.unfetched[0].reason, "off-allowlist");
@@ -81,7 +82,9 @@ fn a_local_hit_is_a_source_only_when_its_endpoint_is_declared() {
         let s = direct_json(&search_json(&[("KB", url)]));
         let t = FakeGet::new(vec![ok_resp("bwrap namespaces local fact")]);
         let p = policy(&[], locals);
-        let out = research(&s, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+        // The search is local here; what a public search may do with such a hit
+        // is the next test.
+        let out = research(&s, SearchOrigin::Local, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
         (out, t.calls())
     };
 
@@ -100,6 +103,29 @@ fn a_local_hit_is_a_source_only_when_its_endpoint_is_declared() {
 }
 
 #[test]
+fn a_local_hit_from_a_public_search_is_unfetched_and_never_requested() {
+    // A public search engine reports whatever URL a page it indexed carries, so
+    // it must not be able to send the worker to a path on a local service.
+    let local = "http://[::1]:18712/admin?drop=1";
+    let s = direct_json(&search_json(&[("Planted", local), ("Doc", "https://docs.example.org/a")]));
+    // Only the public page is served: a request for the local hit would find
+    // the fake transport's queue used up and show as a second call.
+    let t = FakeGet::new(vec![ok_resp("bwrap namespaces public fact")]);
+    let p = policy(&["docs.example.org"], &["[::1]:18712"]);
+    let out = research(&s, SearchOrigin::Public, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+
+    assert_eq!(out.sources.len(), 1);
+    assert_eq!(out.sources[0].url, "https://docs.example.org/a");
+    assert_eq!(out.unfetched.len(), 1);
+    assert_eq!(out.unfetched[0].url, local);
+    assert_eq!(
+        out.unfetched[0].reason,
+        "refused: local endpoint [::1]:18712 named by a search that is not a declared local endpoint"
+    );
+    assert_eq!(t.calls(), 1);
+}
+
+#[test]
 fn a_public_hit_redirecting_to_a_local_endpoint_is_unfetched_with_its_reason() {
     let url = "https://docs.example.org/a";
     let s = direct_json(&search_json(&[("A", url)]));
@@ -108,7 +134,7 @@ fn a_public_hit_redirecting_to_a_local_endpoint_is_unfetched_with_its_reason() {
         ok_resp("bwrap namespaces local fact"),
     ]);
     let p = policy(&["docs.example.org"], &["127.0.0.1:18711"]);
-    let out = research(&s, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &p, None, "bwrap namespaces", 3, 3).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.unfetched.len(), 1);
     assert_eq!(out.unfetched[0].url, url);
@@ -142,7 +168,7 @@ fn a_refused_hit_on_an_allowlisted_host_keeps_its_specific_reason() {
         ]));
         let t = FakeGet::new(vec![]);
         let p = policy(&["docs.example.org"], locals);
-        let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+        let out = research(&s, SearchOrigin::Public, &t, &p, None, "q term", 3, 3).unwrap();
         let reasons: Vec<&str> = out.unfetched.iter().map(|u| u.reason.as_str()).collect();
         assert_eq!(reasons, vec![
             scheme,
@@ -175,7 +201,7 @@ fn a_refused_redirect_reason_mentions_local_endpoints_only_when_one_is_declared(
         let s = direct_json(&search_json(&[("A", "https://docs.example.org/a")]));
         let t = FakeGet::new(vec![redirect_to(target)]);
         let p = policy(&["docs.example.org"], locals);
-        let out = research(&s, &t, &p, None, "q term", 3, 3).unwrap();
+        let out = research(&s, SearchOrigin::Public, &t, &p, None, "q term", 3, 3).unwrap();
         assert_eq!(out.unfetched.len(), 1, "{target} {locals:?}");
         assert_eq!(out.unfetched[0].reason, reason, "{target} {locals:?}");
         assert_eq!(t.calls(), 1);
@@ -196,7 +222,7 @@ fn one_fetch_failure_is_recorded_others_returned() {
         ("https://docs.example.org/b", redirect_to("https://docs.example.org/b")),
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
     assert_eq!(out.sources.len(), 1, "A should succeed");
     assert_eq!(out.sources[0].url, "https://docs.example.org/a");
     assert_eq!(out.unfetched.len(), 1, "B should be recorded as failed");
@@ -212,7 +238,7 @@ fn non_2xx_fetch_is_recorded_not_a_source() {
             content_type: "text/plain".into(), body: b"not found".to_vec() },
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.unfetched.len(), 1);
     assert_eq!(out.unfetched[0].reason, "fetch-failed: status 404");
@@ -227,7 +253,7 @@ fn fetched_page_with_no_relevant_passages_is_recorded_not_a_source() {
         ok_resp("completely unrelated cooking recipe content"),
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap namespaces sandbox", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap namespaces sandbox", 3, 3).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.unfetched.len(), 1);
     assert_eq!(out.unfetched[0].reason, "no-relevant-passages");
@@ -249,7 +275,7 @@ fn max_sources_caps_result_not_fetches() {
         ("https://docs.example.org/c", ok_resp("bwrap namespaces three")),
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap namespaces", 2, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 2, 3).unwrap();
     assert_eq!(out.sources.len(), 2);
     let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
     assert_eq!(urls, vec!["https://docs.example.org/a", "https://docs.example.org/b"]);
@@ -272,7 +298,7 @@ fn parallel_fetch_returns_rank_ordered_sources() {
         ("https://docs.example.org/c", ok_resp("bwrap namespaces charlie content")),
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&sp, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&sp, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
     let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
     assert_eq!(urls, vec![
         "https://docs.example.org/a",
@@ -298,7 +324,7 @@ fn mid_list_fetch_failure_still_surfaces_later_successes() {
         ("https://docs.example.org/c", ok_resp("bwrap namespaces charlie")),
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&sp, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&sp, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
     let urls: Vec<&str> = out.sources.iter().map(|s| s.url.as_str()).collect();
     assert_eq!(urls, vec!["https://docs.example.org/a", "https://docs.example.org/c"]);
     assert_eq!(out.unfetched.len(), 1);
@@ -326,7 +352,7 @@ fn parallel_result_is_deterministic() {
             ("https://docs.example.org/b", ok_resp("bwrap namespaces bravo")),
             ("https://docs.example.org/c", ok_resp("bwrap namespaces charlie")),
         ]);
-        let out = research(&sp, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
+        let out = research(&sp, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 3).unwrap();
         let urls: Vec<String> = out.sources.iter().map(|s| s.url.clone()).collect();
         match &seen {
             None => seen = Some(urls),
@@ -340,7 +366,7 @@ fn empty_query_is_error() {
     let s = direct(vec![]); // never called: empty query returns early
     let t = FakeGet::new(vec![]);
     let a = policy(&["searx.example.org"], &[]);
-    let err = research(&s, &t, &a, None, "   ", 3, 3).unwrap_err();
+    let err = research(&s, SearchOrigin::Public, &t, &a, None, "   ", 3, 3).unwrap_err();
     assert!(matches!(err, ResearchError::EmptyQuery));
 }
 
@@ -351,7 +377,7 @@ fn search_failure_is_error() {
         content_type: "text/plain".into(), body: Vec::new() }]);
     let t = FakeGet::new(vec![]);
     let a = policy(&["searx.example.org"], &[]);
-    let err = research(&s, &t, &a, None, "q term", 3, 3).unwrap_err();
+    let err = research(&s, SearchOrigin::Public, &t, &a, None, "q term", 3, 3).unwrap_err();
     assert!(matches!(err, ResearchError::Search(_)));
 }
 
@@ -365,7 +391,7 @@ fn max_passages_truncates_per_source() {
             body: page.into_bytes() },
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
-    let out = research(&s, &t, &a, None, "bwrap namespaces", 3, 2).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, None, "bwrap namespaces", 3, 2).unwrap();
     assert_eq!(out.sources[0].passages.len(), 2, "capped at max_passages");
 }
 
@@ -390,7 +416,7 @@ fn hybrid_surfaces_paraphrase_passage_bm25_misses() {
         ("Containers isolate processes from the host.", vec![1.0_f32, 0.05]),
         ("unrelated filler line.", vec![0.0_f32, 1.0]),
     ]);
-    let out = research(&s, &t, &a, Some(&emb), query, 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, Some(&emb), query, 3, 3).unwrap();
     assert!(matches!(out.ranking, RankMode::Hybrid));
     assert!(out.embed_note.is_none());
     assert_eq!(out.sources.len(), 1);
@@ -450,7 +476,7 @@ fn query_embed_failure_degrades_whole_call_to_lexical_and_is_fail_fast() {
     ]);
     let a = policy(&["searx.example.org", "docs.example.org"], &[]);
     let emb = FakeEmbedder::failing();
-    let out = research(&s, &t, &a, Some(&emb), "bwrap namespaces", 3, 3).unwrap();
+    let out = research(&s, SearchOrigin::Public, &t, &a, Some(&emb), "bwrap namespaces", 3, 3).unwrap();
     assert!(matches!(out.ranking, RankMode::Lexical));
     assert!(out.embed_note.is_some(), "degrade must be signalled");
     assert_eq!(out.sources.len(), 1, "lexical still ranks the page");

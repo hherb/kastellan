@@ -4,8 +4,9 @@
 //! Flow: reject empty query → run the configured [`SearchProvider`] (direct
 //! SearxNG endpoint, or the trusted search-broker UDS with zero worker search
 //! egress) → fetch every
-//! allowlisted hit (an "allowlisted" hit is one `check_hop` grants: an https:443
-//! allowlisted host or a declared local endpoint) concurrently in bounded waves (`fetch_candidates`,
+//! allowlisted hit (an "allowlisted" hit is one `check_hit` grants: an https:443
+//! allowlisted host, or a declared local endpoint when the search itself ran on a
+//! declared local endpoint) concurrently in bounded waves (`fetch_candidates`,
 //! `MAX_CONCURRENT_FETCHES`) → classify + rank the fetched pages in rank order.
 //! On a 2xx that yields at least one relevant passage the page becomes a source;
 //! any other outcome (off-allowlist, transport/redirect failure, non-2xx status,
@@ -24,7 +25,9 @@ use std::collections::HashMap;
 use url::Url;
 
 use kastellan_worker_web_common::extract::extract;
-use kastellan_worker_web_common::fetch::{check_hop, drive, FetchError, FetchPolicy};
+use kastellan_worker_web_common::fetch::{
+    check_hit, drive, FetchError, FetchPolicy, HitDenied, SearchOrigin,
+};
 use kastellan_worker_web_common::http::HttpGet;
 use kastellan_worker_web_common::parse::Hit;
 use kastellan_worker_web_common::search::SearchError;
@@ -197,20 +200,30 @@ struct FetchedPage {
 /// May this hit be fetched under `policy`? (Shared by the candidate filter and
 /// the classify walk so the two can never drift — a hit fetched in phase 1 must be
 /// the same set the classify phase expects.)
-fn hit_allowed(policy: &FetchPolicy, hit: &Hit) -> bool {
-    Url::parse(&hit.url).is_ok_and(|url| check_hop(policy, &url).is_ok())
+fn hit_allowed(policy: &FetchPolicy, origin: SearchOrigin, hit: &Hit) -> bool {
+    Url::parse(&hit.url).is_ok_and(|url| check_hit(policy, origin, &url).is_ok())
 }
 
-/// The `unfetched` reason for a hit [`hit_allowed`] rejected. A host off the
+/// The `unfetched` reason for a hit [`hit_allowed`] rejected. A local endpoint
+/// named by a search that is not local says so, with the endpoint. A host off the
 /// allowlist (or no usable host) is `off-allowlist`; an allowlisted host refused
 /// for its scheme, port or credentials keeps that specific reason.
-fn refused_hit_reason(policy: &FetchPolicy, hit: &Hit) -> String {
-    Url::parse(&hit.url)
-        .ok()
-        .filter(|url| url.host_str().is_some_and(|h| policy.allowlist.is_allowed(h)))
-        .and_then(|url| check_hop(policy, &url).err())
-        .map(|denied| short_fetch_reason(&denied.into(), !policy.local.is_empty()))
-        .unwrap_or_else(|| "off-allowlist".to_string())
+fn refused_hit_reason(policy: &FetchPolicy, origin: SearchOrigin, hit: &Hit) -> String {
+    let Ok(url) = Url::parse(&hit.url) else {
+        return "off-allowlist".to_string();
+    };
+    match check_hit(policy, origin, &url) {
+        Err(HitDenied::LocalFromPublicSearch(endpoint)) => format!(
+            "refused: local endpoint {endpoint} named by a search that is not a declared \
+             local endpoint"
+        ),
+        Err(HitDenied::Hop(denied))
+            if url.host_str().is_some_and(|h| policy.allowlist.is_allowed(h)) =>
+        {
+            short_fetch_reason(&denied.into(), !policy.local.is_empty())
+        }
+        Err(HitDenied::Hop(_)) | Ok(_) => "off-allowlist".to_string(),
+    }
 }
 
 /// Phase 1: fetch one allowlisted hit and chunk it into passages. `Err(reason)` on
@@ -295,8 +308,17 @@ fn rank_fetched_page(
 }
 
 /// Run the research pass. See the module doc for the flow.
+///
+/// `origin` says where `search` runs: a hit that names a declared local endpoint
+/// is fetched only for a [`SearchOrigin::Local`] search (see `check_hit`).
+// One argument over clippy's limit of seven. They are the handler's four parts
+// and the call's three parameters, plus the origin, which belongs to the search
+// provider but cannot live on its trait: `web-search` shares that trait and has
+// no local endpoints.
+#[allow(clippy::too_many_arguments)]
 pub fn research<T: HttpGet>(
     search: &dyn SearchProvider,
+    origin: SearchOrigin,
     transport: &T,
     policy: &FetchPolicy,
     embedder: Option<&dyn Embedder>,
@@ -344,7 +366,7 @@ pub fn research<T: HttpGet>(
     let candidates: Vec<(usize, &Hit)> = hits
         .iter()
         .enumerate()
-        .filter(|(_, hit)| hit_allowed(policy, hit))
+        .filter(|(_, hit)| hit_allowed(policy, origin, hit))
         .collect();
     let fetched = fetch_candidates(transport, policy, &candidates);
 
@@ -356,12 +378,12 @@ pub fn research<T: HttpGet>(
         if sources.len() >= max_sources {
             break;
         }
-        if !hit_allowed(policy, hit) {
+        if !hit_allowed(policy, origin, hit) {
             unfetched.push(UnfetchedSource {
                 url: hit.url.clone(),
                 title: hit.title.clone(),
                 snippet: hit.snippet.clone(),
-                reason: refused_hit_reason(policy, hit),
+                reason: refused_hit_reason(policy, origin, hit),
             });
             continue;
         }

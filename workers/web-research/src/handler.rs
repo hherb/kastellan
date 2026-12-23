@@ -18,7 +18,7 @@ use url::Url;
 
 use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
-use kastellan_worker_web_common::fetch::FetchPolicy;
+use kastellan_worker_web_common::fetch::{search_origin, FetchPolicy, SearchOrigin};
 use kastellan_worker_web_common::http::{make_get, HttpGet};
 use kastellan_worker_web_common::search::validate_endpoint;
 use kastellan_worker_web_common::search_provider::{
@@ -88,11 +88,18 @@ fn outcome_to_json(query: &str, out: ResearchOutcome) -> serde_json::Value {
     obj
 }
 
+/// A search that goes through the search-broker counts as public: the broker
+/// holds the endpoint and the worker cannot see whether it is a declared local
+/// one. So a brokered search never licenses a fetch from a local endpoint.
+const BROKERED_SEARCH_ORIGIN: SearchOrigin = SearchOrigin::Public;
+
 /// The worker handler, generic over the fetch transport so tests inject a fake.
 /// The search source is held behind the [`SearchProvider`] trait object so the
 /// direct-endpoint path and the broker path are interchangeable.
 pub struct WebResearchHandler<T: HttpGet> {
     search: Box<dyn SearchProvider>,
+    /// Where `search` runs; decides whether a hit on a local endpoint is fetched.
+    search_origin: SearchOrigin,
     policy: FetchPolicy,
     transport: T,
     embedder: Option<Box<dyn Embedder>>,
@@ -120,19 +127,24 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
         // the operator allowlist and fails closed (#428) if off-allowlist.
         let search_broker_uds = std::env::var("KASTELLAN_SEARCH_BROKER_UDS").ok();
         let endpoint_raw = std::env::var("KASTELLAN_WEB_RESEARCH_ENDPOINT").ok();
-        let search: Box<dyn SearchProvider> =
+        let (search, search_origin): (Box<dyn SearchProvider>, SearchOrigin) =
             match choose_search_provider(search_broker_uds.as_deref(), endpoint_raw.as_deref()) {
-                SearchProviderChoice::Broker { uds } => {
-                    Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds)))
-                }
+                SearchProviderChoice::Broker { uds } => (
+                    Box::new(BrokeredSearchProvider::new(std::path::PathBuf::from(uds))),
+                    BROKERED_SEARCH_ORIGIN,
+                ),
                 SearchProviderChoice::Endpoint { endpoint } => {
                     let url = validate_endpoint(endpoint, &policy.allowlist)
                         .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
+                    let origin = search_origin(&policy, &url);
                     // HostAllowlist is not Clone: parse the JSON a second time for
                     // the provider's own copy (startup-only cost).
                     let search_allowlist = HostAllowlist::from_env_json(&allow_raw)?;
                     let search_transport = make_get("kastellan-web-research/0")?;
-                    Box::new(DirectSearchProvider::new(url, search_allowlist, search_transport))
+                    (
+                        Box::new(DirectSearchProvider::new(url, search_allowlist, search_transport)),
+                        origin,
+                    )
                 }
                 SearchProviderChoice::None => anyhow::bail!(
                     "web-research: neither KASTELLAN_SEARCH_BROKER_UDS nor \
@@ -164,14 +176,19 @@ impl WebResearchHandler<Box<dyn HttpGet>> {
                 }
                 EmbedderChoice::None => None,
             };
-        Ok(Self { search, policy, transport, embedder })
+        Ok(Self { search, search_origin, policy, transport, embedder })
     }
 }
 
 impl<T: HttpGet> WebResearchHandler<T> {
     #[cfg(test)]
-    fn with_parts(search: Box<dyn SearchProvider>, policy: FetchPolicy, transport: T) -> Self {
-        Self { search, policy, transport, embedder: None }
+    fn with_parts(
+        search: Box<dyn SearchProvider>,
+        search_origin: SearchOrigin,
+        policy: FetchPolicy,
+        transport: T,
+    ) -> Self {
+        Self { search, search_origin, policy, transport, embedder: None }
     }
 }
 
@@ -188,7 +205,7 @@ impl<T: HttpGet> Handler for WebResearchHandler<T> {
         let max_passages = p.max_passages.unwrap_or(DEFAULT_MAX_PASSAGES);
 
         let out = research(
-            &*self.search, &self.transport, &self.policy,
+            &*self.search, self.search_origin, &self.transport, &self.policy,
             self.embedder.as_deref(), &p.query, max_sources, max_passages,
         ).map_err(research_err_to_rpc)?;
 
@@ -216,6 +233,7 @@ mod tests {
                 al(&["searx.example.org", "docs.example.org"]),
                 FakeGet::new(search_responses),
             )),
+            SearchOrigin::Public,
             policy(&["searx.example.org", "docs.example.org"], &[]),
             FakeGet::new(page_responses),
         )
@@ -363,6 +381,7 @@ mod tests {
         let page = "bwrap creates user namespaces for sandboxing workers.";
         let mut h = WebResearchHandler::with_parts(
             Box::new(BrokeredSearchProvider::new(sock)),
+            BROKERED_SEARCH_ORIGIN,
             policy(&["searx.example.org", "docs.example.org"], &[]),
             FakeGet::new(vec![RawResponse {
                 status: 200,
@@ -374,6 +393,34 @@ mod tests {
         let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
         assert_eq!(out["sources_fetched"], 1);
         assert_eq!(out["sources"][0]["url"], "https://docs.example.org/bwrap");
+        broker.join().unwrap();
+    }
+
+    #[test]
+    fn a_brokered_search_is_public() {
+        // The broker's endpoint is out of the worker's sight, so a hit of its
+        // that names a declared local endpoint is listed and not fetched.
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("search.sock");
+        let broker = stub_broker(
+            sock.clone(),
+            r#"{"jsonrpc":"2.0","id":1,"result":{"results":[{"title":"KB","url":"http://[::1]:18712/a","snippet":"c","engine":"e"}]}}"#.to_string(),
+        );
+        let pages = FakeGet::new(vec![]);
+        let mut h = WebResearchHandler::with_parts(
+            Box::new(BrokeredSearchProvider::new(sock)),
+            BROKERED_SEARCH_ORIGIN,
+            policy(&[], &["[::1]:18712"]),
+            pages,
+        );
+        let out = h.call("web.research", json!({"query": "bwrap user namespaces"})).unwrap();
+        assert_eq!(out["sources_fetched"], 0);
+        assert_eq!(out["unfetched"][0]["url"], "http://[::1]:18712/a");
+        assert_eq!(
+            out["unfetched"][0]["reason"],
+            "refused: local endpoint [::1]:18712 named by a search that is not a declared local endpoint"
+        );
+        assert_eq!(h.transport.calls(), 0);
         broker.join().unwrap();
     }
 }

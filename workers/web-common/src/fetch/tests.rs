@@ -251,3 +251,62 @@ fn a_local_start_does_not_license_a_later_public_to_local_redirect() {
     assert!(matches!(e, FetchError::LocalFromPublic(ref target) if target == "127.0.0.1:18711"));
     assert_eq!(t.calls(), 2);
 }
+
+fn hit(p: &FetchPolicy, origin: SearchOrigin, u: &str) -> Result<HopKind, HitDenied> {
+    check_hit(p, origin, &Url::parse(u).unwrap())
+}
+
+#[test]
+fn a_local_hit_is_allowed_only_from_a_local_search() {
+    let p = policy(&[], &["[::1]:18712"]);
+    assert_eq!(hit(&p, SearchOrigin::Local, "http://[::1]:18712/a").unwrap(), HopKind::Local);
+    let denied = hit(&p, SearchOrigin::Public, "http://[::1]:18712/a").unwrap_err();
+    assert!(
+        matches!(&denied, HitDenied::LocalFromPublicSearch(ep) if ep == "[::1]:18712"),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn a_public_hit_is_judged_by_check_hop_whatever_the_search() {
+    let p = policy(&["docs.example.org"], &["[::1]:18712"]);
+    for origin in [SearchOrigin::Public, SearchOrigin::Local] {
+        assert_eq!(hit(&p, origin, "https://docs.example.org/a").unwrap(), HopKind::Public);
+        let denied = hit(&p, origin, "https://evil.test/a").unwrap_err();
+        assert!(
+            matches!(&denied, HitDenied::Hop(HopDenied::HostDenied(h)) if h == "evil.test"),
+            "{origin:?}: {denied:?}"
+        );
+    }
+}
+
+#[test]
+fn another_spelling_of_the_local_endpoint_is_still_local() {
+    // A public search must not get a local fetch by writing the address or the
+    // scheme another way: the URL parser gives both one form.
+    let p = policy(&[], &["[::1]:18712"]);
+    for url in ["http://[0:0:0:0:0:0:0:1]:18712/x", "HTTP://[::1]:18712/x"] {
+        let denied = hit(&p, SearchOrigin::Public, url).unwrap_err();
+        assert!(
+            matches!(&denied, HitDenied::LocalFromPublicSearch(ep) if ep == "[::1]:18712"),
+            "{url}: {denied:?}"
+        );
+    }
+    let denied = hit(&p, SearchOrigin::Public, "http://u:p@[::1]:18712/x").unwrap_err();
+    assert!(matches!(denied, HitDenied::Hop(HopDenied::Userinfo)), "{denied:?}");
+}
+
+#[test]
+fn a_search_endpoint_is_local_only_as_plain_http_to_a_declared_address() {
+    let p = policy(&["searx.example.org", "[::1]", "127.0.0.1"], &["[::1]:18712"]);
+    let origin = |u: &str| search_origin(&p, &Url::parse(u).unwrap());
+    assert_eq!(origin("http://[::1]:18712/search"), SearchOrigin::Local);
+    for public in [
+        "http://[::1]:18713/search",    // another port of the same address
+        "https://[::1]:18712/search",   // the declaration grants plain http only
+        "http://127.0.0.1:8888/search", // a loopback SearXNG that searches the public web
+        "https://searx.example.org/search",
+    ] {
+        assert_eq!(origin(public), SearchOrigin::Public, "{public}");
+    }
+}

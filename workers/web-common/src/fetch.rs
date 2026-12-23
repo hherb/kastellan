@@ -158,6 +158,70 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<HopKind, HopDenied> 
     Ok(HopKind::Public)
 }
 
+/// Where a search's hits came from: the kind of endpoint that answered it.
+///
+/// A search engine reports whatever URLs the pages it indexed chose to carry.
+/// A public one can therefore be made to return a hit that names a declared
+/// local endpoint, at any path and query. So hits are judged by where the
+/// search itself ran ([`check_hit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchOrigin {
+    /// Anything that is not [`SearchOrigin::Local`]: an `https` search service,
+    /// a loopback SearXNG the operator did not declare (it searches the public
+    /// web), or the search-broker, whose endpoint the worker cannot see.
+    Public,
+    /// The search endpoint is itself a declared local endpoint, reached over
+    /// plain `http`: the operator named that service as one the agent may read.
+    Local,
+}
+
+/// The origin of a direct search endpoint: [`SearchOrigin::Local`] exactly when
+/// [`check_hop`] accepts its URL as a declared local endpoint. An `https` URL to
+/// the same address, another port of it, or an address that is only on the host
+/// allowlist are all [`SearchOrigin::Public`].
+pub fn search_origin(policy: &FetchPolicy, endpoint: &Url) -> SearchOrigin {
+    match check_hop(policy, endpoint) {
+        Ok(HopKind::Local) => SearchOrigin::Local,
+        Ok(HopKind::Public) | Err(_) => SearchOrigin::Public,
+    }
+}
+
+/// Why a search hit is not fetched.
+#[derive(Debug)]
+pub enum HitDenied {
+    /// [`check_hop`] refuses the URL on its own shape.
+    Hop(HopDenied),
+    /// The hit names a declared local endpoint (given here as `host:port`), but
+    /// the search that returned it was not local. The endpoint is not requested.
+    LocalFromPublicSearch(String),
+}
+
+/// Decide whether a search hit may be fetched. It is [`check_hop`] plus one rule:
+/// a hit that names a declared local endpoint is accepted only from a
+/// [`SearchOrigin::Local`] search.
+///
+/// This is the search-side twin of the redirect rule in [`drive`]
+/// ([`FetchError::LocalFromPublic`]). Both keep a public source from choosing
+/// the path and query sent to a local service; a local endpoint is reached from
+/// the first URL of a fetch, or on the word of another local endpoint.
+///
+/// The hit is matched on the address its URL parsed to, so writing `::1` in
+/// full or the scheme in capitals changes nothing.
+pub fn check_hit(
+    policy: &FetchPolicy,
+    origin: SearchOrigin,
+    url: &Url,
+) -> Result<HopKind, HitDenied> {
+    let kind = check_hop(policy, url).map_err(HitDenied::Hop)?;
+    if kind == HopKind::Local && origin == SearchOrigin::Public {
+        // An accepted local hop always has a host and a port.
+        let host = url.host_str().unwrap_or_default();
+        let port = url.port_or_known_default().unwrap_or_default();
+        return Err(HitDenied::LocalFromPublicSearch(format!("{host}:{port}")));
+    }
+    Ok(kind)
+}
+
 /// Follow redirects from `start`, applying [`check_hop`] to every hop before it
 /// is requested, up to [`MAX_REDIRECTS`]. Returns the terminal (non-3xx)
 /// response.
