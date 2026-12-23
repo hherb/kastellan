@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import errno
+import http.server
+import io
 import json
 import os
 import socket
@@ -11,12 +13,13 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stderr
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from unittest import mock
 
-from kbench import facts, instance, lifecycle, procs, web, webfacts, webfiller, websearch, webserver
+from kbench import __main__, facts, instance, lifecycle, procs, web, webfacts, webfiller, websearch, webserver
 from kbench import world as generated
 
 ANCHOR = date(2026, 12, 22)
@@ -272,6 +275,19 @@ class StartTest(unittest.TestCase):
                                     or self.children[-1])
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(self.end_children)
+
+    def end_children(self):
+        """Whatever a test did or failed to do, no server it started outlives it.
+
+        `stop` goes through the pidfile, which is the code under test: when that is broken (a failed
+        assertion, a mutant) it stops nothing, and a real server would stay on a host with a live agent.
+        So every child is also ended by its own handle.
+        """
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)
 
     def stop(self):
         said = procs.stop_pid(self.p, "web")
@@ -295,6 +311,51 @@ class StartTest(unittest.TestCase):
         log = (self.p.logs / "web.log").read_text(encoding="utf-8").splitlines()
         self.assertRegex(log[0], r"^serving \d+ pages at http://\[::1\]:{}$".format(self.port))
         self.assertIn("GET /{} 200".format(question.evidence[0]), log)
+
+    def test_another_server_on_the_port_is_not_taken_for_the_worlds(self):
+        """Between the pre-flight and the start lies a ten-minute mail import. If something else took the
+        port meanwhile, it answers and ours ends: `start` must say so and not hand out a foreign address."""
+        class Other(http.server.HTTPServer):
+            address_family = socket.AF_INET6
+
+        class Stranger(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        other = Other(("::1", self.port), Stranger)
+        thread = threading.Thread(target=other.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        self.assertTrue(lifecycle.answers("http://[::1]:{}/".format(self.port)))
+        with self.assertRaisesRegex(RuntimeError, "the web server ended with status [0-9]+; see .*web.log"):
+            webserver.start(self.p, self.world, self.port, dict(os.environ), lifecycle.answers)
+        self.assertIsNone(procs.running(self.p, "web"))
+
+    def test_a_server_of_an_earlier_start_in_the_log_does_not_count_for_this_one(self):
+        """The log is appended to. Only what this start's server wrote says that it serves."""
+        (self.p.logs).mkdir(parents=True, exist_ok=True)
+        log = self.p.logs / "web.log"
+        log.write_text("serving 273 pages at http://[::1]:{}\n".format(self.port), encoding="utf-8")
+        self.assertFalse(webserver.said_serving(log, log.stat().st_size, "http://[::1]:{}".format(self.port)))
+        self.assertTrue(webserver.said_serving(log, 0, "http://[::1]:{}".format(self.port)))
+        self.assertFalse(webserver.said_serving(log, 0, "http://[::1]:{}".format(self.port + 1)))
+        self.assertFalse(webserver.said_serving(self.p.logs / "none.log", 0, "http://[::1]:1"))
+
+    def test_serve_web_refuses_a_port_that_is_none(self):
+        """Not a traceback from the socket, and not port 0, which would serve somewhere and print `:0`."""
+        for bad in ("-1", "0", "70000"):
+            said = io.StringIO()
+            with redirect_stderr(said):
+                code = __main__.main(["serve-web", "--world", str(self.world), "--port", bad])
+            self.assertNotEqual(code, 0, bad)
+            self.assertIn("--port {} is not a port from 1 to 65535".format(bad), said.getvalue())
 
     def test_a_world_without_its_pages_ends_the_server_and_start_says_where_to_look(self):
         (self.world / "web" / "pages.json").unlink()

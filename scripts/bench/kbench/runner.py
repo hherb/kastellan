@@ -228,7 +228,7 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         "exit_code": child.returncode, "seconds": round(seconds, 3),
         # The planner's only: what a tool's worker asks the model, the sifting for one, is not in it.
         "planner_calls": end.get("total_llm_calls"), "dispatch_calls": end.get("total_dispatch_calls"),
-        "tool_calls": audit.tool_calls(rows),
+        "tool_calls": audit.tool_calls(rows), "failed_tool_calls": audit.failed_tool_calls(rows),
     }
 
 
@@ -300,17 +300,20 @@ def new_run_dir(runs: Path, size: str, seed: int, clock=time.time) -> Path:
     return runs / "{}-{}-s{}".format(stamp, size, seed)
 
 
-def resumable(runs: Path, world_key: str, size: str, split: str) -> Path:
-    """The newest run of the same world, size and split."""
+def resumable(runs: Path, world_key: str, size: str, split: str, skills: Optional[Sequence[str]] = None) -> Path:
+    """The newest run of the same world, size, split and skills, so that a run of one skill alone stays
+    within reach after a run of another. A run from before skills were named asked about what it demanded."""
+    wanted = list(skills_of(size, skills))
     for run_dir in reversed(run_dirs(runs)):
         try:
             found = json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if [found.get(name) for name in ("world_key", "size", "split")] == [world_key, size, split]:
+        asked = found.get("skills", list(found.get("demanded") or wanted))
+        if [found.get(name) for name in ("world_key", "size", "split")] + [asked] == [world_key, size, split, wanted]:
             return run_dir
-    raise lifecycle.Refused("there is no run of world {}, size {}, split {} to resume in {}".format(
-        world_key, size, split, runs))
+    raise lifecycle.Refused("there is no run of world {}, size {}, split {} and skills {} to resume in {}".format(
+        world_key, size, split, ", ".join(wanted), runs))
 
 
 def _questions_sha256(world_dir: Path) -> str:
@@ -399,6 +402,11 @@ def check_ready(p: instance.Paths, world_dir: Path, size: str, split: str, env: 
         pass
 
 
+# The servers behind the skills: pidfile, two names for a message, log. With one gone, every call fails.
+_SERVERS = (("serve", "mail server", "the mail server", "localmail.log"),
+            ("web", "web server", "the world's web server", "web.log"))
+
+
 def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]) -> str:
     """The instance's marker, once it is certain that this is still the instance `up` recorded."""
     pid = running(p, "daemon")
@@ -408,6 +416,11 @@ def _checked_marker(p: instance.Paths, found: dict, call, env: Mapping[str, str]
         raise RunError("another daemon runs now (pid {}, not {})".format(pid, found["pids"]["daemon"]))
     if found.get("tap") and running(p, "tap") is None:
         raise RunError("the recording proxy does not run; see {}".format(p.logs / "tap.log"))
+    for name, kind, what, log in _SERVERS:
+        recorded, pid = found["pids"].get(name), running(p, name)
+        if recorded is not None and pid != recorded:  # None: an instance file from before `up` recorded it
+            raise RunError("{} does not run; see {}".format(what, p.logs / log) if pid is None else
+                           "another {} runs now (pid {}, not {})".format(kind, pid, recorded))
     marker = instance.marker(p, call, env)
     if marker != found["world_key"]:
         raise RunError("the instance holds the world {}, not {}".format(marker, found["world_key"]))

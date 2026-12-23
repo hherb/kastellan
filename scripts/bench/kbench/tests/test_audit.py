@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kbench.audit import finalize_of, max_id, rows_after, tool_calls, unsettled
+from kbench.audit import failed_tool_calls, finalize_of, max_id, rows_after, tool_calls, unsettled
 
 
 def row(number, action="x", actor="core", **payload):
@@ -44,6 +44,17 @@ class AuditTest(unittest.TestCase):
                 row(3, "web.fetch", "tool:web-fetch"), row(4, "mail.search", "cli"),
                 row(5, "egress.allowed", "egress_proxy")]
         self.assertEqual(tool_calls(rows), {"mail.search": 2, "web.fetch": 1})
+
+    def test_failed_tool_calls_counts_the_tool_rows_that_carry_an_error(self):
+        """The daemon writes a tool's row for a call that failed too, with `err` in the place of `result`."""
+        rows = [row(1, "web.fetch", "tool:web-fetch", err="connection refused", ms=3),
+                row(2, "web.fetch", "tool:web-fetch", result={"status": 200}, ms=3),
+                row(3, "web.search", "tool:web-search", err=""),
+                row(4, "plan.formulate_failed", "agent", err="not a tool's row"),
+                {"id": 5, "actor": "tool:mail", "action": "mail.search", "payload": None, "ts": "t"}]
+        self.assertEqual(failed_tool_calls(rows), {"web.fetch": 1, "web.search": 1})
+        self.assertEqual(tool_calls(rows), {"web.fetch": 2, "web.search": 1, "mail.search": 1})
+        self.assertEqual(failed_tool_calls([]), {})
 
     def test_a_half_written_last_line_is_ignored(self):
         with open(str(self.d / "audit-2026-12-23.jsonl"), "a") as log:

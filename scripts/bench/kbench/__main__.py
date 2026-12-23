@@ -88,7 +88,7 @@ def _run(args: argparse.Namespace) -> int:
     found = runner.read_instance(p)
     world_dir = Path(found["world_dir"])
     if args.resume:
-        run_dir = runner.resumable(runs, found["world_key"], args.size, args.split)
+        run_dir = runner.resumable(runs, found["world_key"], args.size, args.split, args.skill)
     else:
         seed = json.loads((world_dir / "manifest.json").read_text(encoding="utf-8"))["seed"]
         run_dir = runner.new_run_dir(runs, args.size, seed)
@@ -168,6 +168,8 @@ def _status(args: argparse.Namespace) -> int:
 
 def _serve_web(args: argparse.Namespace) -> int:
     """Serve a world's web until stopped. `up` starts this; by hand it is for looking at a world."""
+    if not 1 <= args.port <= 65535:  # 0 would serve on some port and say `:0`; the socket's own error is a traceback
+        raise lifecycle.Refused("--port {} is not a port from 1 to 65535".format(args.port))
     problems = world.verify(args.world)
     if problems:
         raise lifecycle.Refused("{} is not a sound world: {}".format(args.world, " ".join(problems)))

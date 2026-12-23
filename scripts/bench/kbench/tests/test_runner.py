@@ -192,7 +192,8 @@ class AskTest(Case):
         self.audit("mail.search", "tool:mail")  # an earlier question's
         self.assertEqual(self.ask(self.fake_ask()), {
             "question_id": Q.id, "task_id": 7, "state": "completed", "answer": "AUD 1,284.37\n", "exit_code": 0,
-            "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1}})
+            "seconds": 0.0, "planner_calls": 3, "dispatch_calls": 1, "tool_calls": {"mail.search": 1},
+            "failed_tool_calls": {}})
         self.assertEqual(self.children[0].text, Q.text)
         rows = [json.loads(line) for line in (self.tmp / "rows" / "mail.one.jsonl").read_text().splitlines()]
         self.assertEqual([row["id"] for row in rows], [2, 3, 4, 5])
@@ -799,6 +800,32 @@ class RunTest(Case):
         self.write_instance(tap=False)
         self.assertEqual(self.go(resume=True), 0)
 
+    def test_a_mail_or_web_server_that_is_gone_is_the_instances_failure(self):
+        """Without its server every call of a skill fails, and the answers would read as the model's."""
+        for name, said in (("web", "the world's web server does not run.*web.log"),
+                           ("serve", "the mail server does not run.*localmail.log")):
+            self.write_instance(pids={"daemon": 77, "tap": None, "web": 81, "serve": 82})
+            self.patch(runner, "running", lambda p, asked, gone=name: None if asked == gone else
+                       {"daemon": 77, "web": 81, "serve": 82}[asked])
+            with self.assertRaisesRegex(RunError, said):
+                self.go()
+            self.patch(runner, "running", lambda p, asked, other=name: 99 if asked == other else
+                       {"daemon": 77, "web": 81, "serve": 82}[asked])
+            with self.assertRaisesRegex(RunError, "another .* runs now \\(pid 99, not 8[12]\\)"):
+                self.go()
+        self.patch(runner, "running", lambda p, asked: {"daemon": 77, "web": 81, "serve": 82}[asked])
+        self.assertEqual(self.go(), 0)
+
+    def test_an_instance_file_from_before_there_was_a_web_server_is_not_asked_for_one(self):
+        self.write_instance(pids={"daemon": 77})
+        self.patch(runner, "running", lambda p, asked: 77 if asked == "daemon" else None)
+        self.assertEqual(self.go(), 0)
+
+    def test_a_record_counts_the_calls_that_failed(self):
+        self.go()
+        for record in self.records().values():
+            self.assertEqual(record["failed_tool_calls"], {})
+
     def test_a_tap_that_is_gone_is_the_instances_failure(self):
         self.write_instance(tap=True)
         self.patch(runner, "running", lambda p, name: None if name == "tap" else 77)
@@ -820,6 +847,45 @@ class RunTest(Case):
         self.assertEqual(runner.resumable(self.runs, "w", "all", "dev").name, "20261222T02-b")
         with self.assertRaisesRegex(lifecycle.Refused, "no run"):
             runner.resumable(self.runs, "w", "quick", "dev")
+
+    def test_resume_takes_the_newest_run_of_the_same_skills(self):
+        """A run of one skill alone stays within reach after a newer run of another skill."""
+        def write(name, **more):
+            (self.runs / name).mkdir(parents=True)
+            (self.runs / name / "run.json").write_text(
+                json.dumps(dict({"world_key": "w", "size": "quick", "split": "dev"}, **more)))
+
+        write("20261222T01-a", skills=["mail"], demanded={"mail": 3})
+        write("20261222T02-b", skills=["web"], demanded={"web": 3})
+        write("20261222T03-c", skills=["mail", "web"], demanded={"mail": 3, "web": 3})
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail"]).name, "20261222T01-a")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web"]).name, "20261222T02-b")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev").name, "20261222T03-c")
+        # The order in which the skills were named does not matter: the size's order is what a run records.
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web", "mail"]).name, "20261222T03-c")
+        # A run from before the skills were named asked about every skill it demanded questions of.
+        write("20261222T04-d", demanded={"mail": 3})
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["mail"]).name, "20261222T04-d")
+        self.assertEqual(runner.resumable(self.runs, "w", "quick", "dev", ["web"]).name, "20261222T02-b")
+        with self.assertRaisesRegex(lifecycle.Refused, "no run of world v, size quick, split dev and skills mail to"):
+            runner.resumable(self.runs, "v", "quick", "dev", ["mail"])
+
+    def test_resume_looks_for_a_run_of_the_skills_named(self):
+        """`run --resume --skill web` must find the web run, not the newest run of any skill."""
+        (self.p.worlds / WORLD).mkdir(parents=True, exist_ok=True)
+        (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(
+            {"world_key": WORLD, "world_dir": str(self.p.worlds / WORLD)}))
+        runs, calls = self.tmp / "runs2", []
+        for name, skills in (("20261222T01-quick-s5", ["web"]), ("20261222T02-quick-s5", ["mail"])):
+            (runs / name).mkdir(parents=True)
+            (runs / name / "run.json").write_text(json.dumps(
+                {"world_key": WORLD, "size": "quick", "split": "dev", "skills": skills}))
+        self.patch(os, "environ", dict(self.env, KBENCH_RUNS=str(runs)))
+        self.patch(runner, "run", lambda p, world_dir, run_dir, *rest, **more: calls.append(run_dir.name) or 0)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--resume", "--skill", "web"]), 0)
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--resume", "--skill", "mail"]), 0)
+        self.assertEqual(calls, ["20261222T01-quick-s5", "20261222T02-quick-s5"])
 
     def test_the_name_of_a_run(self):
         self.assertEqual(runner.new_run_dir(Path("/r"), "quick", 5, lambda: 86400).name,

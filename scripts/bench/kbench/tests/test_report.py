@@ -135,8 +135,11 @@ class ReportTest(unittest.TestCase):
             self.answer(1, "There is none.", tool_calls=calls)
             self.assertEqual(score.report(self.dir)[0]["questions"][0]["verdict"], wanted)
 
-    def with_web(self, calls, asked=("mail", "web")):
-        """The run with three web questions as well, each answered rightly after `calls`."""
+    def with_web(self, calls, asked=("mail", "web"), failed=None):
+        """The run with three web questions as well, each answered rightly after `calls`.
+
+        `failed` gives, question by question, how many of those calls failed; None is a record from before
+        that was counted."""
         mail = [q for q in json.loads((self.world / "questions.json").read_text()) if q["skill"] == "mail"]
         web = [dict(q, id="web.q{}".format(n), skill="web") for n, q in enumerate(mail, 1)]
         (self.world / "questions.json").write_text(json.dumps(mail + web))
@@ -147,7 +150,28 @@ class ReportTest(unittest.TestCase):
             record = {"question_id": "web.q{}".format(number), "task_id": 10 + number, "state": "completed",
                       "answer": "Marlow Pty Ltd, AUD 1,284.37", "exit_code": 0, "seconds": 1.0, "planner_calls": 2,
                       "dispatch_calls": 1, "tool_calls": called, "marker": WORLD}
+            if failed is not None:
+                record["failed_tool_calls"] = failed[number - 1]
             (self.dir / "answers" / "web.q{}.json".format(number)).write_text(json.dumps(record))
+
+    def test_web_calls_that_all_failed_do_not_show_that_the_tools_were_alive(self):
+        """A dead web server: every call is made, recorded and failed. The answers say nothing of the web."""
+        dead = "no web question was answered with a call to a web tool"
+        self.with_web([{"web.search": 1, "web.fetch": 1}] * 3, failed=[{"web.search": 1, "web.fetch": 1}] * 3)
+        self.assertIn(dead, self.reasons())
+        self.with_web([{"web.fetch": 2}, {}, {"mail.search": 1}], failed=[{"web.fetch": 2}, {}, {"mail.search": 1}])
+        self.assertIn(dead, self.reasons())
+        # One call that went through is enough, whatever else failed.
+        self.with_web([{"web.search": 1, "web.fetch": 3}, {}, {}], failed=[{"web.search": 1, "web.fetch": 2}, {}, {}])
+        self.assertEqual(self.reasons(), "")
+        # A mail call that failed takes nothing from a web call that did not.
+        self.with_web([{"web.fetch": 1, "mail.search": 1}, {}, {}], failed=[{"mail.search": 1}, {}, {}])
+        self.assertEqual(self.reasons(), "")
+        # A record from before failures were counted: every call counts, as it did.
+        self.with_web([{"web.fetch": 1}, {}, {}])
+        self.assertEqual(self.reasons(), "")
+        self.with_web([{"web.fetch": 1}, {}, {}], failed=[None, None, None])
+        self.assertEqual(self.reasons(), "")
 
     def test_there_is_a_row_for_each_skill_asked(self):
         self.with_web([{"web.search": 1, "web.fetch": 2}, {"web.research": 1}, {}])

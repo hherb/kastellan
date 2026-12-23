@@ -154,13 +154,37 @@ def check_port(port: int) -> Optional[str]:
     return None
 
 
+def said_serving(log: Path, start: int, base: str) -> bool:
+    """Whether a server wrote, after the first `start` bytes of the log, that it serves at `base`.
+
+    `serve` prints that line once it holds the port, so it is the proof that the server answering at
+    `base` is the one just launched and not something else that listens there. The log is appended to;
+    `start` (its size before the launch) leaves out the lines of earlier servers.
+    """
+    try:
+        with open(str(log), "rb") as found:
+            found.seek(start)
+            new = found.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    return any(line.startswith("serving ") and line.endswith(" at " + base) for line in new.splitlines())
+
+
 def start(p, world_dir: Path, port: int, base_env: Mapping[str, str], ready: Callable[[str], bool]) -> str:
     """Start a server for the world that outlives this process; returns the address it answers at.
 
     `p` is an `instance.Paths`; `ready` says whether an HTTP server answers at an address
     (`lifecycle.answers`). `procs.stop_pid(p, "web")` stops it. Its requests are logged in `logs/web.log`.
+
+    An answer at the address is not enough: `check_port` was asked long before (the mail import lies
+    between), and whatever took the port since would answer in the server's place while the server itself
+    ends. So the server must also have said that it serves (`said_serving`), and must still run.
     """
     log, base = p.logs / "web.log", base_url(port)
+    try:
+        before = log.stat().st_size
+    except OSError:
+        before = 0
     env = {name: base_env[name] for name in ("PATH", "HOME") if name in base_env}
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
     # The same command a person would type, so that what `up` serves is what `serve-web` shows.
@@ -168,13 +192,15 @@ def start(p, world_dir: Path, port: int, base_env: Mapping[str, str], ready: Cal
                                     "--port", str(port)], env, log)
     try:
         deadline = time.monotonic() + _START_WAIT_S
-        while not ready(base + "/"):
+        while not (said_serving(log, before, base) and ready(base + "/")):
             if child.poll() is not None:
                 raise RuntimeError("the web server ended with status {}; see {}".format(child.returncode, log))
             if time.monotonic() >= deadline:
                 raise RuntimeError("the web server did not answer within {} seconds; see {}".format(
                     _START_WAIT_S, log))
             time.sleep(0.05)
+        if child.poll() is not None:
+            raise RuntimeError("the web server ended with status {}; see {}".format(child.returncode, log))
         # Again: on macOS `python3` may be a stub that goes on as another program.
         procs.write_pid(p, "web", child.pid, procs.proc_exe(child.pid) or "")
     except BaseException:

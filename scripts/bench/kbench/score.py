@@ -85,7 +85,7 @@ TAPPED = "requests went through the recording proxy; times include it"
 DEVELOPMENT_SEED = ("development seed: values of its world may be public (a test builds it, or its questions are recorded); "
                     "do not compare models on it")
 UNPINNED = "the run does not say which questions.json it was asked from, so a change since would not show"
-_NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls")
+_NUMBERS = ("seconds", "planner_calls", "dispatch_calls", "tool_calls", "failed_tool_calls")
 
 
 class NoRun(Exception):
@@ -180,13 +180,19 @@ def report(run_dir: Path) -> tuple:
 def _web_was_used(lines: list) -> bool:
     """False only if web questions were asked and not one of them was answered with a call to a web tool.
 
-    A daemon can advertise its web tools while every call to them fails before it is made, or a model
-    can answer from what it believes. Either way the run measured nothing of the web skill; one call
-    for one web question is enough to show that the tools were alive.
+    A daemon can advertise its web tools while every call to them fails, or a model can answer from what
+    it believes. Either way the run measured nothing of the web skill; one call that went through, for
+    one web question, is enough to show that the tools were alive. A call that failed shows nothing: with
+    the web server down every call is made, recorded and failed. A record from before failures were
+    counted has no `failed_tool_calls`, and each of its calls counts as it did then.
     """
+    def reached_the_web(line: dict) -> bool:
+        failed = line.get("failed_tool_calls") or {}
+        return any(method.startswith(_WEB_METHOD) and (count or 0) > (failed.get(method) or 0)
+                   for method, count in (line["tool_calls"] or {}).items())
+
     web = [line for line in lines if line["skill"] == "web"]
-    return not web or any(count and method.startswith(_WEB_METHOD)
-                          for line in web for method, count in (line["tool_calls"] or {}).items())
+    return not web or any(reached_the_web(line) for line in web)
 
 
 def _is_development_run(run: dict) -> bool:

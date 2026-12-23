@@ -68,6 +68,8 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
     ("audit", "core/src/tool_host/post_process.rs", 'format!("tool:{tool}")'),
+    # A failed call's row: `failed_tool_calls` reads the key.
+    ("audit", "core/src/tool_host/post_process.rs", 'Err(text) => payload["err"] = serde_json::Value::String'),
     # A task cancelled before it was claimed gets its `task.finalize` row from the CLI.
     ("audit", "core/src/cli_audit/task.rs", "audit::insert(pool, CLI_AUDIT_ACTOR, ACTION_TASK_FINALIZE, payload)"),
     ("lifecycle", AUDIT, 'pub const ACTION_REGISTRY_LOADED: &str = "registry.loaded";'),
