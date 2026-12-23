@@ -36,6 +36,7 @@ def _generate(args: argparse.Namespace) -> int:
     for box in world.BOXES:
         print("{}: {} messages".format(box, manifest["messages"][box]))
     print("web: {} pages".format(manifest["pages"]))
+    print("memory: {} lines".format(manifest["memory_lines"]))
     problems = world.verify(out)
     for problem in problems:
         print("kbench generate: " + problem, file=sys.stderr)
