@@ -8,15 +8,16 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from kbench import (GENERATOR_VERSION, asking, bench, campaign, compare, facts, guard, instance, lifecycle, precheck,
-                    report, runner, tap, webserver, world)
+                    realism, report, runner, tap, webserver, world)
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "compare", "down", "status", "bench",
-            "serve-web")
+            "realism", "serve-web")
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -124,6 +125,16 @@ def _score(args: argparse.Namespace) -> int:
 def _compare(args: argparse.Namespace) -> int:
     guard.quiet(_say)(compare.markdown(compare.compare(compare.load(args.first), compare.load(args.second))))
     return 0
+
+
+def _realism(args: argparse.Namespace) -> int:
+    """Ask the live agent the operator's own questions. The one command that reaches it; see `realism`."""
+    p = instance.paths(os.environ)
+    asked_for = realism.questions(args.questions or p.home / "realism.txt")
+    out = instance.runs_dir(os.environ) / time.strftime("realism-%Y%m%dT%H%M%S", time.gmtime())
+    code = realism.run(p, asked_for, out, say=_say)
+    guard.quiet(_say)(str(out / realism.ANSWERS))
+    return code
 
 
 def _precheck(args: argparse.Namespace) -> int:
@@ -286,6 +297,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("first", "second"):
         compared.add_argument(name, type=Path, metavar="DIR", help="a run or a campaign that `kbench score` reported")
     compared.set_defaults(handler=_compare)
+
+    real = commands["realism"]
+    real.add_argument("--questions", type=Path, metavar="FILE",
+                      help="one question a line, readable by you alone; default: realism.txt in the benchmark home")
+    real.set_defaults(handler=_realism)
 
     served = commands["serve-web"]
     served.add_argument("--world", type=Path, required=True, metavar="DIR", help="a generated world")
