@@ -17,11 +17,13 @@ from kbench.tests import test_lifecycle
 REAL_DOWN = lifecycle.down
 REAL_PRECHECK = __main__._precheck
 REAL_CHECK = runner.check_ready
+REAL_RUN = __main__._run
 WORLD = "s5-20261222-m50-g{}".format(GENERATOR_VERSION)
 
 
-class BenchTest(unittest.TestCase):
-    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
+class BenchCase(unittest.TestCase):
+    """A benchmark home with the world of seed 5 in it, and every step of `bench` replaced by a stand-in
+    that notes its name in `self.steps`. No test is here, so that another file can build on it."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -82,6 +84,10 @@ class BenchTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
             return __main__.main(self.argv + self.unchecked + list(more))
 
+
+class BenchTest(BenchCase):
+    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
+
     def test_the_steps(self):
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "score"])
@@ -121,11 +127,32 @@ class BenchTest(unittest.TestCase):
 
     def test_the_skills_named_reach_the_check_and_the_run(self):
         seen = []
-        self.patch(runner, "check_ready", lambda p, world_dir, size, split, env, skills: seen.append(skills))
+        self.patch(runner, "check_ready", lambda p, world_dir, size, split, env, skills, **more: seen.append(skills))
         self.patch(__main__, "_run", lambda args: seen.append(args.skill) or 0)
         self.assertEqual(self.run_bench("--skill", "web"), 0)
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(seen, [["web"], ["web"], None, None])
+
+    def test_the_purpose_and_the_split_reach_the_check_and_the_run(self):
+        seen = []
+        self.patch(runner, "check_ready",
+                   lambda p, world_dir, size, split, env, skills, purpose=None: seen.append((split, purpose)))
+        self.patch(__main__, "_run", lambda args: seen.append((args.split, args.purpose)) or 0)
+        self.assertEqual(self.run_bench("--split", "test", "--purpose", "confirming the new prompt"), 0)
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(seen, [("test", "confirming the new prompt")] * 2 + [("dev", None)] * 2)
+
+    def test_run_takes_a_purpose_and_hands_it_on(self):
+        self.patch(__main__, "_run", REAL_RUN)
+        (self.p.worlds / WORLD / "manifest.json").write_text('{"seed": 5}')
+        self.patch(runner, "read_instance", lambda p: {"world_dir": str(self.p.worlds / WORLD), "world_key": WORLD})
+        seen = []
+        self.patch(runner, "run", lambda *args, **kwargs: seen.append(kwargs.get("purpose")) or 0)
+        self.err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
+            self.assertEqual(__main__.main(["run", "--size", "quick", "--purpose", "why"]), 0)
+            self.assertEqual(__main__.main(["run", "--size", "quick"]), 0)
+        self.assertEqual(seen, ["why", None])
 
     def test_the_real_check_reads_the_world(self):
         self.patch(runner, "check_ready", REAL_CHECK)

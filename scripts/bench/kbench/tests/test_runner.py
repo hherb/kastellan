@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from kbench import __main__, guard, instance, lifecycle, runner, score
+from kbench import __main__, guard, instance, lifecycle, report, runner
 from kbench.asking import RunError
 
 from .runs import WORLD, RunCase
@@ -23,7 +23,7 @@ class RunTest(RunCase):
         self.assertEqual(sorted(records), ["mail.one", "mail.three", "mail.two"])
         self.assertEqual({r["marker"] for r in records.values()}, {WORLD})
         self.assertEqual(self.children[0].env["KASTELLAN_DATA_DIR"], str(self.p.pg_data))
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((reasons, made["skills"]["mail"]["mean_points"]), ([], 1.0))
 
     def test_run_json_says_what_ran_and_hides_credentials(self):
@@ -107,7 +107,7 @@ class RunTest(RunCase):
         with self.assertRaisesRegex(RunError, "s6-x"):
             self.go()
         self.assertEqual(sorted(self.records()), ["mail.one"])
-        self.assertIn("mail.two has no record", score.report(self.dir)[1])
+        self.assertIn("mail.two has no record", report.report(self.dir)[1])
 
     def test_a_daemon_that_is_gone_aborts_the_run(self):
         self.patch(runner, "running", lambda p, name: None)
@@ -135,11 +135,11 @@ class RunTest(RunCase):
                 with self.assertRaisesRegex(RunError, said):
                     self.go(fake=ask)
                 self.assertEqual(sorted(self.records()), ["mail.one"])
-                self.assertIn("mail.two has no record", score.report(self.dir)[1])
+                self.assertIn("mail.two has no record", report.report(self.dir)[1])
                 # Once it is up again, the question is asked again.
                 self.pids, self.markers = [], []
                 self.go(resume=True)
-                self.assertEqual(score.report(self.dir)[1], [])
+                self.assertEqual(report.report(self.dir)[1], [])
 
     def test_an_instance_lost_at_the_last_question_is_no_record_either(self):
         good, bad = self.fake_ask(), self.fake_ask(finalize=None)
@@ -258,10 +258,10 @@ class RunTest(RunCase):
             self.live, self.dir = word, self.runs / ("end-" + word)
             self.go()
             self.assertIs(self.live_at_end(), wanted)
-            made, reasons = score.report(self.dir)
+            made, reasons = report.report(self.dir)
             self.assertEqual(reasons, [])
-            self.assertEqual(score.LIVE_CAME_BACK in made["notices"], wanted is True)
-            self.assertEqual(score.LIVE_UNKNOWN in made["notices"], wanted is None)
+            self.assertEqual(report.LIVE_CAME_BACK in made["notices"], wanted is True)
+            self.assertEqual(report.LIVE_UNKNOWN in made["notices"], wanted is None)
 
     def test_once_found_running_it_stays_recorded_and_so_does_a_run_that_was_cut_short(self):
         self.write_instance(live_mode="stop-live")
@@ -326,7 +326,7 @@ class RunTest(RunCase):
             self.assertEqual(len(self.records()), lost_at - count)
             pids["web"] = 81
             self.assertEqual(self.go(resume=True), 0)
-            self.assertEqual(score.report(self.dir)[1], [])
+            self.assertEqual(report.report(self.dir)[1], [])
 
     def test_an_instance_file_from_before_there_was_a_web_server_is_not_asked_for_one(self):
         self.write_instance(pids={"daemon": 77})

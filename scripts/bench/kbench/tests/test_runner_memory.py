@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from kbench import lifecycle, runner, score
+from kbench import lifecycle, report, runner
 from kbench.asking import RunError
 
 from .runs import MEMORY, SEEDED, RunCase
@@ -44,6 +44,33 @@ class MemoryTest(RunCase):
         self.dir = self.runs / "20261222T010205-quick-s5"
         self.go(fake=self.fake_ask(finalize=None))
         self.assertEqual({(r["l1_seeded"], r["l1_rendered"]) for r in self.records().values()}, {(2, None)})
+
+    def test_a_knowledge_question_planned_without_its_memory_stops_the_run_and_gets_no_record(self):
+        """`score` would call the report not valid for it an hour later (issue 1102, item 5)."""
+        self.with_all()
+        real, dropped = self.fake_ask(), []
+
+        def ask(argv, **kwargs):
+            if len(self.children) == 1 and not dropped:  # the second question's first asking
+                dropped.append(self.l1.pop(0))
+            return real(argv, **kwargs)
+
+        with self.assertRaises(RunError) as stopped:
+            self.go(fake=ask, skills=("knowledge",))
+        self.assertIn("knowledge.zone was planned with 1 of the world's 2 memory lines", str(stopped.exception))
+        self.assertIn("--resume", str(stopped.exception))
+        self.assertEqual(sorted(self.records()), ["knowledge.number"])
+        # The rows of the question are kept for whoever looks into it.
+        self.assertTrue((self.dir / "audit" / "knowledge.zone.jsonl").is_file())
+        # `--resume` asks it again, with the memory put back.
+        self.assertEqual(self.go(resume=True, fake=ask, skills=("knowledge",)), 0)
+        self.assertEqual(sorted(self.records()), ["knowledge.number", "knowledge.sum", "knowledge.zone"])
+        self.assertEqual({r["l1_rendered"] for r in self.records().values()}, {2})
+
+    def test_a_question_that_was_never_planned_does_not_stop_the_run(self):
+        self.with_all()
+        self.assertEqual(self.go(fake=self.fake_ask(finalize=None), skills=("plans",)), 0)
+        self.assertEqual({r["l1_rendered"] for r in self.records().values()}, {None})
 
     def test_for_every_question_it_waits_for_the_last_restores_the_memory_and_then_asks(self):
         order = []
@@ -132,17 +159,17 @@ class MemoryTest(RunCase):
                    popen=ask, now=self.clock.now, sleep=sleep, clock=lambda: 0, say=self.said.append)
         self.assertEqual([[body for _, body in rows] for rows in seen], [SEEDED] * 3)
         self.assertEqual({r["l1_cleanup_confirmed"] for r in self.records().values()}, {True})
-        self.assertEqual([n for n in score.report(self.dir)[0]["notices"] if "L1" in n], [])
+        self.assertEqual([n for n in report.report(self.dir)[0]["notices"] if "L1" in n], [])
 
     def test_a_clean_up_that_cannot_be_confirmed_is_noted_with_the_next_question(self):
         first, rest = self.fake_ask(insight="i"), self.fake_ask()
         self.go(fake=lambda argv, **kw: (first if not self.children else rest)(argv, **kw))
         self.assertEqual({name: r["l1_cleanup_confirmed"] for name, r in self.records().items()},
                          {"mail.one": True, "mail.two": False, "mail.three": True})
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual(reasons, [])
         self.assertIn("L1 clean-up before mail.two could not be confirmed", made["notices"])
-        self.assertIn("L1 clean-up before mail.two could not be confirmed", score.markdown(made))
+        self.assertIn("L1 clean-up before mail.two could not be confirmed", report.markdown(made))
 
 
 if __name__ == "__main__":

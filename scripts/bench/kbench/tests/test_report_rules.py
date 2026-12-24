@@ -7,7 +7,7 @@ import unittest
 from dataclasses import asdict
 from pathlib import Path
 
-from kbench import score
+from kbench import report, score
 from kbench.families import Key, Question, Value
 
 KEY = Key(required=(Value("amount", 128437),), decoys=(Value("amount", 99901),), items=())
@@ -60,7 +60,7 @@ class Case(unittest.TestCase):
             self.answer("{}.q{}".format(skill, number), called, (failed or [{}] * 3)[number - 1])
 
     def reasons(self) -> list:
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((made["valid"], made["not_valid_because"]), (not reasons, reasons))
         return reasons
 
@@ -70,7 +70,7 @@ class DeadToolTest(Case):
 
     def test_with_every_tool_alive_the_report_is_valid(self):
         self.assertEqual(self.reasons(), [])
-        made, _ = score.report(self.dir)
+        made, _ = report.report(self.dir)
         self.assertEqual({skill: made["skills"][skill]["mean_points"] for skill in SKILLS}, dict.fromkeys(SKILLS, 1.0))
 
     def test_the_tools_a_skill_needs(self):
@@ -80,6 +80,7 @@ class DeadToolTest(Case):
 
     def test_a_skill_answered_without_one_call_to_its_tool_is_not_measured(self):
         for skill, tool in (("mail", "mail."), ("web", "web.")):
+            self.asked([skill, "knowledge"])  # no other skill's record can show the tool alive
             for calls in ([{}, {}, {}], [{"python.exec": 2}, {}, {}], [None, {}, {}], [{tool + "x": 0}, {}, {}]):
                 self.calls(skill, calls)
                 self.assertEqual(self.reasons(), [score.DEAD.format(skill, tool)], (skill, calls))
@@ -87,6 +88,7 @@ class DeadToolTest(Case):
 
     def test_calls_that_all_failed_do_not_show_that_a_tool_was_alive(self):
         """A dead server: every call is made, recorded and failed."""
+        self.asked(["mail", "knowledge"])
         self.calls("mail", [{"mail.search": 2}, {"mail.get_message": 1}, {}],
                    failed=[{"mail.search": 2}, {"mail.get_message": 1}, {}])
         self.assertEqual(self.reasons(), [score.DEAD.format("mail", "mail.")])
@@ -96,14 +98,16 @@ class DeadToolTest(Case):
         self.assertEqual(self.reasons(), [])
 
     def test_the_reason_names_the_skill_and_the_tools_and_no_question(self):
+        self.asked(["mail"])
         self.calls("mail", [{}, {}, {}])
         (reason,) = self.reasons()
         self.assertEqual(reason, "no mail question was answered with a call that went through to a `mail.*` tool, "
                                  "so the answers say nothing about the skill mail; see the daemon's log for the "
                                  "tools it had")
-        self.assertIn("- " + reason, score.markdown(score.report(self.dir)[0]))
+        self.assertIn("- " + reason, report.markdown(report.report(self.dir)[0]))
 
-    def test_the_plans_need_the_mail_and_the_web_alive_in_any_of_their_records(self):
+    def test_the_plans_need_the_mail_and_the_web_alive(self):
+        self.asked(["knowledge", "plans"])  # so that only the plans records can show a tool alive
         mail, web = score.DEAD.format("plans", "mail."), score.DEAD.format("plans", "web.")
         for calls, wanted in (
                 ([{"mail.search": 1}, {}, {}], [web]),
@@ -117,13 +121,24 @@ class DeadToolTest(Case):
         self.calls("plans", [{"mail.search": 1}, {"web.fetch": 1}, {}], failed=[{}, {"web.fetch": 1}, {}])
         self.assertEqual(self.reasons(), [web])
 
-    def test_a_call_made_for_a_question_of_another_skill_does_not_count(self):
+    def test_a_call_made_for_a_question_of_another_skill_shows_the_tool_alive(self):
+        """Whether a tool answered is a fact of the instance, not of a skill (issue 1102, item 2). With one
+        plans question in a run, a model that never reached the web would otherwise make the whole report
+        not valid, where it should score nothing on that question."""
         self.calls("plans", [{}, {}, {}])
         # The mail and web questions reached both tools; the plans questions reached neither.
-        self.assertEqual(len(self.reasons()), 2)
+        self.assertEqual(self.reasons(), [])
         self.calls("web", [{}, {}, {}])
         self.calls("plans", [{"web.fetch": 1, "mail.search": 1}, {}, {}])
-        self.assertEqual(self.reasons(), [score.DEAD.format("web", "web.")])
+        self.assertEqual(self.reasons(), [])
+
+    def test_a_tool_that_no_record_of_the_run_reached_was_dead_for_every_skill_that_needs_it(self):
+        self.calls("web", [{}, {}, {}])
+        self.calls("plans", [{"mail.search": 1}, {}, {}])
+        self.assertEqual(self.reasons(), [score.DEAD.format("web", "web."), score.DEAD.format("plans", "web.")])
+        # A page that was not there is an answer of the server: the tool is alive.
+        self.answer("web.q1", {"web.fetch": 1}, usage={"not_found": {"web.fetch": 1}})
+        self.assertEqual(self.reasons(), [])
 
     def test_knowledge_needs_no_tool(self):
         self.asked(["knowledge"])
@@ -157,7 +172,10 @@ class NoMemoryTest(Case):
 
     def test_more_lines_than_the_world_has_are_not_the_worlds_memory_either(self):
         self.answer("knowledge.q1", l1_rendered=9)
-        self.assertEqual(self.reasons(), [score.NO_MEMORY.format("knowledge.q1", 9, LINES)])
+        (reason,) = self.reasons()
+        self.assertEqual(reason, "knowledge.q1 was planned with 9 memory lines in the prompt where the world has 8, "
+                                 "so something else was in the agent's memory")
+        self.assertEqual(reason, score.OTHER_MEMORY.format("knowledge.q1", 9, LINES))
 
     def test_an_answer_of_which_it_cannot_be_told_is_not_valid(self):
         for rendered in (None, "left out"):
@@ -202,11 +220,11 @@ class NoMemoryTest(Case):
 
 class MarkdownTest(Case):
     def test_there_is_a_row_for_each_of_the_four_skills_in_the_order_asked(self):
-        made, reasons = score.report(self.dir)
+        made, reasons = report.report(self.dir)
         self.assertEqual((reasons, list(made["skills"])), ([], list(SKILLS)))
-        text = score.markdown(made)
-        rows = [line.split(" | ")[0][2:] for line in text.split("\n") if line.endswith("| 1.0 |")]
-        self.assertEqual(rows, list(SKILLS))
+        text = report.markdown(made)
+        rows = [line.split(" | ")[0][2:] for line in text.split("\n") if line.endswith("| 1.0 | 1.0 to 1.0 |")]
+        self.assertEqual(rows, list(SKILLS) + ["overall"])
         for skill in SKILLS:
             self.assertIn("| {} | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 1.0 |".format(skill), text)
         self.assertEqual(len([line for line in text.split("\n") if ".q" in line]), 12)

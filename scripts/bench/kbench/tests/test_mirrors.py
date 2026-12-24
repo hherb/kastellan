@@ -12,7 +12,7 @@ import string
 import unittest
 from pathlib import Path
 
-from kbench import asking, audit, instance, lifecycle, live, precheck, replies, runner, score, turns, web
+from kbench import asking, audit, instance, lifecycle, live, precheck, realism, replies, runner, score, turns, web
 
 CLI = "core/src/bin/kastellan-cli/"
 NOTEBOOK = "core/src/scheduler/notebook/"
@@ -42,6 +42,12 @@ MIRRORS = (
     # What `ask` says, how it ends and what the other commands are called with.
     ("asking", CLI + "ask.rs", 'eprintln!("ask: submitted task {id} (lane={}); waiting for completion'),
     ("asking", CLI + "ask.rs", '"--classification-floor" =>'),
+    # The warning of a floor that was given below the one the question's wording asks for; `ask` writes
+    # it to the standard error at the level that is shown when nothing sets another.
+    ("realism", CLI + "ask.rs", 'suppressed an elevation the keyword classifier would have made" );'),
+    ("realism", CLI + "main.rs", '.with_writer(std::io::stderr) .with_env_filter( '
+                                 'tracing_subscriber::EnvFilter::try_from_default_env() '
+                                 '.unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")), )'),
     ("asking", CLI + "main.rs", '"ask" =>'),
     ("asking", CLI + "main.rs", '"tasks" => tasks::run_tasks'),
     ("l1", CLI + "main.rs", '"memory" => memory_l1::run_memory'),
@@ -78,6 +84,15 @@ MIRRORS = (
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("plan_count".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", '"l1_insight".into(),'),
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("l1_count".into(), serde_json::json!(meta.l1_count));'),
+    # What a task used (`audit.usage`): its sifts, its failed planner calls, the pages that were not there.
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", 'pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";'),
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", 'pub(crate) const ACTION_SIFT_FINISHED: &str = "sift.finished";'),
+    ("audit", "core/src/scheduler/notebook/sift/run.rs", '"sorter_calls": sorter_calls,'),
+    ("audit", "core/src/scheduler/notebook/sift/run/rows.rs", '"items": items, "reads": reads,'),
+    ("audit", "core/src/scheduler/notebook/sift/run/rows.rs", '("looked_at", json!(counts.looked_at)),'),
+    ("audit", "core/src/scheduler/inner_loop/llm_failure.rs",
+     'pub(super) const ACTION_FORMULATE_FAILED: &str = "plan.formulate_failed";'),
+    ("audit", "workers/web-fetch/src/handler.rs", '"status": outcome.status,'),
     # An answer the daemon wrote itself has a `plan.formulate` row whose author is "code" and whose
     # prompt held nothing: `l1_rendered` leaves it out by the author.
     ("audit", "core/src/scheduler/inner_loop_audit.rs", 'obj.insert("llm_model".into(), serde_json::json!(meta.llm_model));'),
@@ -292,6 +307,7 @@ class MirrorTest(unittest.TestCase):
         self.assertGreater(live._UNIT_TIMEOUT_S, 2 * stop_s)
         self.assertLess(live._TIMEOUT_S, live._UNIT_TIMEOUT_S)
         self.assertEqual(asking._CANCELLED, "cancelled")
+        self.assertIn(realism._FLOOR_HELD, squeezed(source(CLI + "ask.rs")))
         lists = re.findall(r"pub const PYTHON_CANDIDATES: &\[&str\] = &\[(.*?)\];", source(PYTHON), re.DOTALL)
         self.assertEqual([tuple(re.findall(r'"([^"]+)"', found)) for found in lists],
                          [instance._PYTHON["linux"], instance._PYTHON["darwin"]])

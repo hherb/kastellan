@@ -64,6 +64,12 @@ class Context:
                          capture_output=True, encoding="utf-8", errors="replace", timeout=_CALL_TIMEOUT_S)
 
 
+def ask_argv(program: Path, text: str) -> list:
+    """The command that asks one question and prints the answer. The floor is the lowest there is, so
+    that whatever the question is about, the daemon's own rules decide which model may see it."""
+    return [str(program), "ask", "--classification-floor", "Public", text]
+
+
 def _ended(child, seconds: float, now, sleep, look=lambda: None) -> bool:
     """Wait for the child, calling `look` meanwhile; False if it still runs after `seconds`."""
     deadline = now() + seconds
@@ -152,8 +158,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
     # Files, not pipes: nobody reads while the child runs, and a full pipe would stall it.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         started = now()
-        child = run([str(ctx.program), "ask", "--classification-floor", "Public", q.text],
-                    env=dict(ctx.env), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        child = run(ask_argv(ctx.program, q.text), env=dict(ctx.env), stdin=subprocess.DEVNULL, stdout=out,
+                    stderr=err)
         try:
             in_time = _ended(child, ASK_LIMIT_S, now, sleep, ctx.look)
             if not in_time:
@@ -199,6 +205,8 @@ def ask_one(q, ctx: Context, run=subprocess.Popen, now=time.monotonic, sleep=tim
         "tool_calls": audit.tool_calls(rows), "failed_tool_calls": audit.failed_tool_calls(rows),
         # How many L1 memories the planner was given; None if no plan was made.
         "l1_rendered": audit.l1_rendered(rows),
+        # The sifts and their sorter calls, the failed planner calls, the pages that were not there.
+        "usage": audit.usage(rows),
     }
 
 
