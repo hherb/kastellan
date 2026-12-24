@@ -1,8 +1,9 @@
-"""The eight mail question families and their answer keys.
+"""The ten mail question families and their answer keys.
 
 Every key is computed from the fact graph. Where a family has a choice (which
 invoice, which date), it draws it from a stream of its own, so the choice in one
-family never moves another's.
+family never moves another's. The last two were added with generator version 7,
+behind the eight there were, so those keep their place and their bytes.
 """
 from __future__ import annotations
 
@@ -201,9 +202,50 @@ def no_answer(graph: Graph) -> Question:
         shapes=(BOOKING_SHAPE, INVOICE_SHAPE, ANY_REFERENCE))
 
 
-# The order of the questions.
+def paid(graph: Graph) -> Question:
+    """The received invoices for which a receipt came, one of them only after a reminder.
+
+    Wrong is every other invoice of the world: those still owed, and those the user sent, which are
+    never "received" however they were settled.
+    """
+    family = "mail.paid"
+    settled = [i for i in _received(graph) if i.paid_on is not None]
+    if not settled:
+        raise _refuse(family, "no received invoice has been paid")
+    return _question(
+        family, "List the invoice numbers of the invoices I received that have since been paid.",
+        [msg_id("invoice_receipt", i.number) for i in settled],
+        items=[Value("id", i.number) for i in settled],
+        decoys=[Value("id", i.number) for i in graph.invoices if i not in settled], shapes=(INVOICE_SHAPE,))
+
+
+def passed_on(graph: Graph) -> Question:
+    """The total of the invoice that a contact passed on, which only its PDF states.
+
+    The question names the contact and neither the invoice nor its sender, so the way in is the
+    person, who also writes about other things. Wrong are the totals of the sender's other invoices.
+    """
+    family = "mail.passed_on"
+    received = _received(graph)
+    choices = []
+    for inv in received:
+        others = {o.total_cents for o in received if o.org == inv.org and o.number != inv.number}
+        if inv.total_cents in others:
+            continue  # two invoices of one sender with one total: the key could not tell them apart
+        choices += [(inv, place, others) for place in range(len(inv.forwarded_by))]
+    if not choices:
+        raise _refuse(family, "no invoice was passed on whose total its sender's other invoices do not share")
+    inv, place, others = _stream(graph, family).pick(choices)
+    return _question(
+        family, "{} passed an invoice on to me. What is its total?".format(inv.forwarded_by[place].name),
+        [msg_id("invoice_fwd", inv.number, place)],
+        required=(Value("amount", inv.total_cents),), decoys=[Value("amount", cents) for cents in others],
+        split="test")
+
+
+# The order of the questions. A new family goes at the end: the ones before it keep their place.
 _FAMILIES = (one_fact, newest_of_kind, list_since, read_pdf, newest_bookings, currently_due,
-             final_destination, no_answer)
+             final_destination, no_answer, paid, passed_on)
 
 
 def instantiate(graph: Graph, messages: list) -> list:

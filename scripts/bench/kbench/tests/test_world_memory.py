@@ -10,40 +10,59 @@ from kbench import memfacts, web, world
 from kbench.families import Unsatisfiable, clashing
 from kbench.families import knowledge as knowledge_families
 from kbench.families import plans as plans_families
-from kbench.tests.test_world import ANCHOR, SIZE, SKILLS, made
+from kbench.tests.test_world import ANCHOR, SIZE, SKILLS, made, of
+
+
+def earlier(questions):
+    """The questions that are asked before there is a memory: the mail's and the web's."""
+    return of(questions, "mail", "web")
+
+
+def later(questions):
+    """The questions that depend on the memory that was taken."""
+    return of(questions, "knowledge", "plans")
 
 
 class BuildTest(unittest.TestCase):
     def test_build_takes_the_first_memory_that_gives_every_question_and_keeps_the_rest(self):
         real = plans_families.instantiate
 
-        def third(graph, messages, found, pages, memory, taken):
-            if memory.attempt < 2:
+        plain = world.build(11, ANCHOR, SIZE)
+
+        def later_one(graph, messages, found, pages, memory, taken):
+            # Refuses the memory that is taken when nothing is in the way, and every one before it.
+            if memory.attempt <= plain.memory.attempt:
                 raise Unsatisfiable("not yet")
             return real(graph, messages, found, pages, memory, taken)
 
-        plain = world.build(11, ANCHOR, SIZE)
-        with mock.patch.object(plans_families, "instantiate", third):
+        with mock.patch.object(plans_families, "instantiate", later_one):
             built = world.build(11, ANCHOR, SIZE)
-        self.assertGreaterEqual(built.memory.attempt, 2)
+        self.assertGreater(built.memory.attempt, plain.memory.attempt)
         self.assertEqual(built.memory, memfacts.build(built.graph, built.web, built.memory.attempt))
         # The graph, the mail, the web and their questions are those of the world whose first memory was taken.
-        self.assertEqual(built[:4] + (built.questions[:16],), plain[:4] + (plain.questions[:16],))
-        self.assertNotEqual(built.questions[16:], plain.questions[16:])
+        self.assertEqual(built[:4] + (earlier(built.questions),), plain[:4] + (earlier(plain.questions),))
+        self.assertNotEqual(later(built.questions), later(plain.questions))
 
     def test_a_memory_whose_keys_share_a_value_with_an_earlier_key_is_passed_over(self):
         plain = world.build(11, ANCHOR, SIZE)
         seen = []
 
-        def third_clashes(ours, theirs):
+        def one_more_clash(ours, theirs):
             seen.append((sorted({q.skill for q in ours}), sorted({q.skill for q in theirs})))
-            # The first call is the web's against the mail's; the next is the first memory's.
-            return ["a value"] if len(seen) == 2 else []
+            found = clashing(ours, theirs)
+            # The memory that is taken when nothing is in the way is said to clash as well: the first
+            # one whose keys share nothing with the mail's and the web's.
+            if not found and seen[-1] == (["mail", "web"], ["knowledge", "plans"]) and not forced:
+                forced.append(len(seen))
+                return ["a value"]
+            return found
 
-        with mock.patch.object(world, "clashing", third_clashes):
+        forced = []
+        with mock.patch.object(world, "clashing", one_more_clash):
             built = world.build(11, ANCHOR, SIZE)
+        self.assertEqual(seen[0], (["mail"], ["web"]))
         self.assertEqual(seen[1], (["mail", "web"], ["knowledge", "plans"]))
-        self.assertIn((["knowledge"], ["plans"]), seen[2:])
+        self.assertIn((["knowledge"], ["plans"]), seen[forced[0]:])
         self.assertGreater(built.memory.attempt, plain.memory.attempt)
         self.assertEqual(built[:4], plain[:4])
 
@@ -104,7 +123,7 @@ class GenerateTest(unittest.TestCase):
         # The address of the web server is not known when a world is written.
         self.assertEqual(sum(web.URL in line for line in lines), 1)
         # Each line a question names is there.
-        for q in world.load_questions(out)[16:]:
+        for q in later(world.load_questions(out)):
             for name in q.evidence:
                 if name.startswith("l1:"):
                     self.assertLess(int(name[3:]), len(lines), q.id)

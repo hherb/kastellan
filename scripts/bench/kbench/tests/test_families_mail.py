@@ -1,4 +1,6 @@
-"""The eight mail questions and their answer keys, each checked against the trap it must avoid."""
+"""The first eight mail questions and their answer keys, each checked against the trap it must avoid.
+
+The two that generator version 7 added are in `test_families_mail_more.py`."""
 from __future__ import annotations
 
 import re
@@ -16,7 +18,7 @@ MS = mail.render_world(G, 600)
 QS = {q.id: q for q in families.instantiate(G, MS)}
 
 IDS = ["mail.one_fact", "mail.newest_of_kind", "mail.list_since", "mail.read_pdf", "mail.newest_bookings",
-       "mail.currently_due", "mail.final_destination", "mail.no_answer"]
+       "mail.currently_due", "mail.final_destination", "mail.no_answer", "mail.paid", "mail.passed_on"]
 
 
 def by_number(graph, number):
@@ -83,7 +85,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual({q.id for q in QS.values() if q.quick},
                          {"mail.one_fact", "mail.newest_of_kind", "mail.currently_due"})
         self.assertEqual({q.id for q in QS.values() if q.split == "test"},
-                         {"mail.read_pdf", "mail.newest_bookings"})
+                         {"mail.read_pdf", "mail.newest_bookings", "mail.passed_on"})
         self.assertEqual({q.split for q in QS.values()}, {"dev", "test"})
 
     def test_every_question_is_its_sentence_and_then_the_answer_rule(self):
@@ -100,6 +102,8 @@ class ShapeTest(unittest.TestCase):
                                   r"and not paid yet\?",
             "mail.final_destination": r"Where does the trip booked under [A-Z]{2}\d-[A-Z]{3} end\?",
             "mail.no_answer": r"What is the booking reference for my trip to [^?]+\?",
+            "mail.paid": r"List the invoice numbers of the invoices I received that have since been paid\.",
+            "mail.passed_on": r"[A-Z][a-z]+ [A-Z][a-z]+ passed an invoice on to me\. What is its total\?",
         }
         self.assertEqual(list(sentences), IDS)
         for q in QS.values():
@@ -280,7 +284,8 @@ class KeyTest(unittest.TestCase):
 
     def test_the_keys_made_of_identifiers_name_their_shapes(self):
         shapes = {"mail.list_since": (facts.INVOICE_SHAPE,), "mail.newest_bookings": (facts.BOOKING_SHAPE,),
-                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE, ANY_REFERENCE)}
+                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE, ANY_REFERENCE),
+                  "mail.paid": (facts.INVOICE_SHAPE,)}
         for q in QS.values():
             self.assertEqual(q.key.shapes, shapes.get(q.id, ()), q.id)
             if any(v.kind == "id" for v in q.key.required + q.key.items):

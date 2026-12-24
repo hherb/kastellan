@@ -105,7 +105,10 @@ class QuestionsTest(unittest.TestCase):
 
     def test_the_web_questions_follow_the_mail_questions(self):
         questions = world.build(11, ANCHOR, SIZE).questions
-        self.assertEqual([q.skill for q in questions][:16], ["mail"] * 8 + ["web"] * 8)
+        skills = [q.skill for q in questions]
+        self.assertEqual(skills[:skills.index("knowledge")],
+                         ["mail"] * skills.count("mail") + ["web"] * skills.count("web"))
+        self.assertEqual(skills.count("web"), len(ASKED))
 
     def test_every_key_keeps_the_rules_of_every_key(self):
         for seed in SEEDS:

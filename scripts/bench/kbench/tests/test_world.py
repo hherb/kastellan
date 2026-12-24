@@ -29,8 +29,10 @@ FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "me
 # The files of a world of generator version 5, which had no memory, and of version 4, which had no web.
 FILES_5 = [name for name in FILES if name != "memory/l1.json"]
 FILES_4 = [name for name in FILES_5 if name != "web/pages.json"]
+# How many questions a world asks of each skill, in the order the skills are asked.
+COUNTS = {"mail": 10, "web": 8, "knowledge": 5, "plans": 5}
 # The skill of every question of a world, in the order they are asked.
-SKILLS = ["mail"] * 8 + ["web"] * 8 + ["knowledge"] * 5 + ["plans"] * 5
+SKILLS = [skill for skill, count in COUNTS.items() for _ in range(count)]
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
 # The graph, the mail and the pages are byte for byte those of version 6 (the mail those of version 4):
@@ -41,8 +43,8 @@ PINNED = (7, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
-    "memory/l1.json": "a341e353e509a68c5539940eecca78572d4b40e67551db222318e27489526491",
-    "questions.json": "b789cc3cbb3f68b3a020c35762bd637afb3f6a6f290e14ba1d985268f970686a",
+    "memory/l1.json": "178891c5fa529f969bb0b7f977c4dbde533be012f5afffe0ec6251841e6939c2",
+    "questions.json": "f936ef9dfa279cf537d7b8574b5d2ab49939825300192fbb413d7b4072e85656",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -68,6 +70,12 @@ def every_text(m):
         parts.append(name)
         parts.extend(pdf.text_lines(data))
     return "\n".join(parts)
+
+
+def of(questions, *skills):
+    """The questions of these skills, in the order asked. No test counts on where a skill's questions
+    stand in the list: a new family moves every skill after its own."""
+    return [q for q in questions if q.skill in skills]
 
 
 def parts(built):
@@ -120,8 +128,9 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(found, webfacts.build(graph, 2))
         self.assertEqual(pages, webfiller.render(graph, found))
         # The mail and its questions are those of the world whose first web was taken.
-        self.assertEqual((graph, messages, questions[:8]), (plain.graph, plain.messages, plain.questions[:8]))
-        self.assertNotEqual(questions[8:16], plain.questions[8:16])
+        self.assertEqual((graph, messages, of(questions, "mail")),
+                         (plain.graph, plain.messages, of(plain.questions, "mail")))
+        self.assertNotEqual(of(questions, "web"), of(plain.questions, "web"))
 
     def test_a_web_whose_key_shares_a_value_with_a_mail_key_is_passed_over(self):
         seen = []
@@ -133,7 +142,7 @@ class BuildTest(unittest.TestCase):
         with mock.patch.object(world, "clashing", first_clashes):
             _, _, found, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found.attempt, 1)
-        self.assertEqual(seen[:2], [(["mail"] * 8, ["web"] * 8)] * 2)
+        self.assertEqual(seen[:2], [(["mail"] * COUNTS["mail"], ["web"] * COUNTS["web"])] * 2)
 
     def test_build_gives_up_after_fifty_webs_naming_the_seed_and_the_reason(self):
         tried = []
@@ -164,7 +173,7 @@ class BuildTest(unittest.TestCase):
         for seed in (1, 2, 11):
             _, messages, _, _, questions = parts(world.build(seed, ANCHOR, SIZE))
             texts = {m.message_id: every_text(m) for m in messages}
-            for q in questions[:8]:
+            for q in of(questions, "mail"):
                 evidence = "\n".join(texts[i] for i in q.evidence)
                 for v in q.key.required + q.key.items:
                     if v.kind == "id":
@@ -293,7 +302,7 @@ class GenerateTest(unittest.TestCase):
         index, by_path = webserver.load(out)
         self.assertEqual(list(by_path), [page.path for page in pages])
         # Each question's pages are there, under the paths its evidence names.
-        for q in world.load_questions(out)[8:16]:
+        for q in of(world.load_questions(out), "web"):
             self.assertTrue(q.evidence, q.id)
             for path in q.evidence:
                 status, _, body = webserver.respond(index, by_path, "http://[::1]:1", "GET", "/" + path)
