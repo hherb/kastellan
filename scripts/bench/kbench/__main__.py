@@ -12,10 +12,11 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import (GENERATOR_VERSION, asking, bench, campaign, facts, guard, instance, lifecycle, precheck, report,
-                    runner, tap, webserver, world)
+from kbench import (GENERATOR_VERSION, asking, bench, campaign, compare, facts, guard, instance, lifecycle, precheck,
+                    report, runner, tap, webserver, world)
 
-COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
+COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "compare", "down", "status", "bench",
+            "serve-web")
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -118,6 +119,11 @@ def _score(args: argparse.Namespace) -> int:
     for reason in reasons:
         _complain("kbench score: not valid: " + reason)
     return 1 if reasons else 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    guard.quiet(_say)(compare.markdown(compare.compare(compare.load(args.first), compare.load(args.second))))
+    return 0
 
 
 def _precheck(args: argparse.Namespace) -> int:
@@ -275,6 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
     scored = commands["score"]
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
     scored.set_defaults(handler=_score)
+
+    compared = commands["compare"]
+    for name in ("first", "second"):
+        compared.add_argument(name, type=Path, metavar="DIR", help="a run or a campaign that `kbench score` reported")
+    compared.set_defaults(handler=_compare)
 
     served = commands["serve-web"]
     served.add_argument("--world", type=Path, required=True, metavar="DIR", help="a generated world")
