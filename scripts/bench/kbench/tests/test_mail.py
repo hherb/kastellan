@@ -331,6 +331,20 @@ class MailTest(unittest.TestCase):
             self.assertEqual(copy.attachments, original.attachments)
             self.assertEqual(copy.when.date(), b.booked_on + timedelta(days=n + 1))
 
+    def test_booking_days_are_the_days_of_every_message_about_a_booking(self):
+        # What a question reads to know which days a booking's own mail is dated (`plans.web_then_mail`).
+        for b in G.bookings:
+            about = [self.by_id("booking", b.ref)]
+            about += [self.by_id("booking_copy", b.ref, n) for n in range(b.copies - 1)]
+            about += [self.by_id("booking_reminder", b.ref, n) for n in range(len(b.reminders))]
+            self.assertEqual(mail.booking_days(b), [m.when.date() for m in about], b.ref)
+        # One booking has three copies, one has two reminders, the others one message each.
+        self.assertEqual(sorted(len(mail.booking_days(b)) for b in G.bookings), [1] * 7 + [3, 3])
+
+    def test_a_booking_starts_on_the_day_its_first_leg_departs(self):
+        for b in G.bookings:
+            self.assertEqual(b.starts, b.legs[0].depart.date())
+
     def test_booking_reminders_name_the_reference_and_promise_nothing_upcoming(self):
         b = next(b for b in G.bookings if b.reminders)
         for n, day in enumerate(b.reminders):

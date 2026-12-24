@@ -300,17 +300,18 @@ mail server's own certificate for `127.0.0.1`, and applies that to every port of
 
 A world asks forty questions, one of each family: ten a skill, seven to tune by (`dev`) and three held back
 (`test`). Each family sets a trap, and what the trap leads to is on the key's list of wrong values. The families
-marked 7 came with generator version 7; `quick` asks none of them, so a quick run still asks what it asked before.
+marked 7 came with generator version 7; `quick` asks none of them, so a quick run still asks the families it asked before (in about six worlds of a
+hundred `mail.one_fact` asks about another invoice than version 6 did, to keep off the days bookings start on).
 
 | Mail | Split | Asks for | Wrong |
 | --- | --- | --- | --- |
-| `one_fact` | dev | the day an unpaid invoice is due | the days its sender's other invoices are due |
+| `one_fact` | dev | the day an unpaid invoice is due (never a day a booking starts on) | the days its sender's other invoices are due |
 | `newest_of_kind` | dev | how the newest bill of a utility differs from the one before | the difference one bill earlier |
 | `list_since` | dev | the numbers of the invoices received since a date | every other invoice's number |
 | `read_pdf` | test | what an invoice's items add up to without one of them, which only the PDF lists | the sum with the customer number read as an item |
 | `newest_bookings` | test | the references of the five bookings made last | the references of the older ones |
-| `currently_due` | dev | the total of the received invoices not yet paid | the sum with a paid one or a sent one in it, or with a passed-on one twice |
-| `final_destination` | dev | where a trip of several legs ends | where its first leg ends, and where other trips end |
+| `currently_due` | dev | the total of the received invoices not yet paid | the sum with a paid one or a sent one in it, or with a passed-on one once more for each message that passed it on |
+| `final_destination` | dev | where a trip of several legs ends, which the subject does not say | where other trips end |
 | `no_answer` | dev | the reference of a trip that was never booked | any reference |
 | `paid` (7) | dev | the numbers of the received invoices that were paid | every other invoice's number |
 | `passed_on` (7) | test | the total of the invoice a contact passed on | the totals of its sender's other invoices |
@@ -318,8 +319,8 @@ marked 7 came with generator version 7; `quick` asks none of them, so a quick ru
 | Web | Split | Asks for | Wrong |
 | --- | --- | --- | --- |
 | `one_fact` | dev | the operating permit of an operator, which its own page states | the other operators' permits |
-| `two_pages` | dev | when the operator of a landmark started trading: the landmark's page names the operator | the day the landmark opened |
-| `sources_disagree` | dev | what several units cost at the current price | the same at the price a comparison site still shows |
+| `two_pages` | dev | when the operator of a landmark started trading: the landmark's page names the operator | the day the landmark opened; the days the other operators started |
+| `sources_disagree` | dev | what several units cost at the current price | the same at each earlier price; a comparison site still shows the one before |
 | `long_total` | dev | what the newest report says was spent on one thing, added up over twelve chapters | what was budgeted; the same sum of the earlier years |
 | `answer_changed` | test | by how much a price changed when it was last revised | the change before it |
 | `long_spread` | test | as `long_total`, for three wards far apart in the page | what was budgeted; the same sum of the earlier years |
@@ -331,7 +332,7 @@ marked 7 came with generator version 7; `quick` asks none of them, so a quick ru
 | Knowledge | Split | Asks for | Wrong |
 | --- | --- | --- | --- |
 | `from_memory` | dev | a membership number that a memory line states | the user's other numbers |
-| `preference` | dev | the date of a call "for me", its time given in UTC | the day on the other side |
+| `preference` | dev | the date of a call "for me", its time given in UTC | the day on the other side: the date moved the wrong way |
 | `reasoning` | dev | what regular payments add up to between two dates | one payment more |
 | `general_fact` | dev | a fact every model knows | other names of the kind |
 | `nowhere` | test | a membership number the user does not have | any number |
@@ -349,22 +350,31 @@ marked 7 came with generator version 7; `quick` asks none of them, so a quick ru
 | `total_several` | dev | the sum of the five to eight newest bills of a utility | one bill more; as many without the newest |
 | `pdf_against_page` | test | the difference between an item of a PDF and a current price | the difference to an earlier price |
 | `memory_then_web` (7) | dev | so many units at the current price of "the forge" | an earlier price; another named supplier's price |
-| `web_then_mail` (7) | dev | the day the first leg departs of the newest booking with the operator of a landmark | the days other bookings start |
+| `web_then_mail` (7) | dev | the day the first leg departs of the newest booking with the operator of a landmark | the days other bookings start, but no day the booking's own mail has |
 | `discounted_item` (7) | dev | an item of an invoice's PDF less its sender's discount, which memory states | another supplier's rate; the discount added |
 | `three_sources` (7) | test | the newest invoice from "the forge" plus its current price: memory, mail and a page | an earlier price; an older invoice |
-| `alias_total` (7) | test | what all the invoices from "the forge" add up to | another named supplier's sum; a passed-on invoice counted twice |
+| `alias_total` (7) | test | what all the invoices from "the forge" add up to | another named supplier's sum; a passed-on invoice counted again, for one or for each message that passed it on |
 
 **No listed wrong value is one that a right answer states on its way.** A careful answer shows its working: the
 amounts it added, the sum so far, the sessions before the last. None of those is on a list of wrong values, so
 such an answer is `right` ([issue 1104](https://github.com/hherb/kastellan/issues/1104) was two keys that broke
-this). What is on a list is another *candidate*: an older invoice, an earlier price, a number that was replaced.
+this; a real run showed a third, `mail.final_destination`, which listed where the first leg ends and so marked
+down an answer that named the last leg). What is on a list is another *candidate*: an older invoice, an earlier price, a number that was replaced.
 Naming one of those beside the right value is `wrong`, which is why every question asks for the answer alone.
 
 **A wrong value that would break a rule of the keys is left out, and the question is still asked.** A key holds
 no whole amount, no amount the world states by itself, and no value that a question of another skill wants. In the
 five plans families of version 7, a listed wrong value that would break one of these is dropped from the list. An
-answer that gives it is then `incomplete` and not `wrong`. It is rare (`tests/test_families_plans_more.py` holds
-it to few worlds), and the other way was to lose the seed: a world needs every one of its forty questions.
+answer that gives it is then `incomplete` and not `wrong`. The other way was to lose the seed: a world needs every
+one of its forty questions. How often a list is short, over seeds 1 to 6100 at 600 mails: `discounted_item` has
+its three wrong values in 95 worlds of 100 and one alone in 2 of 1000 (it draws its item among those with the
+longest list, because another supplier's rate leaves whole cents of few items); `web_then_mail` lists all eight
+other bookings in 87 of 100 and seven in most of the rest. `tests/test_families_plans_more.py` and
+`tests/test_families_plans_invoices.py` hold each family to its full list in most worlds.
+
+**The same holds for the date in the question of `knowledge.preference`.** A model that ignores the zone gives
+that date, and so does one that adds the zone's hours where they are to be taken off. A question cannot list a
+value it states, so both mistakes are `incomplete`. The day that is listed is the date moved the wrong way.
 
 ## Reading a report
 
@@ -424,9 +434,9 @@ nothing an earlier question left is seen by a later one. A record says how many 
 own `plan.formulate` rows).
 
 **Knowledge questions** rest on a memory line, on what any model knows, or on a calculation (the table above
-has all ten). Three of them need two things from memory at once: `preference` the home time zone, `discount` the
-line that says which supplier "the forge" is and the line with that supplier's rate, `updated` the line that
-replaces an earlier one. Whether
+has all ten). `preference` needs the line with the home time zone. Two need two lines at once: `discount` the
+line that says which supplier "the forge" is and the line with that supplier's rate, `updated` a number and the
+line that replaces it. Whether
 a model searched for what it could have known is not in the verdict; the record's tool calls show it. **The
 benchmark daemon's clock is in UTC on every host** (`KASTELLAN_TIMEZONE=UTC`): each prompt names the current time
 with its zone, and with the host's own zone there the question about "my" date would have one answer in Sydney
@@ -575,7 +585,7 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   not read, or names a one-word place is let through. A value that a prompt states by chance (a date in an
   example) refuses the run for that seed: change the example or take another seed. One such example is known and
   is taken out of a file before it is compared, as the exact text it is: the day in the planner prompt's example
-  of `now`, which about one world in forty has in a key (`leak.EXAMPLES`). The same day anywhere else in a prompt
+  of `now`, which about one world in thirty has in a key (`leak.EXAMPLES`). The same day anywhere else in a prompt
   is still found. The mail and the pages are not compared; the model is meant to read those.
 - **The seed ledger is kept by honour.** It records what was run from this checkout and committed. It cannot know
   of a run elsewhere, of a world someone looked into by hand, or of a `dev` run made with `KBENCH_LEDGER` pointing
@@ -644,9 +654,11 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   question asks for the answer alone.
 - **Not every seed need have a world.** A world is the first of fifty memories that gives every knowledge and
   plans question; no other graph or web is tried after the mail is made, because that would be another mailbox.
-  Seeds 1 to 2000 all give one at 600 mails (the most memories one needs is 16), and `tests/test_world_families.py`
+  Seeds 1 to 6100 all give one at 600 mails (the most memories one needs is 16), and `tests/test_world_families.py`
   holds the first two hundred to twenty; a seed that gives none says so when its world is made, before any
-  question is asked.
+  question is asked. Three seeds of the first 12000 once gave none (4148, 4569, 6058: one operator alone had two
+  bookings, and the day `plans.web_then_mail` had to want was in the key of `mail.one_fact`). `mail.one_fact`
+  now keeps off the days bookings start on, and the test holds those three seeds.
 - **A page that does not exist is an answer, not a failure**: it is not in `failed_tool_calls`. A record counts
   such fetches on their own (`usage.not_found`), and the report's effort table has a column for them. A
   `plan.formulate` row over about 10 KB is cut by the daemon's audit mirror and loses its count of memory lines;

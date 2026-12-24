@@ -180,20 +180,21 @@ def lines(memory: Memory) -> tuple:
     such a world must never be written, because a run would ask its questions without their memory.
     """
     found = tuple(line for _, line in _named(memory))
-    for number, line in enumerate(found, 1):
+    # Each line as long as it will be once the web server's address stands where `URL` does.
+    sizes = [len(line.replace(URL, LONGEST_BASE)) for line in found]
+    for number, (line, size) in enumerate(zip(found, sizes), 1):
         why = None
         if not (line.isascii() and line.isprintable()):
             why = "holds a character that is not printable ASCII"
-        elif len(line.replace(URL, LONGEST_BASE)) > MAX_LINE_BYTES:
-            # As long as it will be once the web server's address stands where `URL` does.
+        elif size > MAX_LINE_BYTES:
             why = "is longer than {} bytes".format(MAX_LINE_BYTES)
         elif any(tag in line for tag in _TAGS):
             why = "holds a tag of the prompt's memory block"
         if why:
             raise ValueError("memory line {} {}".format(number, why))
-    if len(found) > MAX_LINES or sum(len(line) for line in found) > MAX_BYTES:
+    if len(found) > MAX_LINES or sum(sizes) > MAX_BYTES:
         raise ValueError("the memory has {} lines of {} bytes; at most {} lines of {} bytes fit".format(
-            len(found), sum(len(line) for line in found), MAX_LINES, MAX_BYTES))
+            len(found), sum(sizes), MAX_LINES, MAX_BYTES))
     return found
 
 

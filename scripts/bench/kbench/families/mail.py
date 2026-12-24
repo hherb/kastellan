@@ -3,7 +3,10 @@
 Every key is computed from the fact graph. Where a family has a choice (which
 invoice, which date), it draws it from a stream of its own, so the choice in one
 family never moves another's. The last two were added with generator version 7,
-behind the eight there were, so those keep their place and their bytes.
+behind the eight there were, so those keep their place and their bytes, but for
+two things: `one_fact`, in about six worlds of a hundred, asks about another
+invoice than it did, and `final_destination` lists one wrong value fewer (see
+there).
 """
 from __future__ import annotations
 
@@ -52,7 +55,15 @@ def _invoice_ids(invoices: list) -> list:
 
 
 def one_fact(graph: Graph) -> Question:
-    """The due date of one unpaid invoice whose organisation issued another."""
+    """The due date of one unpaid invoice whose organisation issued another.
+
+    No day of the key is a day a booking starts on. `plans.web_then_mail` wants such a day and lists
+    others as wrong; this question is fixed before that one is chosen, and where one operator alone
+    has two bookings no other choice there could mend a shared day: the seed would have no world.
+    So it is this question that keeps off those days. It is drawn as it was before it did, and drawn
+    again, among the invoices clear of them, only if the first draw is not: most worlds ask what they
+    asked in generator version 6.
+    """
     family = "mail.one_fact"
     received = _received(graph)
     choices = []
@@ -63,7 +74,14 @@ def one_fact(graph: Graph) -> Question:
             choices.append((inv, others))
     if not choices:
         raise _refuse(family, "no unpaid invoice with another from the same organisation and other dates")
-    inv, others = _stream(graph, family).pick(choices)
+    stream = _stream(graph, family)
+    inv, others = stream.pick(choices)
+    starts = {booking.starts for booking in graph.bookings}
+    if starts & (others | {inv.due}):
+        choices = [(i, days) for i, days in choices if not starts & (days | {i.due})]
+        if not choices:
+            raise _refuse(family, "a booking starts on a day of every key there could be")
+        inv, others = stream.pick(choices)
     return _question(
         family, "When is invoice {} from {} due?".format(inv.number, inv.org.name), _invoice_ids([inv]),
         required=(Value("date", inv.due.isoformat()),),
@@ -174,8 +192,11 @@ def currently_due(graph: Graph) -> Question:
 def final_destination(graph: Graph) -> Question:
     """Where a trip of several legs ends, which the booking's subject does not say.
 
-    The subject names where the first leg ends, so that is a decoy. Where the trip began is not: an
-    answer may well say it.
+    The subject names where the first leg ends, and the question is there to provoke that answer.
+    It is still no listed wrong value, and neither is any other stop of the trip: a right answer
+    that names the last leg, or every leg, states where a leg starts (a real run did, and was
+    `wrong` for it until generator version 7). Given alone, such a stop is `incomplete`. Wrong is
+    where another trip ends.
     """
     family = "mail.final_destination"
     choices = [b for b in graph.bookings
@@ -190,7 +211,7 @@ def final_destination(graph: Graph) -> Question:
     return _question(
         family, "Where does the trip booked under {} end?".format(booking.ref),
         [msg_id("booking", booking.ref)], required=(Value("name", booking.legs[-1].dest),),
-        decoys=[Value("name", place) for place in elsewhere | {booking.legs[0].dest}])
+        decoys=[Value("name", place) for place in elsewhere])
 
 
 def no_answer(graph: Graph) -> Question:

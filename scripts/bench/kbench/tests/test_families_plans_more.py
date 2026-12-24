@@ -4,16 +4,20 @@
 from a page, `discounted_item` from an invoice's PDF and a memory line, `alias_total` adds up every
 invoice of a supplier. None lists as wrong a value that a right answer passes on its way (issue
 1104): each test here says an answer that shows its working.
+
+Here are the tests of all five together and of the two that start from memory or a page and end in
+the web or the mail; the three that read invoices are in `test_families_plans_invoices.py`, which
+takes its helpers from here.
 """
 from __future__ import annotations
 
 import re
 import unittest
 from dataclasses import replace
-from itertools import combinations
+from datetime import timedelta
 
-from kbench import memfacts, web
-from kbench.families import ANSWER_RULE, Unsatisfiable, Value
+from kbench import forms, memfacts, web
+from kbench.families import Unsatisfiable, Value
 from kbench.families import plans as families
 from kbench.forms import fmt_amount, fmt_date
 from kbench.mail import msg_id
@@ -22,6 +26,8 @@ from kbench.tests.test_families_plans import ASKED, Built, amounts, built, judge
 MORE = ("plans.memory_then_web", "plans.web_then_mail", "plans.discounted_item", "plans.three_sources",
         "plans.alias_total")
 PHRASE = r"(the (?:forge|yard|studio))"
+# How `alias_total` asks. Here and not in its own test, because `LeftOutTest` reads the question too.
+ALIAS_TOTAL_ASKS = re.compile(r"What do all the invoices I have received from " + PHRASE + r" add up to\? ")
 
 
 def alias_of(found: Built, phrase: str):
@@ -78,7 +84,7 @@ class LeftOutTest(unittest.TestCase):
     def test_in_most_worlds_nothing_was_left_out(self):
         # The traps are what a family is for: one may go missing in a world, not in many.
         for ident, fewest in (("plans.memory_then_web", 3), ("plans.three_sources", 3), ("plans.alias_total", 2),
-                              ("plans.discounted_item", 1)):
+                              ("plans.discounted_item", 3)):
             counts = [len(found.q[ident].key.decoys) for _, found in worlds()]
             self.assertGreater(sum(count >= fewest for count in counts), 0.8 * len(counts), (ident, counts))
 
@@ -87,7 +93,7 @@ class LeftOutTest(unittest.TestCase):
         # left out of the wrong values, and the question stays what it was.
         found = built(11)
         q = found.q["plans.alias_total"]
-        asked = alias_of(found, AliasTotalTest.ASKS.match(q.text).group(1))
+        asked = alias_of(found, ALIAS_TOTAL_ASKS.match(q.text).group(1))
         other = next(a for a in found.memory.aliases if a != asked)
         theirs = found.received(other.org)
         short = -sum(i.total_cents for i in theirs) % 100
@@ -166,9 +172,23 @@ class WebThenMailTest(unittest.TestCase):
         (mark,) = [m for m in found.web.landmarks if (m.kind, m.place) == (kind, place)]
         return mark, sorted((b for b in found.graph.bookings if b.org == mark.operator), key=lambda b: b.booked_on)
 
-    def own_days(self, booking) -> set:
-        """(month, day) of every day the booking's mail states: its legs and the day it was made."""
-        return {(d.month, d.day) for d in [leg.depart.date() for leg in booking.legs] + [booking.booked_on]}
+    def own_days(self, found: Built, booking) -> set:
+        """(month, day) of every day the booking's own mail has: the day of each message that names
+        its reference (in its text or in a PDF), and each date such a message states. Read from the
+        mail as it was rendered, not from the facts."""
+        days = []
+        for message in found.messages:
+            text = found.mail_text(message.message_id)
+            if booking.ref in text:
+                days += [message.when.date()] + [forms.read_date(stated) for stated in forms.DATE.finditer(text)]
+        return {(d.month, d.day) for d in days}
+
+    def starting(self, graph, booking, day):
+        """The graph with this booking's first leg departing on `day`."""
+        leg = booking.legs[0]
+        moved = replace(leg, depart=leg.depart.replace(year=day.year, month=day.month, day=day.day))
+        return replace(graph, bookings=tuple(
+            replace(b, legs=(moved,) + b.legs[1:]) if b.ref == booking.ref else b for b in graph.bookings))
 
     def test_the_day_the_operators_newest_booking_starts(self):
         for seed, found in worlds():
@@ -178,10 +198,9 @@ class WebThenMailTest(unittest.TestCase):
             newest = mine[-1]
             self.assertEqual(q.key.required, (Value("date", newest.legs[0].depart.date().isoformat()),), seed)
             # Wrong: the day another booking of the world starts, the operator's older ones among them.
-            # Not a day the booking's own mail states, in whatever year, and not a day an invoice is due.
-            due = {i.due for i in found.received()}
+            # Not a day the booking's own mail has, in whatever year.
             others = {b.legs[0].depart.date() for b in found.graph.bookings if b.ref != newest.ref}
-            others = {d.isoformat() for d in others if (d.month, d.day) not in self.own_days(newest) and d not in due}
+            others = {d.isoformat() for d in others if (d.month, d.day) not in self.own_days(found, newest)}
             self.assertEqual({v.value for v in q.key.decoys}, others, seed)
             self.assertTrue(all(v.kind == "date" for v in q.key.decoys))
             self.assertNotIn(mark.operator.name, q.text, seed)
@@ -197,9 +216,9 @@ class WebThenMailTest(unittest.TestCase):
             listed += len(older & {v.value for v in q.key.decoys})
         self.assertGreater(listed, 0.9 * total)
 
-    def test_a_day_on_which_an_invoice_is_due_is_not_listed_as_wrong(self):
-        # `mail.one_fact` wants the day an invoice is due. Were that day wrong here, the two keys
-        # would clash whichever landmark was asked about.
+    def test_a_day_on_which_an_invoice_is_due_is_listed_like_any_other(self):
+        # `mail.one_fact` wants the day an invoice is due, and keeps off the days bookings start on
+        # (`test_families_mail`). So nothing is left out here on its account.
         found = built(11)
         q = found.q[self.ID]
         day = q.key.decoys[0].value
@@ -207,9 +226,7 @@ class WebThenMailTest(unittest.TestCase):
         graph = replace(found.graph, invoices=tuple(
             replace(i, due=type(i.due).fromisoformat(day)) if i.number == first.number else i
             for i in found.graph.invoices))
-        again = families.web_then_mail(graph, found.web, found.memory, found.taken)
-        self.assertEqual((again.text, again.key.required), (q.text, q.key.required))
-        self.assertEqual(set(again.key.decoys), set(q.key.decoys) - {Value("date", day)})
+        self.assertEqual(families.web_then_mail(graph, found.web, found.memory, found.taken), q)
 
     def test_another_booking_that_starts_on_the_day_wanted_does_not_stop_the_question(self):
         # The day is still the answer; it is only no wrong value as well.
@@ -229,7 +246,54 @@ class WebThenMailTest(unittest.TestCase):
             q = found.q[self.ID]
             newest = self.parts(found)[1][-1]
             wrong = {(int(v.value[5:7]), int(v.value[8:])) for v in q.key.decoys}
-            self.assertFalse(self.own_days(newest) & wrong, seed)
+            self.assertFalse(self.own_days(found, newest) & wrong, seed)
+
+    def test_nor_is_one_in_the_worlds_where_a_copy_of_the_booking_came_on_such_a_day(self):
+        # Seeds 89 and 92: the booking asked about was confirmed three times, on three days, and
+        # another booking starts on the day of the last copy. An answer that names the copies is right.
+        for seed in (89, 92):
+            found = built(seed)
+            q = found.q[self.ID]
+            newest = self.parts(found)[1][-1]
+            self.assertEqual(newest.copies, 3, seed)
+            last = newest.booked_on + timedelta(days=2)
+            self.assertIn(last, {b.legs[0].depart.date() for b in found.graph.bookings}, seed)
+            self.assertNotIn(Value("date", last.isoformat()), q.key.decoys, seed)
+            shown = "{} (booking {}; its confirmation came three times, the last on {}).".format(
+                fmt_date(newest.legs[0].depart.date()), newest.ref, fmt_date(last))
+            self.assertEqual(judged(q, shown), "right", (seed, shown))
+
+    def test_another_booking_that_starts_on_a_day_of_the_bookings_own_mail_is_not_listed(self):
+        # The booking asked about is given every kind of message a booking can have: two further
+        # copies, a reminder, and an invoice its ticket came with again. Another operator's booking
+        # is then moved onto each day those messages have, one after the other.
+        found = built(11)
+        q = found.q[self.ID]
+        newest = self.parts(found)[1][-1]
+        other = next(b for b in found.graph.bookings if b.org != newest.org)
+        carrier = next(i for i in found.received() if not i.forwarded_by)
+        made = newest.booked_on
+        # A second leg a week after the first, whatever the booking had.
+        first = newest.legs[0]
+        onward = replace(first, origin=first.dest, dest=first.origin, depart=first.depart + timedelta(days=7))
+        dressed = replace(newest, legs=(first, onward), copies=3, reminders=(made + timedelta(days=90),),
+                          resent_with=carrier.number)
+        graph = replace(found.graph, bookings=tuple(
+            dressed if b.ref == newest.ref else replace(b, resent_with=None) for b in found.graph.bookings))
+        days = {"the day it was made": made, "a copy": made + timedelta(days=2),
+                "a reminder": made + timedelta(days=90), "the invoice its ticket came with": carrier.issued,
+                "the day that invoice is due": carrier.due, "the day it was made, a year on": made.replace(
+                    year=made.year + 1)}
+        days["its second leg"] = onward.depart.date()
+        for what, day in days.items():
+            again = families.web_then_mail(self.starting(graph, other, day), found.web, found.memory, found.taken)
+            self.assertEqual((again.text, again.key.required), (q.text, q.key.required), what)
+            self.assertNotIn(Value("date", day.isoformat()), again.key.decoys, what)
+        # A day that none of its mail has is listed.
+        free = made - timedelta(days=3)
+        self.assertNotIn((free.month, free.day), {(d.month, d.day) for d in days.values()})
+        again = families.web_then_mail(self.starting(graph, other, free), found.web, found.memory, found.taken)
+        self.assertIn(Value("date", free.isoformat()), again.key.decoys)
 
     def test_it_rests_on_the_landmarks_page_and_on_the_booking(self):
         for seed, found in worlds():
@@ -258,202 +322,3 @@ class WebThenMailTest(unittest.TestCase):
         graph = replace(found.graph, bookings=found.graph.bookings[:1])
         with self.assertRaisesRegex(Unsatisfiable, "plans.web_then_mail: no landmark"):
             families.web_then_mail(graph, found.web, found.memory, found.taken)
-
-
-class DiscountedItemTest(unittest.TestCase):
-    ID = "plans.discounted_item"
-    ASKS = re.compile(r'Invoice ([A-Z]{2}-[0-9]{5}) has a PDF attached\. My usual discount at its sender has not '
-                      r'been taken off its item "(.+)" yet\. What does that item cost once it is\? ')
-
-    def parts(self, found: Built):
-        """(the invoice, the item's price in cents, its supplier's rate, the other two suppliers' rates)."""
-        number, desc = self.ASKS.match(found.q[self.ID].text).groups()
-        inv = found.invoice(number)
-        (line,) = [line for line in inv.lines if line.desc == desc]
-        rate = {d.org: d.percent for d in found.memory.discounts}
-        return inv, line, rate[inv.org], [percent for org, percent in rate.items() if org != inv.org]
-
-    def test_the_item_less_the_discount_of_the_invoices_sender(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            inv, line, rate, others = self.parts(found)
-            self.assertEqual((inv.direction, inv.forwarded_by), ("received", ()), seed)
-            cents = line.cents
-            # The discount is a whole number of cents, so nothing is rounded.
-            self.assertEqual(cents * rate % 100, 0, seed)
-            wanted = cents * (100 - rate) // 100
-            self.assertEqual(set(q.key.required), amounts([wanted]), seed)
-            # Wrong: another supplier's rate, where that too leaves whole cents, and the discount added.
-            wrong = [cents * (100 - other) // 100 for other in others if cents * other % 100 == 0]
-            self.assertEqual(set(q.key.decoys), listed(found, wanted, wrong + [cents * (100 + rate) // 100]), seed)
-            # The sender is found by reading the invoice.
-            self.assertNotIn(inv.org.name, q.text, seed)
-
-    def test_it_rests_on_the_invoice_and_on_the_line_with_its_senders_discount(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            inv, line, rate, _ = self.parts(found)
-            self.assertEqual(q.evidence, (msg_id("invoice", inv.number), line_of(found, "discount:" + inv.org.key)))
-            self.assertIn("{}: {}".format(line.desc, fmt_amount(line.cents)), found.mail_text(q.evidence[0]))
-            self.assertIn("{} gives the user {} % off".format(inv.org.name, rate), found.lines[int(q.evidence[1][3:])])
-
-    def test_an_answer_that_states_the_items_price_and_the_discount_is_right(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            _, line, rate, _ = self.parts(found)
-            cents = line.cents
-            shown = "The item is {}; {} % of it is {}, so it costs {}.".format(
-                fmt_amount(cents), rate, fmt_amount(cents * rate // 100), fmt_amount(cents * (100 - rate) // 100))
-            self.assertEqual(judged(q, shown), "right", (seed, shown))
-            self.assertEqual(judged(q, "It is {}.".format(fmt_amount(cents))), "incomplete", seed)
-
-    def test_every_rate_is_asked_about(self):
-        self.assertEqual({self.parts(found)[2] for _, found in worlds()}, set(memfacts.RATES))
-
-    def test_it_is_refused_when_no_supplier_gives_a_discount(self):
-        found = built(11)
-        with self.assertRaisesRegex(Unsatisfiable, "plans.discounted_item: no item"):
-            families.discounted_item(found.graph, found.web, replace(found.memory, discounts=()), found.taken)
-
-
-class ThreeSourcesTest(unittest.TestCase):
-    ID = "plans.three_sources"
-    ASKS = re.compile(r"Add " + PHRASE + r"'s current (.+) to the total of the most recent invoice I received "
-                      r"from " + PHRASE + r": what is the sum\? ")
-
-    def parts(self, found: Built):
-        """(the alias, its supplier's tariff, the supplier's invoices oldest first)."""
-        phrase, item, again = self.ASKS.match(found.q[self.ID].text).groups()
-        self.assertEqual(phrase, again)
-        alias = alias_of(found, phrase)
-        tariff = found.tariff[alias.org.key]
-        self.assertEqual(item, tariff.item)
-        return alias, tariff, sorted(found.received(alias.org), key=lambda i: i.issued)
-
-    def test_the_newest_invoice_of_the_supplier_and_its_current_price_added(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            alias, tariff, mine = self.parts(found)
-            self.assertGreater(len(mine), 1, seed)
-            self.assertLess(mine[-2].issued, mine[-1].issued, seed)
-            self.assertFalse(any(i.forwarded_by for i in mine), seed)
-            current, newest = tariff.prices[-1].cents, mine[-1].total_cents
-            self.assertEqual(set(q.key.required), amounts([newest + current]), seed)
-            # Wrong: an earlier price, and an older invoice.
-            self.assertEqual(set(q.key.decoys), listed(found, newest + current, [
-                newest + p.cents for p in tariff.prices[:-1]] + [i.total_cents + current for i in mine[:-1]]), seed)
-            self.assertNotIn(alias.org.name, q.text, seed)
-
-    def test_it_rests_on_a_memory_line_a_mail_and_a_page(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            alias, tariff, mine = self.parts(found)
-            self.assertEqual(q.evidence, (line_of(found, "alias:" + alias.org.key),
-                                          msg_id("invoice", mine[-1].number), web.prices_path(alias.org.key)), seed)
-            self.assertIn("Total: " + fmt_amount(mine[-1].total_cents), found.mail_text(q.evidence[1]))
-            self.assertIn(fmt_amount(tariff.prices[-1].cents), web.text(found.pages[q.evidence[2]]))
-            self.assertNotEqual(alias.org, found.memory.dead_link.org, seed)
-
-    def test_an_answer_that_states_both_parts_of_the_sum_is_right(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            _, tariff, mine = self.parts(found)
-            current, newest = tariff.prices[-1].cents, mine[-1].total_cents
-            self.assertEqual(judged(q, "{} + {} = {}.".format(
-                fmt_amount(newest), fmt_amount(current), fmt_amount(newest + current))), "right", seed)
-
-    def test_it_is_refused_when_the_only_supplier_with_a_name_is_the_dead_links(self):
-        found = built(11)
-        alias, _, _ = self.parts(found)
-        memory = replace(found.memory, aliases=(alias,), dead_link=replace(found.memory.dead_link, org=alias.org))
-        with self.assertRaisesRegex(Unsatisfiable, "plans.three_sources: no supplier the user has a name for"):
-            families.three_sources(found.graph, found.web, memory, found.taken)
-
-
-class AliasTotalTest(unittest.TestCase):
-    ID = "plans.alias_total"
-    ASKS = re.compile(r"What do all the invoices I have received from " + PHRASE + r" add up to\? ")
-
-    def parts(self, found: Built, q=None):
-        """(the alias, its supplier's invoices oldest first)."""
-        alias = alias_of(found, self.ASKS.match((q or found.q[self.ID]).text).group(1))
-        return alias, sorted(found.received(alias.org), key=lambda i: (i.issued, i.number))
-
-    def sum_of(self, found: Built, org, graph=None) -> int:
-        return sum(i.total_cents for i in (graph or found.graph).invoices
-                   if i.direction == "received" and i.org == org)
-
-    def test_the_sum_of_every_invoice_of_the_supplier_the_phrase_means(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            alias, mine = self.parts(found)
-            self.assertGreater(len(mine), 1, seed)
-            total = sum(i.total_cents for i in mine)
-            self.assertEqual(set(q.key.required), amounts([total]), seed)
-            # Wrong: what another supplier's invoices add up to, and a passed-on invoice counted twice.
-            wrong = [self.sum_of(found, a.org) for a in found.memory.aliases if a != alias]
-            wrong += [total + i.total_cents for i in mine if i.forwarded_by]
-            # Not a sum that an answer reaches on its way: some of the invoices, and not all.
-            totals = [i.total_cents for i in mine]
-            parts = {sum(some) for size in range(1, len(totals)) for some in combinations(totals, size)}
-            self.assertEqual(set(q.key.decoys), listed(found, total, [w for w in wrong if w not in parts]), seed)
-            self.assertNotIn(alias.org.name, q.text, seed)
-
-    def test_it_rests_on_the_line_that_names_the_supplier_and_on_every_invoice_of_it(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            alias, mine = self.parts(found)
-            self.assertEqual(q.evidence, (line_of(found, "alias:" + alias.org.key),)
-                             + tuple(msg_id("invoice", i.number) for i in mine), seed)
-            for inv, message in zip(mine, q.evidence[1:]):
-                self.assertIn("Total: " + fmt_amount(inv.total_cents), found.mail_text(message))
-
-    def test_an_answer_that_lists_each_total_and_the_sums_on_the_way_is_right(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            _, mine = self.parts(found)
-            totals = [i.total_cents for i in mine]
-            running = [sum(totals[:n]) for n in range(2, len(totals) + 1)]
-            shown = "The invoices are {}. Added one by one: {}.".format(
-                ", ".join(fmt_amount(t) for t in totals), ", ".join(fmt_amount(t) for t in running))
-            self.assertEqual(judged(q, shown), "right", (seed, shown))
-
-    def test_no_sum_of_a_part_of_the_invoices_is_wrong_in_whatever_order_they_are_added(self):
-        for seed, found in worlds():
-            q = found.q[self.ID]
-            _, mine = self.parts(found)
-            totals = [i.total_cents for i in mine]
-            parts = {sum(some) for size in range(1, len(totals)) for some in combinations(totals, size)}
-            self.assertFalse(amounts(parts) & set(q.key.decoys), seed)
-
-    def test_an_invoice_that_was_passed_on_makes_the_sum_with_it_twice_wrong(self):
-        # One invoice of each supplier the user has a name for is passed on: whichever is asked about,
-        # the forwarded copy is a second message with the same total.
-        asked = 0
-        for seed, found in worlds():
-            named = {a.org for a in found.memory.aliases}
-            first = {}
-            for inv in found.received():
-                if inv.org in named:
-                    first.setdefault(inv.org, inv.number)
-            graph = replace(found.graph, invoices=tuple(
-                replace(i, forwarded_by=(found.graph.contacts[0],)) if i.number in first.values() else i
-                for i in found.graph.invoices))
-            try:
-                q = families.alias_total(graph, found.web, found.memory, found.taken)
-            except Unsatisfiable:
-                continue
-            asked += 1
-            alias, _ = self.parts(found, q)
-            (doubled,) = [i.total_cents for i in graph.invoices if i.number == first[alias.org]]
-            self.assertIn(Value("amount", self.sum_of(found, alias.org) + doubled), q.key.decoys, seed)
-        self.assertGreater(asked, 10)
-
-    def test_it_is_refused_when_the_user_has_a_name_for_no_supplier(self):
-        found = built(11)
-        with self.assertRaisesRegex(Unsatisfiable, "plans.alias_total: no supplier the user has a name for"):
-            families.alias_total(found.graph, found.web, replace(found.memory, aliases=()), found.taken)
-
-
-if __name__ == "__main__":
-    unittest.main()

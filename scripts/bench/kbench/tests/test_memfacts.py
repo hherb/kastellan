@@ -6,6 +6,7 @@ import unittest
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from kbench import facts, filler, memfacts, pdf, shadow, web, webfacts, webfiller, world
 from kbench.facts import BOOKING_SHAPE, INVOICE_SHAPE
@@ -127,6 +128,16 @@ class MoreFactsTest(unittest.TestCase):
             for number in (old, new):
                 self.assertEqual(shaped(number, memfacts.MEMBERSHIP_SHAPE), {number}, seed)
 
+    def test_a_number_that_a_membership_has_is_drawn_again_for_the_replaced_pair(self):
+        # By chance that is one draw in millions, so the numbers are dealt here: the three of the
+        # memberships, then one of those again, then a new one twice, then another new one.
+        dealt = iter(["AAA-1111", "BBB-2222", "CCC-3333", "BBB-2222", "DDD-4444", "DDD-4444", "EEE-5555"])
+        graph, _, found, _, _ = built(11)
+        with mock.patch.object(memfacts.facts, "_code", lambda stream, shape: next(dealt)):
+            found = memfacts.build(graph, found, 0)
+        self.assertEqual([m.number for m in found.memberships], ["AAA-1111", "BBB-2222", "CCC-3333"])
+        self.assertEqual((found.renumbered.old, found.renumbered.new), ("DDD-4444", "EEE-5555"))
+
     def test_the_first_four_organisations_are_who_they_were_before_there_was_a_fifth(self):
         # The shuffle of the newsletter senders is cut one later, so nothing before the cut moved.
         for seed in SEEDS:
@@ -233,6 +244,22 @@ class LinesTest(unittest.TestCase):
         memfacts.lines(named(room - grown))
         with self.assertRaises(ValueError):
             memfacts.lines(named(room - grown + 1))
+
+    def test_all_the_lines_together_are_measured_with_that_address_as_well(self):
+        # Three names are made longer until the lines fill what there is room for, to the byte.
+        found = memory(11)
+        grown = len(web.LONGEST_BASE) - len(web.URL)
+        room = memfacts.MAX_BYTES - sum(len(line) for line in memfacts.lines(found)) - grown
+
+        def named(extra: int) -> memfacts.Memory:
+            shares = [extra // 3, extra // 3, extra - 2 * (extra // 3)]
+            return replace(found, memberships=tuple(
+                replace(m, org=replace(m.org, name=m.org.name + "x" * share))
+                for m, share in zip(found.memberships, shares)))
+
+        self.assertEqual(sum(len(line) for line in memfacts.lines(named(room))), memfacts.MAX_BYTES - grown)
+        with self.assertRaisesRegex(ValueError, "at most 16 lines of 2048 bytes fit"):
+            memfacts.lines(named(room + 1))
 
     def test_more_lines_than_fit_are_refused(self):
         found = memory(11)

@@ -36,7 +36,7 @@ _WORD = re.compile(r"[a-z0-9]+")
 # the file, or written in any other way, is found as before.
 #
 # - The planner prompt shows the `now` it is given with a day as an example. That day lies in the
-#   months a world's bookings and invoices fall in, so about one world in forty has a key with it
+#   months a world's bookings and invoices fall in, so about one world in thirty has a key with it
 #   (a booking departs then), and its run would be refused with nothing to take out of the prompt.
 #
 # `tests/test_leak.py` holds each against the prompts of the repository: one that no prompt says any

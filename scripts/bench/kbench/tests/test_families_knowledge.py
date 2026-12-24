@@ -141,8 +141,21 @@ class PreferenceTest(unittest.TestCase):
             both = "On {} for you ({} in UTC).".format(said(q.key.required[0]), fmt_date(day))
             self.assertEqual(judged(q, both), "right", seed)
 
+    def test_the_zone_applied_the_wrong_way_round_stays_on_the_date_in_the_question(self):
+        # The hours of the zone added where they are to be taken off, or the other way: the call
+        # would have to be within those hours of both ends of the day to leave it twice. So that
+        # mistake gives the date in the question, which no list can hold, and is `incomplete`.
+        for seed, anchor, found in worlds():
+            q = found.q["knowledge.preference"]
+            (day,) = dates_in(q.text)
+            hour, minute = map(int, self.TIME.search(q.text).groups())
+            there = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc).astimezone(
+                timezone(timedelta(hours=-found.memory.zone_hours)))
+            self.assertEqual(there.date(), day, seed)
+            self.assertNotIn(Value("date", day.isoformat()), q.key.required + q.key.decoys, seed)
+
     def test_the_day_on_the_other_side_is_wrong(self):
-        # The zone applied the wrong way round: a day no careful answer states (issue 1102, item 3).
+        # The date moved the wrong way: a day no careful answer states (issue 1102, item 3).
         for seed, anchor, found in worlds():
             q = found.q["knowledge.preference"]
             (day,) = dates_in(q.text)

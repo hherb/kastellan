@@ -385,3 +385,40 @@ day 1 November 2026. With bookings' days in a key, about one world in forty hold
 would be refused with nothing to take out of the prompt. `leak.EXAMPLES` names that one text, exactly as the
 prompt writes it; it is taken out of a file before the file is compared. A test holds it against the prompts
 of the repository.
+
+## Changed after the review (Task 8)
+
+One fresh reviewer read the whole branch and ran 86 mutants. What it found, and what was done:
+
+1. **`plans.web_then_mail` listed days of the booking's own mail as wrong.** A booking that was confirmed
+   three times has mail on three days, a reminded one on two more, and another booking can start on one of
+   them (9 worlds of 1000): an answer that named the copies was `wrong`. The days of a booking's messages are
+   now in one place (`mail.booking_days`, which `mail._booking` dates its messages by), and the family lists
+   none of them, nor the two days of an invoice the ticket came with again.
+2. **Some seeds had no world** (4148, 4569, 6058 of the first 12000; all three had one on `main`). One carrier
+   alone had two bookings, so `plans.web_then_mail` had one day it could want, and that day was in the key of
+   `mail.one_fact`: no memory mends that. `mail.one_fact` now keeps off the days bookings start on: it is
+   drawn as before, and drawn again among the invoices clear of them only if the first draw is not. That
+   changes a family of version 6 in 127 worlds of 2000 and refuses no graph. In return `plans.web_then_mail`
+   lists the days invoices are due again (item 3 of the list above is withdrawn in that part).
+3. **`plans.alias_total` listed "counted twice", but a passed-on invoice is in three messages** (two people
+   pass it on in every graph). Both sums are listed now: with one more message, and with each.
+4. **`plans.discounted_item` had no trap for the wrong supplier's rate in 37 worlds of 100.** It now draws its
+   item among those with the longest list of wrong values: three in 95 worlds of 100.
+5. **The reason given for the wrong day of `knowledge.preference` was false** (call 3). The zone applied the
+   wrong way round stays on the date in the question, which no list can hold; that mistake is `incomplete`.
+   The listed day is the date moved the wrong way. The key is unchanged; the docstring, the README and a test
+   now say what is so.
+6. Smaller: `memfacts.lines` measures all the lines together with the longest address too; tests for the part
+   sums of `alias_total`, for a replaced number that a membership has, and for the days above; the README's
+   rows for `currently_due`, `two_pages` and `sources_disagree`.
+
+7. **The real run showed a fault in a key of version 4, `mail.final_destination`.** It listed where the first
+   leg ends as wrong (the subject says that place, and the question is there to provoke it). The model
+   answered "ends at Amberly Downs (Leg 2: Pennyquay to Amberly Downs, departing 7 January 2026 at 17:55)":
+   right, and `wrong` for the stop before the end. That is the fault of issue 1104 in a third family, so the
+   same way out was taken: no stop of the trip itself is listed; given alone it is `incomplete`. The tests
+   that pinned the mail questions of versions 4 and 6 now put that one value back before they compare.
+
+Measured after these, at 600 mails: seeds 1 to 6100 and the 19 seeds the reviewer predicted all give a world
+(the most memories one needs is 16); 300 seeds at 5000 mails all do (the most is 9).

@@ -110,7 +110,7 @@ def _build_memory(graph: facts.Graph, messages: list, found: webfacts.WebFacts, 
     `earlier` are the mail and web questions. The memory changes neither the graph nor the web, so
     the mail and the pages of a world are the same whichever memory it ends up with.
     """
-    # A plans question keeps off the pages that the web questions rest on.
+    # The pages that the web questions rest on: `plans.first_plan_fails` keeps off them.
     taken = frozenset(path for q in earlier if q.skill == "web" for path in q.evidence)
     reason = ""
     for attempt in range(_MEMORY_ATTEMPTS):

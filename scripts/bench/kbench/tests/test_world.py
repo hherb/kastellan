@@ -44,7 +44,7 @@ PINNED = (7, {
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
     "memory/l1.json": "9f6ec9a3678896f25514597a691374696c5e59b41f7f6ff9cf710bd323a9a791",
-    "questions.json": "23acfc385afa5ffd1747f90a47b9f0321ae3d84074c6528927ae8ef5617d62db",
+    "questions.json": "8cb9045fe4dd9bd4143c5283438eacbe4c8255d7e3c2aa76ce71db7a03f0c3ed",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -325,11 +325,21 @@ class GenerateTest(unittest.TestCase):
             "The generator writes other bytes than when this was pinned. If a version of it is in use, raise "
             "GENERATOR_VERSION in kbench/__init__.py; then pin the new version and digests here.")
 
-    def test_the_mail_questions_are_byte_for_byte_those_of_version_4(self):
-        """The digest is the one version 4 pinned for its `questions.json`, which held these eight alone."""
+    def test_the_mail_questions_are_those_of_version_4_but_for_one_value_of_one_key(self):
+        """The digest is the one version 4 pinned for its `questions.json`, which held these eight alone.
+
+        One value has left a key since: `mail.final_destination` no longer lists where the first leg
+        ends as wrong. With that value put back, the bytes are those of version 4.
+        """
         out, _ = made(self)
         eight = json.loads((out / "questions.json").read_bytes())[:8]
         self.assertEqual({q["skill"] for q in eight}, {"mail"})
+        trip = next(q for q in eight if q["id"] == "mail.final_destination")
+        bookings = json.loads((out / "facts.json").read_bytes())["bookings"]
+        (booking,) = [b for b in bookings if b["ref"] in trip["text"]]
+        first = {"kind": "name", "value": booking["legs"][0]["dest"]}
+        self.assertNotIn(first, trip["key"]["decoys"])
+        trip["key"]["decoys"] = sorted(trip["key"]["decoys"] + [first], key=lambda v: v["value"])
         written = (json.dumps(eight, sort_keys=True, indent=1) + "\n").encode("ascii")
         self.assertEqual(hashlib.sha256(written).hexdigest(),
                          "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b")

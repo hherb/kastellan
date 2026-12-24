@@ -5,8 +5,8 @@ world's memory lines, `memfacts`), and what any model knows or can work out.
 
 - `from_memory`: a membership number that only a memory line states.
 - `preference`: the user's home time zone is in memory; the question gives a time in UTC and asks for
-  the date "for me". The time is chosen so that the date differs. The trap is the zone applied the
-  wrong way round: the day on the other side of the date in the question.
+  the date "for me". The time is chosen so that the date differs. Listed as wrong is the day on the
+  other side of the date in the question: the date moved the wrong way.
 - `reasoning`: payments every so many days between two dates; how much was paid. The trap is one
   payment too many. One too few is no listed wrong value: it is what was paid before the last
   payment, which a right answer that lists the payments shows on its way (issue 1104).
@@ -92,8 +92,11 @@ def preference(graph: Graph, web: WebFacts, memory: Memory) -> Question:
 
     East of UTC the call is late in the UTC day, so that at home it is already the next day; west of
     UTC it is early, so that at home it is still the day before. The date in the question is no wrong
-    value, though a model that ignores the zone gives it: a careful answer may repeat it. The day on
-    the other side of it is one: only the zone applied the wrong way round leads there.
+    value, though a model that ignores the zone gives it: a careful answer may repeat it. So does a
+    model that adds the zone's hours where they are to be taken off: the call is within those hours
+    of one end of the day only, so that mistake stays on the date in the question, and is
+    `incomplete`. The day on the other side is listed: an answer that knows the date changes and
+    moves it the wrong way. No careful answer states that day.
     """
     family = "knowledge.preference"
     stream = _stream(graph, web, memory, family)
@@ -214,6 +217,7 @@ def fair_share(graph: Graph, web: WebFacts, memory: Memory) -> Question:
     stream = _stream(graph, web, memory, family)
     friends = facts._between(stream, *_FRIENDS)
     # One share is `friends * part` cents, so the bill is `friends * (friends + 1) * part`.
+    # `-(-a // b)` is a / b rounded up: the smallest part whose share is no less than `_SHARE[0]`.
     part = facts._draw(
         lambda: facts._between(stream, -(-_SHARE[0] // friends), _SHARE[1] // friends),
         lambda p: _cents(friends * p, (friends + 1) * p), "share that has cents whoever is counted")

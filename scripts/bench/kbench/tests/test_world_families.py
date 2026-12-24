@@ -9,12 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from itertools import combinations
 
 from kbench import runner, world
-from kbench.families import clashing
+from kbench.families import Value, clashing
 
 ANCHOR = date(2026, 12, 22)
 SIZE = 600
@@ -58,6 +58,15 @@ def built(seed: int):
     return _BUILT[seed]
 
 
+def as_in_version_6(question, graph):
+    """The question with the one value its key had in version 6 and has no more."""
+    if question.id != "mail.final_destination":
+        return question
+    (booking,) = [b for b in graph.bookings if b.ref in question.text]
+    decoys = sorted(question.key.decoys + (Value("name", booking.legs[0].dest),), key=lambda v: v.value)
+    return replace(question, key=replace(question.key, decoys=tuple(decoys)))
+
+
 def digest(questions: list) -> str:
     text = json.dumps([asdict(q) for q in questions], sort_keys=True, indent=1)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
@@ -99,6 +108,31 @@ class EverySeedTest(unittest.TestCase):
             most = max(most, found.memory.attempt)
         self.assertLessEqual(most, 20)
 
+    def test_a_graph_with_one_operator_to_ask_about_still_gives_a_world(self):
+        # In these graphs one carrier alone has two bookings or more, so `plans.web_then_mail` has
+        # one day it can want, whatever the memory. Before `mail.one_fact` kept off the days bookings
+        # start on, that day was in its key and the seed had no world.
+        for seed in (4148, 4569, 6058):
+            found = world.build(seed, ANCHOR, SIZE)
+            self.assertEqual(len(found.questions), 40, seed)
+            busy = {b.org for b in found.graph.bookings
+                    if sum(other.org == b.org for other in found.graph.bookings) > 1}
+            self.assertEqual(len(busy), 1, seed)
+
+    def test_no_day_in_a_mail_or_web_key_is_a_day_a_booking_starts_on(self):
+        # The days `plans.web_then_mail` wants or lists. A day shared with a question that is fixed
+        # before the memory is chosen is one that no other memory could mend.
+        dates = 0
+        for seed in range(1, 41):
+            found = built(seed)
+            starts = {b.starts.isoformat() for b in found.graph.bookings}
+            for q in found.questions:
+                if q.skill in ("mail", "web"):
+                    days = {v.value for v in q.key.required + q.key.decoys + q.key.items if v.kind == "date"}
+                    dates += len(days)
+                    self.assertFalse(days & starts, (seed, q.id))
+        self.assertGreater(dates, 100)
+
     def test_another_anchor_gives_worlds_as_well(self):
         for seed in range(1, 41):
             self.assertEqual(len(world.build(seed, date(2027, 3, 1), SIZE).questions), 40, seed)
@@ -115,11 +149,13 @@ class EverySeedTest(unittest.TestCase):
 class KeptTest(unittest.TestCase):
     def test_the_mail_and_web_questions_of_version_6_kept_their_bytes(self):
         # The families of version 7 were added behind them and draw from streams of their own.
-        questions = built(11).questions
+        # But for one value: `mail.final_destination` no longer lists where the first leg ends as
+        # wrong (a right answer that names the last leg states it). It is put back before comparing.
+        found = built(11)
         for skill, (count, pinned) in VERSION_6.items():
-            asked = [q for q in questions if q.skill == skill]
+            asked = [q for q in found.questions if q.skill == skill]
             self.assertEqual(len(asked), 10)
-            self.assertEqual(digest(asked[:count]), pinned, skill)
+            self.assertEqual(digest([as_in_version_6(q, found.graph) for q in asked[:count]]), pinned, skill)
 
     def test_the_graph_and_the_web_of_a_world_are_the_first_that_gave_the_questions_of_version_6(self):
         # A new family that refused a graph or a web would move the mail and the pages of that seed.

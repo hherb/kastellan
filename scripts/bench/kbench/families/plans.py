@@ -13,7 +13,7 @@ from the facts (the graph, the web's facts, the memory), never from a rendered m
 - `first_plan_fails`: what several units cost at an organisation whose price list, by a memory line,
   is at an address that does not exist. A plan that trusts the line fails and has to be replaced.
 - `total_several`: the sum of the five to eight newest bills of one utility. The traps are one bill
-  too many, and the right number counted from the wrong end.
+  too many, and as many bills without the newest.
 - `pdf_against_page`: the difference between one item of an invoice's PDF and a current price.
 - `memory_then_web`: what several units cost at a supplier named only by what the user calls it. The
   traps are an earlier price, and the price of another supplier the user has a name for.
@@ -25,21 +25,23 @@ from the facts (the graph, the web's facts, the memory), never from a rendered m
 - `three_sources`: the newest invoice of a supplier the user has a name for, plus that supplier's
   current price: a memory line, a mail and a page. The traps are an earlier price and an older invoice.
 - `alias_total`: every invoice of a supplier the user has a name for, added up. The traps are another
-  supplier's invoices, and an invoice counted twice because someone passed it on as well.
+  supplier's invoices, and an invoice counted again for a message that passed it on.
 
 The last five came with generator version 7.
 
 A careful answer shows its working, so no value of a worked-out key is an amount that the world
 states anywhere (`_stated`), nor a whole amount. Two families want a value that is stated as it is:
 `memory_then_mail` an invoice's total and `web_then_mail` a day, neither of which a mail or web
-question wants (`families.clashing`, in `world`).
+question wants (`families.clashing`, in `world`; `mail.one_fact` keeps off the days bookings start on).
 
 A family that a graph can leave without any choice would cost that seed its world: no other memory
 mends what the graph decides, and no other graph is tried once the mail is made. So the five
 families of version 7 leave out a wrong value that would break a rule, and pass over a choice only
 where the wanted value would or where no wrong value is left (`_listed`). And where few values
-divide, `discounted_item` asks about the many items of an invoice and not about its one total. Nor is a listed wrong value a sum that a right answer passes on its way: "one bill too
-few" is the running total before the last bill when the bills are added newest first, so
+divide, `discounted_item` asks about the many items of an invoice and not about its one total.
+
+Nor is a listed wrong value a sum that a right answer passes on its way: "one bill too few" is the
+running total before the last bill when the bills are added newest first, so
 `total_several` does not list it, and `alias_total` lists no sum of a part of the invoices (issue
 1104).
 
@@ -51,7 +53,7 @@ from __future__ import annotations
 from .. import memfacts
 from .. import web as pages_of
 from ..facts import Bill, Graph, Org
-from ..mail import msg_id
+from ..mail import booking_days, msg_id
 from ..memfacts import Memory
 from ..rng import Stream
 from ..webfacts import Tariff, WebFacts
@@ -196,8 +198,8 @@ def memory_then_mail(graph: Graph, web: WebFacts, memory: Memory, taken: frozens
             continue
         # The newest of each other supplier, unless it was passed on: a mail question wants the total of
         # an invoice that was passed on (`mail.passed_on`), and a value wanted there cannot be wrong here.
-        others = [newest.total_cents for newest in (_newest_first(graph, a.org)[0] for a in memory.aliases if a != alias)
-                  if not newest.forwarded_by]
+        newest_of_others = [_newest_first(graph, a.org)[0] for a in memory.aliases if a != alias]
+        others = [inv.total_cents for inv in newest_of_others if not inv.forwarded_by]
         decoys = [i.total_cents for i in mine[1:]] + others
         if len(set(decoys)) == len(decoys) and mine[0].total_cents not in decoys:
             choices.append((alias, mine[0], decoys))
@@ -312,18 +314,25 @@ def web_then_mail(graph: Graph, web: WebFacts, memory: Memory, taken: frozenset)
     Only the landmark's page says who operates it; the booking is in the mail. Wrong is the day the
     first leg of another booking departs: an older one with that operator, or one with another.
 
-    Two kinds of such days are in no list. A day that the booking's own mail states (the day wanted,
-    its later legs, the day it was made), in whatever year: an answer may give those as well, and a
-    date written without its year states that day of any year (`normalise.states`). And a day on
-    which an invoice is due: a mail question may want exactly that day (`mail.one_fact`), and every
-    landmark here would list it, so that no other choice could mend the clash.
+    No day that the booking's own mail has is in the list, in whatever year: the day wanted, its
+    later legs, the day of each message about it (the confirmation, its further copies, a reminder:
+    `mail.booking_days`), and the two days of an invoice its ticket came with again. An answer may
+    give those as well, and a date written without its year states that day of any year
+    (`normalise.states`).
+
+    No mail question shares a day with this key: `mail.one_fact` wants a day an invoice is due, and
+    keeps off the days bookings start on.
     """
     family = "plans.web_then_mail"
-    starts = {booking.ref: booking.legs[0].depart.date() for booking in graph.bookings}
-    due = {inv.due for inv in _received(graph)}
+    starts = {booking.ref: booking.starts for booking in graph.bookings}
+    invoices = {inv.number: inv for inv in graph.invoices}
 
-    def day_of_year(day) -> tuple:
-        return day.month, day.day
+    def own_days(booking) -> set:
+        """(month, day) of every day the mail about this booking has."""
+        days = [leg.depart.date() for leg in booking.legs] + booking_days(booking)
+        if booking.resent_with:
+            days += [invoices[booking.resent_with].issued, invoices[booking.resent_with].due]
+        return {(day.month, day.day) for day in days}
 
     choices = []
     for mark in web.landmarks:
@@ -332,9 +341,9 @@ def web_then_mail(graph: Graph, web: WebFacts, memory: Memory, taken: frozenset)
         if len(mine) < 2:
             continue
         newest = mine[-1]
-        own = {day_of_year(day) for day in [leg.depart.date() for leg in newest.legs] + [newest.booked_on]}
+        own = own_days(newest)
         decoys = sorted({day for ref, day in starts.items()
-                         if ref != newest.ref and day_of_year(day) not in own and day not in due})
+                         if ref != newest.ref and (day.month, day.day) not in own})
         if decoys:
             choices.append((mark, newest, decoys))
     if not choices:
@@ -355,6 +364,10 @@ def discounted_item(graph: Graph, web: WebFacts, memory: Memory, taken: frozense
     to a whole number of cents, so nothing is rounded. Wrong are the item less another supplier's rate
     (where that too leaves whole cents) and the item with the discount added. The item's price and
     the discount itself are in no list, so an answer may state them on its way.
+
+    Another supplier's rate is the trap this family is for, and it leaves whole cents of few items.
+    So the item is drawn among those with the longest list of wrong values: in nearly every world
+    that is an item both other rates divide.
 
     It asks about an item and not about the total: an invoice has one total and six items or more,
     and a rate divides only one amount in four to ten.
@@ -377,7 +390,9 @@ def discounted_item(graph: Graph, web: WebFacts, memory: Memory, taken: frozense
     if not choices:
         raise _refuse(family, "no item of an invoice of a supplier with a discount leaves whole cents that keep "
                               "the rules")
-    inv, line, decoys = _stream(graph, web, memory, family).pick(choices)
+    longest = max(len(decoys) for _, _, decoys in choices)
+    inv, line, decoys = _stream(graph, web, memory, family).pick(
+        [choice for choice in choices if len(choice[2]) == longest])
     return _question(
         family, 'Invoice {} has a PDF attached. My usual discount at its sender has not been taken off its item '
         '"{}" yet. What does that item cost once it is?'.format(inv.number, line.desc),
@@ -429,9 +444,10 @@ def alias_total(graph: Graph, web: WebFacts, memory: Memory, taken: frozenset) -
     """What all the invoices of a supplier the user has a name for add up to.
 
     Wrong are what the invoices of each other such supplier add up to (the wrong line was used) and,
-    where someone passed one of the invoices on, the sum with that invoice twice: its total is in two
-    messages. No wrong value is the sum of a part of the invoices, so an answer may add them one by
-    one, in any order (issue 1104).
+    where an invoice was passed on, the sums with that invoice counted again: its total is in one
+    more message for each person who passed it on, and an answer that adds messages may count one
+    of those or all of them. No wrong value is the sum of a part of the invoices, so an answer may
+    add them one by one, in any order (issue 1104).
     """
     family = "plans.alias_total"
     stated = _stated(graph, web)
@@ -443,7 +459,8 @@ def alias_total(graph: Graph, web: WebFacts, memory: Memory, taken: frozenset) -
             continue
         total = sums[alias.org]
         decoys = [cents for org, cents in sums.items() if org != alias.org]
-        decoys += [total + inv.total_cents for inv in mine if inv.forwarded_by]
+        decoys += [total + times * inv.total_cents
+                   for inv in mine for times in range(1, len(inv.forwarded_by) + 1)]
         # Nor a sum that an answer reaches while it adds the invoices up, in whatever order.
         parts = _part_sums([inv.total_cents for inv in mine])
         decoys = _listed(total, [cents for cents in decoys if cents not in parts], stated)
