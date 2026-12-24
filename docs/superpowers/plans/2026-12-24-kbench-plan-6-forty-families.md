@@ -351,3 +351,37 @@ count by position), `README.md`, the module docstrings that count families.
 - [ ] **Step 4:** one fresh reviewer over the whole branch, in a worktree of its own; fix what it finds test
   first; file the small findings as one issue.
 - [ ] **Step 5:** handover, roadmap, PR (it closes issue 1104; issue 1102 stays open for items 9 to 12).
+
+---
+
+## Changed while building (Task 6)
+
+The table of call 7 and the text of Task 6 say what was planned. Building the plans families showed four
+things the plan did not know; the code and the README say what is built.
+
+1. **`plans.discounted_invoice` became `plans.discounted_item`.** A rate divides one amount in four to ten,
+   and an invoice has one total: over 200 seeds, three graphs had no total that any memory could ask about,
+   and a seed without a world is lost. An invoice has six to fourteen items, so the family asks about one
+   item of the PDF. The question: `Invoice {number} has a PDF attached. My usual discount at its sender has
+   not been taken off its item "{desc}" yet. What does that item cost once it is?`
+2. **A wrong value that would break a rule is left out; the choice is not refused** (`plans._listed`). The
+   five new families choose among three suppliers or three operators. One whole amount among five wrong values
+   cost a supplier, and all three in some graphs. A choice is passed over only where the wanted value breaks a
+   rule or no wrong value is left.
+3. **`plans.web_then_mail` does not keep off the pages of the web questions, and lists fewer days.** No value
+   of a web question is on a landmark's page, so the rule bought nothing and cost worlds. A day on which an
+   invoice is due is not listed as wrong (`mail.one_fact` may want it, and every landmark would list it), nor
+   is a day that the booking's own mail states. `plans.memory_then_web` and `plans.three_sources` do not keep
+   off those pages either, as `plans.mail_then_web` never did.
+4. **`plans.memory_then_mail` (a family of version 6) no longer lists the total of a passed-on invoice as
+   wrong.** `mail.passed_on` wants that total, so the two keys clashed in every memory with a name for that
+   supplier.
+
+Measured after these: seeds 1 to 2000 at the small size all give a world; the most memories one needs is 16
+(before: 7 of the first 200 seeds gave none).
+
+**The leak check and the planner prompt.** `prompts/agent_notebook.md` shows the `now` it is given with the
+day 1 November 2026. With bookings' days in a key, about one world in forty holds that day, and its run
+would be refused with nothing to take out of the prompt. `leak.EXAMPLES` names that one text, exactly as the
+prompt writes it; it is taken out of a file before the file is compared. A test holds it against the prompts
+of the repository.
