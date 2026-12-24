@@ -245,8 +245,14 @@ by you alone (`chmod 600`) and belongs in no repository: the questions are about
 **This is the one command that reaches the live agent.** What it does there, and no more:
 
 - It runs the installed `~/.local/lib/kastellan/kastellan-cli ask --classification-floor Public <question>` once for
-  each question, as you would by hand. The child is given `HOME`, `USER`, `PATH`, `XDG_RUNTIME_DIR` and
+  each question, the command of the trials. The child is given `HOME`, `USER`, `PATH`, `XDG_RUNTIME_DIR` and
   `DBUS_SESSION_BUS_ADDRESS` and no other variable, so nothing of the benchmark can point it elsewhere.
+- **The floor is `Public` whatever the question is about.** Typed without the flag, `ask` reads the question for
+  words such as `patient` or `password` and sets a higher floor itself; the daemon then refuses a plan that
+  classifies a step below it. With the flag that check has nothing to hold on to, and these questions are about
+  your real mail. Where the flag kept the floor below what the wording asks for, the question is marked: a line
+  `- floor:` in `answers.md`, `"floor_held": true` in `realism.json`, and a word in the line that is printed. Ask
+  such a question by hand, without the flag, if it should not be asked this way.
 - **Each question is a task of your live agent like any other**: it is in its audit log, it uses its tools and its
   model, and what the agent learns from it stays in its memory.
 - It changes no setting and stops, starts and reads nothing. It refuses while a benchmark instance is up (the two
@@ -254,9 +260,9 @@ by you alone (`chmod 600`) and belongs in no repository: the questions are about
 - An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task.
 
 The questions and the answers go to `~/.local/state/kastellan/bench/realism-<UTC time>/` (mode 0700): `answers.md`
-with each question, its answer and an empty `Grade:` line, and `realism.json` with the times, exit statuses and task
-numbers only. Nothing that is printed holds a question or an answer, and no points are given. **Never commit or
-paste `answers.md`.**
+with each question, its answer and an empty `Grade:` line, and `realism.json` with the times, exit statuses, task
+numbers and the mark of a held floor only. Nothing that is printed holds a question or an answer, and no points are
+given. **Never commit or paste `answers.md`.**
 
 ## Where things are
 

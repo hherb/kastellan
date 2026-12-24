@@ -19,6 +19,15 @@ This is the one command that reaches the live agent, so it is kept narrow:
 Each question is a task of the live agent like any other the operator asks: it is in its audit log,
 and what the agent learns from it stays in its memory.
 
+The floor is given as `Public`, as in the trials these questions come from, so that the same question
+is asked under the same rules every time. That has a price here, where the questions are about real
+mail. `ask` without the flag reads the question for words such as `patient` or `password` and sets a
+higher floor itself; with the flag it does not, and the daemon then lets a step be classified below
+what those words ask for. `ask` says so in a warning (`submission_payload` in ask.rs), which main.rs
+writes to the standard error at the level that is shown when `RUST_LOG` is not set, and the child is
+not given it. A question it was said of is marked in both files and in what is printed, without the
+class and without the words that were found.
+
 The words of the command are `asking.ask_argv`'s; where the program is installed is `live`'s.
 """
 from __future__ import annotations
@@ -43,6 +52,8 @@ ENV = ("HOME", "USER", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _CLI = live._PROGRAM + "-cli"
 ANSWERS = "answers.md"
 RECORD = "realism.json"
+# In the warning of `ask` that the floor it was given is below the one the question's wording asks for.
+_FLOOR_HELD = "suppressed an elevation the keyword classifier would have made"
 
 
 def questions(path: Path) -> list:
@@ -95,7 +106,9 @@ def _ask(program: Path, env: dict, question: str, popen, now, sleep) -> tuple:
     submitted = _TASK_ID.search(said)
     return {"seconds": round(seconds, 1), "exit_code": child.returncode, "timed_out": not in_time,
             # By which the operator finds the task in the live agent's own records.
-            "task_id": int(submitted.group(1)) if submitted else None, "answer_chars": len(answer)}, answer
+            "task_id": int(submitted.group(1)) if submitted else None, "answer_chars": len(answer),
+            # The floor that was given kept `ask` from setting the higher one it read from the question.
+            "floor_held": _FLOOR_HELD in said}, answer
 
 
 def _page(name: str, asked: list) -> str:
@@ -109,8 +122,10 @@ def _page(name: str, asked: list) -> str:
                 "- seconds: {}".format(record["seconds"]),
                 "- exit status: {}{}".format(record["exit_code"], " (ended after the limit)" if record["timed_out"]
                                              else ""),
-                "- task: {}".format(record["task_id"] if record["task_id"] is not None else "none was submitted"),
-                "", "Answer:", ""]
+                "- task: {}".format(record["task_id"] if record["task_id"] is not None else "none was submitted")]
+        if record["floor_held"]:
+            out += ["- floor: Public, below what the wording of the question asks for"]
+        out += ["", "Answer:", ""]
         # Indented, so that whatever marks the answer holds stay text.
         out += ["    " + line for line in answer.splitlines()] or ["    (none)"]
         out += ["", "Grade:", ""]
@@ -150,7 +165,8 @@ def run(p, asked_for: Sequence[str], out: Path, *, env: Mapping[str, str] = os.e
             described["asked"].append(record)
             replace_file(out / ANSWERS, _page(out.name, asked).encode("utf-8"), 0o600)
             replace_file(out / RECORD, (json.dumps(described, indent=1) + "\n").encode("utf-8"), 0o600)
-            say("{}/{}: {:.0f} s, exit status {}{}".format(
+            say("{}/{}: {:.0f} s, exit status {}{}{}".format(
                 number, len(asked_for), record["seconds"], record["exit_code"],
-                ", ended after the limit" if record["timed_out"] else ""))
+                ", ended after the limit" if record["timed_out"] else "",
+                ", the floor was held below what its wording asks for" if record["floor_held"] else ""))
     return 0 if all(record["exit_code"] == 0 for record in described["asked"]) else 1

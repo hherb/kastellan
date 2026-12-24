@@ -14,6 +14,10 @@ from .runs import Case
 
 QUESTIONS = ["What did the plumber charge in March?", "When is the dentist?"]
 ANSWER = "AUD 1,284.37, paid on the third."
+# What `ask` says when the floor it was given is below the one it reads from the question's wording.
+WARNING = ('2026-12-24T01:02:03.000000Z  WARN kastellan_cli::ask: an operator classification floor '
+           '(--classification-floor / classification_floor) suppressed an elevation the keyword classifier would '
+           'have made inferred_class="Personal" inferred_signals=["my_email"] operator_floor="Public"\n')
 
 
 class RealismCase(Case):
@@ -29,6 +33,8 @@ class RealismCase(Case):
         self.out = self.tmp / "runs" / "realism-20261224T010203"
         # What the fake `ask` does, child by child: its exit status, or None for one that does not end.
         self.ends = []
+        # Child by child: whether `ask` says that the floor it was given kept a higher one from being set.
+        self.warns = []
         self.env.update(KASTELLAN_DATA_DIR="/bench/data", XDG_RUNTIME_DIR="/run/user/1000", PATH="/usr/bin",
                         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus", SECRET_TOKEN="hush")
 
@@ -43,6 +49,8 @@ class RealismCase(Case):
                 self.returncode = case.ends.pop(0) if case.ends else 0
                 kwargs["stderr"].write("ask: submitted task {} (lane=fast); waiting for completion\n".format(
                     40 + len(case.children)).encode())
+                if case.warns and case.warns.pop(0):
+                    kwargs["stderr"].write(WARNING.encode())
                 if self.returncode is not None:
                     kwargs["stdout"].write((ANSWER + "\n").encode())
 
@@ -149,10 +157,29 @@ class RunTest(RealismCase):
             self.assertNotIn(private, told)
         found = json.loads((self.out / "realism.json").read_text())
         self.assertEqual(found["asked"], [
-            {"number": 1, "seconds": 0.0, "exit_code": 0, "timed_out": False, "task_id": 41, "answer_chars": 33},
-            {"number": 2, "seconds": 0.0, "exit_code": 0, "timed_out": False, "task_id": 42, "answer_chars": 33}])
+            {"number": 1, "seconds": 0.0, "exit_code": 0, "timed_out": False, "task_id": 41, "answer_chars": 33,
+             "floor_held": False},
+            {"number": 2, "seconds": 0.0, "exit_code": 0, "timed_out": False, "task_id": 42, "answer_chars": 33,
+             "floor_held": False}])
         self.assertEqual((found["realism_id"], found["questions"]), (self.out.name, 2))
         self.assertEqual(self.said[-2:], ["1/2: 0 s, exit status 0", "2/2: 0 s, exit status 0"])
+
+    def test_a_floor_that_was_held_below_what_the_wording_asks_for_is_recorded_and_said(self):
+        """The floor is given, so `ask` does not raise it from the question's words; it only says that it
+        would have. That is kept for the question, without the class and without the words that it found."""
+        self.warns = [True, False]
+        self.assertEqual(self.go(), 0)
+        asked = json.loads((self.out / "realism.json").read_text())["asked"]
+        self.assertEqual([found["floor_held"] for found in asked], [True, False])
+        first, second = (self.out / "answers.md").read_text().split("\n## 2\n")
+        self.assertIn("\n- floor: Public, below what the wording of the question asks for\n", first)
+        self.assertNotIn("- floor:", second)
+        self.assertEqual(self.said[-2:], [
+            "1/2: 0 s, exit status 0, the floor was held below what its wording asks for",
+            "2/2: 0 s, exit status 0"])
+        told = (self.out / "realism.json").read_text() + "\n".join(self.said)
+        for private in ("Personal", "my_email", "inferred"):
+            self.assertNotIn(private, told)
 
     def test_an_ask_that_does_not_end_is_interrupted_and_the_next_question_is_still_asked(self):
         self.ends = [None, 0]
