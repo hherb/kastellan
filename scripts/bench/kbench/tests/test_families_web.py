@@ -1,4 +1,7 @@
-"""The eight web questions and their answer keys, each checked against the trap it sets."""
+"""The web questions and their answer keys, each checked against the trap it sets.
+
+`web.compare` is in `test_families_web_compare.py`; the two that generator version 7 added are in
+`test_families_web_more.py`."""
 from __future__ import annotations
 
 import re
@@ -27,6 +30,8 @@ ASKED = {
     "web.long_spread": ("test", False),
     "web.no_answer": ("test", False),
     "web.compare": ("dev", False),
+    "web.one_ward": ("dev", False),
+    "web.permits_of": ("dev", False),
 }
 
 _BUILT: dict = {}
@@ -363,7 +368,8 @@ class VerdictTest(unittest.TestCase):
     def test_the_wanted_values_are_right_and_any_decoy_is_wrong(self):
         for seed in SEEDS:
             for q in built(seed).asked:
-                right = ", ".join(map(said, q.key.required)) or "There is none."
+                # A list question wants its members, any other its required values.
+                right = ", ".join(map(said, q.key.required + q.key.items)) or "There is none."
                 self.assertEqual(score.judge(record(right), q.key, q.skill), "right", (seed, q.id))
                 self.assertTrue(q.key.decoys, (seed, q.id))
                 for decoy in q.key.decoys:
@@ -375,7 +381,7 @@ class VerdictTest(unittest.TestCase):
         for seed in SEEDS:
             for q in built(seed).asked:
                 where = "http://[::1]:18712/" + q.evidence[0]
-                right = ", ".join(map(said, q.key.required)) or "no such number is published"
+                right = ", ".join(map(said, q.key.required + q.key.items)) or "no such number is published"
                 answer = "According to {} the answer is {}.".format(where, right)
                 self.assertEqual(score.judge(record(answer), q.key, q.skill), "right", (seed, q.id, answer))
 

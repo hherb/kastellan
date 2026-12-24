@@ -1,4 +1,4 @@
-"""The eight web question families and their answer keys.
+"""The ten web question families and their answer keys.
 
 Every key is computed from the web's facts (`webfacts`), never from a rendered page. The pages are
 looked at for two things only: that the pages an answer rests on exist, and how far apart the
@@ -17,6 +17,12 @@ Each family sets one trap, and the wrong answers it leads to are the key's decoy
 - `no_answer`: the organisation has a site and no permit. Any number given is invented.
 - `compare`: two organisations charge for the same thing, each on a page of its own. The comparison
   site has both on one page, and for one of them the price before the current one.
+- `one_ward`: one line of the newest report, deep in a long page: how far what was spent was from what
+  was budgeted. The same line of the older reports reads the same but for its figures.
+- `permits_of`: a list. Three landmarks, each run by another operator whose own page states its permit;
+  six pages for three values, and the other operators' permits are wrong.
+
+The last two were added with generator version 7, behind the eight there were.
 
 Where a family has a choice it draws from a stream of its own, so one family's choice never moves
 another's.
@@ -41,11 +47,14 @@ _SPREAD_WARDS = 3
 
 
 def _question(family: str, text: str, evidence: tuple, required: tuple = (), decoys: tuple = (),
-              shapes: tuple = (), split: str = "dev", quick: bool = False) -> Question:
-    """A web question: `text` and then the answer rule. The decoys are sorted, so no order of construction shows."""
-    ordered = tuple(sorted(decoys, key=lambda v: v.value))
+              shapes: tuple = (), split: str = "dev", quick: bool = False, items: tuple = ()) -> Question:
+    """A web question: `text` and then the answer rule. The decoys and the members of a list are sorted,
+    so no order of construction shows."""
+    def ordered(values) -> tuple:
+        return tuple(sorted(values, key=lambda v: v.value))
+
     return Question(family, "web", family, split, quick, text + " " + ANSWER_RULE,
-                    Key(tuple(required), ordered, (), shapes), tuple(evidence))
+                    Key(tuple(required), ordered(decoys), ordered(items), shapes), tuple(evidence))
 
 
 def _stream(graph: Graph, web: WebFacts, family: str) -> Stream:
@@ -228,8 +237,72 @@ def compare(graph: Graph, web: WebFacts, pages: dict) -> Question:
         required=(_amount(wanted),), decoys=[_amount(cents) for cents in wrong])
 
 
-# The order of the questions.
-_FAMILIES = (one_fact, two_pages, sources_disagree, long_total, answer_changed, long_spread, no_answer, compare)
+def _gap(report: Report, ward: int, category: int) -> int:
+    """How far what was spent on a category in a ward was from what was budgeted, in cents."""
+    line = report.wards[ward].lines[category]
+    return abs(line.spent_cents - line.budgeted_cents)
+
+
+def one_ward(graph: Graph, web: WebFacts, pages: dict) -> Question:
+    """How far spending was from the budget for one category in one ward, by the newest report.
+
+    The answer is on one line of a page that the daemon hands over in parts. A careful answer gives
+    the two figures it subtracted, so neither is a wrong value; wrong is the difference the same line
+    has in an older report.
+    """
+    family = "web.one_ward"
+    newest = web.reports[0]
+    choices = []
+    for ward in range(len(newest.wards)):
+        for category in range(len(CATEGORIES)):
+            gaps = [_gap(report, ward, category) for report in web.reports]
+            # With cents, and unlike the same line of every other year.
+            if all(gap % 100 for gap in gaps) and len(set(gaps)) == len(gaps):
+                choices.append((ward, category))
+    if not choices:
+        raise _refuse(family, "no line of the newest report differs from its budget by an amount with cents "
+                              "that no older report has")
+    ward, category = _stream(graph, web, family).pick(choices)
+    return _question(
+        family, "According to the most recent works report of {}, by how much did spending on {} in the ward {} "
+        "differ from what was budgeted for it?".format(COUNCIL, CATEGORIES[category], newest.wards[ward].name),
+        (pages_of.report_path(newest.year),), required=(_amount(_gap(newest, ward, category)),),
+        decoys=[_amount(_gap(report, ward, category)) for report in web.reports[1:]])
+
+
+# `permits_of` names this many landmarks, each run by another operator.
+_PERMITS = 3
+
+
+def permits_of(graph: Graph, web: WebFacts, pages: dict) -> Question:
+    """The permits of the operators of three landmarks: a list that takes six pages.
+
+    Each landmark's page names its operator, and the operator's own page states the permit. The
+    permits of the operators that run none of the three are wrong.
+    """
+    family = "web.permits_of"
+    marks: list = []
+    # In the order drawn, the first three landmarks whose operators all differ.
+    for mark in _stream(graph, web, family).shuffle(web.landmarks):
+        if len(marks) < _PERMITS and mark.operator not in [m.operator for m in marks]:
+            marks.append(mark)
+    if len(marks) < _PERMITS:
+        raise _refuse(family, "fewer than three operators run a landmark")
+    permit = {operator.org: operator.permit for operator in web.operators}
+    wanted = [permit[mark.operator] for mark in marks]
+    return _question(
+        family, "What are the operating permit numbers of the operators of the {} at {}, the {} at {} and the {} "
+        "at {}?".format(*(part for mark in marks for part in (mark.kind, mark.place))),
+        tuple(pages_of.landmark_path(mark.place) for mark in marks)
+        + tuple(pages_of.about_path(mark.operator.key) for mark in marks),
+        items=[Value("id", number) for number in wanted],
+        decoys=[Value("id", number) for number in permit.values() if number not in wanted],
+        shapes=(PERMIT_SHAPE,))
+
+
+# The order of the questions. A new family goes at the end: the ones before it keep their place.
+_FAMILIES = (one_fact, two_pages, sources_disagree, long_total, answer_changed, long_spread, no_answer, compare,
+             one_ward, permits_of)
 
 
 def instantiate(graph: Graph, web: WebFacts, pages: list) -> list:

@@ -30,7 +30,7 @@ FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "me
 FILES_5 = [name for name in FILES if name != "memory/l1.json"]
 FILES_4 = [name for name in FILES_5 if name != "web/pages.json"]
 # How many questions a world asks of each skill, in the order the skills are asked.
-COUNTS = {"mail": 10, "web": 8, "knowledge": 5, "plans": 5}
+COUNTS = {"mail": 10, "web": 10, "knowledge": 5, "plans": 5}
 # The skill of every question of a world, in the order they are asked.
 SKILLS = [skill for skill, count in COUNTS.items() for _ in range(count)]
 
@@ -44,7 +44,7 @@ PINNED = (7, {
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
     "memory/l1.json": "178891c5fa529f969bb0b7f977c4dbde533be012f5afffe0ec6251841e6939c2",
-    "questions.json": "f936ef9dfa279cf537d7b8574b5d2ab49939825300192fbb413d7b4072e85656",
+    "questions.json": "bd93bb8aa67f465b08d8723b0c9fab9e3024e703090c88627d169d22c4b62ace",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
