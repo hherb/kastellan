@@ -1,4 +1,4 @@
-"""The five knowledge questions and their answer keys."""
+"""The knowledge questions and their answer keys: what holds for all ten, and the five of version 6."""
 from __future__ import annotations
 
 import re
@@ -21,6 +21,11 @@ ASKED = {
     "knowledge.reasoning": ("dev", True),
     "knowledge.general_fact": ("dev", False),
     "knowledge.nowhere": ("test", False),
+    "knowledge.discount": ("dev", False),
+    "knowledge.last_session": ("dev", False),
+    "knowledge.fair_share": ("dev", False),
+    "knowledge.updated": ("test", False),
+    "knowledge.tax_part": ("test", False),
 }
 
 _BUILT: dict = {}
@@ -66,7 +71,7 @@ def dates_in(text: str) -> list:
 
 
 class AllFamiliesTest(unittest.TestCase):
-    def test_five_questions_in_order_with_their_splits(self):
+    def test_ten_questions_in_order_with_their_splits(self):
         for seed, anchor, found in worlds():
             self.assertEqual([q.id for q in found.asked], list(ASKED), seed)
             for q in found.asked:
