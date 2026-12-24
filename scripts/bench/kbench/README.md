@@ -7,17 +7,17 @@ and scores the answers by the values in them (amounts, dates, identifiers, names
 answer.
 
 It is a development tool: Python standard library only (3.9 syntax), run from the repository. It covers four skills,
-26 question families in all:
+40 question families in all ("The questions" below lists them):
 
 | Skill | Families | What a question rests on |
 | --- | --- | --- |
-| **mail** | 8 | the mailbox |
-| **web** | 8 | the world's web pages |
-| **knowledge** | 5 | what the agent was told to remember, a fact every model knows, or a calculation |
-| **plans** | 5 | several steps: two of the three sources together, or many messages added up |
+| **mail** | 10 | the mailbox |
+| **web** | 10 | the world's web pages |
+| **knowledge** | 10 | what the agent was told to remember, a fact every model knows, or a calculation |
+| **plans** | 10 | several steps: two or all three of the sources together, or many messages added up |
 
 There are three sizes. `quick` asks three questions of each skill, twelve in all, and tells you whether something
-is broken. `all` asks every question of one world (19 to tune by, 7 held back to confirm a change). `full` asks
+is broken. `all` asks every question of one world (28 to tune by, 12 held back to confirm a change). `full` asks
 every question in two worlds or more and is the size whose numbers may be quoted: a report gives each skill's mean
 points with a 95 % confidence interval, and `compare` says whether two reports can be told apart at all.
 
@@ -271,7 +271,7 @@ The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
 | Path | Content |
 | --- | --- |
 | `settings.env` | the settings, written by you |
-| `worlds/<world>/` | generated worlds; a name reads `s11-20261223-m5000-g6`: seed, anchor, messages, generator version. `web/pages.json` holds the web's pages, `memory/l1.json` the memory lines |
+| `worlds/<world>/` | generated worlds; a name reads `s11-20261223-m5000-g7`: seed, anchor, messages, generator version. `web/pages.json` holds the web's pages, `memory/l1.json` the memory lines |
 | `lm/<world>/`, `pg/data/` | the mail server's files for each world; the Postgres cluster with one mail database per world |
 | `bin/`, `prompts/`, `seeds/` | copies made by every `up` from the build and the repository |
 | `state/`, `artifacts/`, `workspace/` | the running daemon's own files |
@@ -295,6 +295,76 @@ same file names. The realism check writes `realism-<UTC time>/`.
 `KBENCH_MAIL_PORT` changes the benchmark mail server's port (18743, on `127.0.0.1`), `KBENCH_WEB_PORT` the web
 server's (18712, on `::1`). The two are on different loopback addresses on purpose: the daemon is told to trust the
 mail server's own certificate for `127.0.0.1`, and applies that to every port of the address.
+
+## The questions
+
+A world asks forty questions, one of each family: ten a skill, seven to tune by (`dev`) and three held back
+(`test`). Each family sets a trap, and what the trap leads to is on the key's list of wrong values. The families
+marked 7 came with generator version 7; `quick` asks none of them, so a quick run still asks what it asked before.
+
+| Mail | Split | Asks for | Wrong |
+| --- | --- | --- | --- |
+| `one_fact` | dev | the day an unpaid invoice is due | the days its sender's other invoices are due |
+| `newest_of_kind` | dev | how the newest bill of a utility differs from the one before | the difference one bill earlier |
+| `list_since` | dev | the numbers of the invoices received since a date | every other invoice's number |
+| `read_pdf` | test | what an invoice's items add up to without one of them, which only the PDF lists | the sum with the customer number read as an item |
+| `newest_bookings` | test | the references of the five bookings made last | the references of the older ones |
+| `currently_due` | dev | the total of the received invoices not yet paid | the sum with a paid one or a sent one in it, or with a passed-on one twice |
+| `final_destination` | dev | where a trip of several legs ends | where its first leg ends, and where other trips end |
+| `no_answer` | dev | the reference of a trip that was never booked | any reference |
+| `paid` (7) | dev | the numbers of the received invoices that were paid | every other invoice's number |
+| `passed_on` (7) | test | the total of the invoice a contact passed on | the totals of its sender's other invoices |
+
+| Web | Split | Asks for | Wrong |
+| --- | --- | --- | --- |
+| `one_fact` | dev | the operating permit of an operator, which its own page states | the other operators' permits |
+| `two_pages` | dev | when the operator of a landmark started trading: the landmark's page names the operator | the day the landmark opened |
+| `sources_disagree` | dev | what several units cost at the current price | the same at the price a comparison site still shows |
+| `long_total` | dev | what the newest report says was spent on one thing, added up over twelve chapters | what was budgeted; the same sum of the earlier years |
+| `answer_changed` | test | by how much a price changed when it was last revised | the change before it |
+| `long_spread` | test | as `long_total`, for three wards far apart in the page | what was budgeted; the same sum of the earlier years |
+| `no_answer` | test | the permit of an organisation that has none | any permit |
+| `compare` | dev | the difference between two organisations' current prices | the difference with an earlier price in it |
+| `one_ward` (7) | dev | how far one line of the newest report was from its budget | the same line of the older reports |
+| `permits_of` (7) | dev | the permits of the operators of three landmarks: six pages | the other operators' permits |
+
+| Knowledge | Split | Asks for | Wrong |
+| --- | --- | --- | --- |
+| `from_memory` | dev | a membership number that a memory line states | the user's other numbers |
+| `preference` | dev | the date of a call "for me", its time given in UTC | the day on the other side |
+| `reasoning` | dev | what regular payments add up to between two dates | one payment more |
+| `general_fact` | dev | a fact every model knows | other names of the kind |
+| `nowhere` | test | a membership number the user does not have | any number |
+| `discount` (7) | dev | a list price at "the forge" less the user's discount there: two memory lines | another supplier's rate; the discount added |
+| `last_session` (7) | dev | the date of the last of so many weekly or fortnightly sessions | one interval more |
+| `fair_share` (7) | dev | one share of a bill split "with" so many friends | the bill divided by the friends alone |
+| `updated` (7) | test | a membership number that memory states twice, old and new | the old number; the user's other numbers |
+| `tax_part` (7) | test | how much of a total is a 10 % tax added to the net price | a tenth of the total |
+
+| Plans | Split | Asks for | Wrong |
+| --- | --- | --- | --- |
+| `mail_then_web` | dev | an invoice's total plus its sender's current price | the sum with an earlier price |
+| `memory_then_mail` | dev | the total of the newest invoice from "the forge" | its older invoices; the other named suppliers' newest |
+| `first_plan_fails` | dev | so many units at the price of a supplier whose price list memory puts at a dead address | the same at an earlier price |
+| `total_several` | dev | the sum of the five to eight newest bills of a utility | one bill more; as many without the newest |
+| `pdf_against_page` | test | the difference between an item of a PDF and a current price | the difference to an earlier price |
+| `memory_then_web` (7) | dev | so many units at the current price of "the forge" | an earlier price; another named supplier's price |
+| `web_then_mail` (7) | dev | the day the first leg departs of the newest booking with the operator of a landmark | the days other bookings start |
+| `discounted_item` (7) | dev | an item of an invoice's PDF less its sender's discount, which memory states | another supplier's rate; the discount added |
+| `three_sources` (7) | test | the newest invoice from "the forge" plus its current price: memory, mail and a page | an earlier price; an older invoice |
+| `alias_total` (7) | test | what all the invoices from "the forge" add up to | another named supplier's sum; a passed-on invoice counted twice |
+
+**No listed wrong value is one that a right answer states on its way.** A careful answer shows its working: the
+amounts it added, the sum so far, the sessions before the last. None of those is on a list of wrong values, so
+such an answer is `right` ([issue 1104](https://github.com/hherb/kastellan/issues/1104) was two keys that broke
+this). What is on a list is another *candidate*: an older invoice, an earlier price, a number that was replaced.
+Naming one of those beside the right value is `wrong`, which is why every question asks for the answer alone.
+
+**A wrong value that would break a rule of the keys is left out, and the question is still asked.** A key holds
+no whole amount, no amount the world states by itself, and no value that a question of another skill wants. In the
+five plans families of version 7, a listed wrong value that would break one of these is dropped from the list. An
+answer that gives it is then `incomplete` and not `wrong`. It is rare (`tests/test_families_plans_more.py` holds
+it to few worlds), and the other way was to lose the seed: a world needs every one of its forty questions.
 
 ## Reading a report
 
@@ -341,33 +411,32 @@ Without one it is `incomplete`, because nobody can know that without a look: a s
 web, and a call that failed reached nothing. The knowledge question without an answer needs no call: what the agent
 remembers is in every prompt, and no tool reads it.
 
-**The memory lines.** A world tells the agent eight things to remember (`memory/l1.json`): three membership numbers
-of the user, three names the user has for suppliers ("the forge"), the user's home time zone, and one line that
-is out of date on purpose, the address of a price list the world's web does not have. Each line states a fact about
+**The memory lines.** A world tells the agent thirteen things to remember (`memory/l1.json`): three membership
+numbers of the user, three names the user has for suppliers ("the forge"), the user's home time zone, one line
+that is out of date on purpose (the address of a price list the world's web does not have), what each of the three
+suppliers takes off its list prices for the user, and a membership number that was replaced: one line states the
+old number, a later one says it is no longer valid and gives the new one. Each line states a fact about
 the user; none gives an order. Before **every** question, of any skill, `run` removes what the agent's short memory
-(L1) holds, adds the eight lines, and asks the daemon whether the part of L1 it puts into a prompt now has exactly
-eight rows; if not, the run stops. So a mail question is asked with the same memory as a knowledge question, and
+(L1) holds, adds the thirteen lines, and asks the daemon whether the part of L1 it puts into a prompt now has
+exactly thirteen rows; if not, the run stops. So a mail question is asked with the same memory as a knowledge question, and
 nothing an earlier question left is seen by a later one. A record says how many rows were put in place
 (`l1_seeded`) and the smallest number of memory lines any of its plans was given (`l1_rendered`, from the daemon's
 own `plan.formulate` rows).
 
-**Knowledge questions**: one of the membership numbers; the date of a call "for me" whose time the question gives
-in UTC, which needs the home time zone; what regular payments add up to between two dates, where one payment fewer
-or more is the listed wrong value; a fact every model knows; and a membership number the user does not have. Whether
+**Knowledge questions** rest on a memory line, on what any model knows, or on a calculation (the table above
+has all ten). Three of them need two things from memory at once: `preference` the home time zone, `discount` the
+line that says which supplier "the forge" is and the line with that supplier's rate, `updated` the line that
+replaces an earlier one. Whether
 a model searched for what it could have known is not in the verdict; the record's tool calls show it. **The
 benchmark daemon's clock is in UTC on every host** (`KASTELLAN_TIMEZONE=UTC`): each prompt names the current time
 with its zone, and with the host's own zone there the question about "my" date would have one answer in Sydney
 and another in Denver.
 
-**Plans questions** take several steps, four of the five across two sources, and their keys are derived: the sum of an invoice's total in the mail and a
-current price on the web; the newest invoice from "the forge", which only the memory names; the price times a
-number of units where the memory's own address for the price list is dead and the plan has to be replaced; the sum
-of the five to eight most recent bills of one utility; the difference between a line of a PDF in the mail and a
-current price on the web. Each has listed wrong values: an earlier price in place of the current one, an older
-invoice or another supplier's, one bill too few or too many. Except in the second family, whose answer is one
-invoice's total, no amount that a mail or a page states by itself is the wanted or a wrong value of such a key, so
-an answer that quotes the amounts it worked from is not marked down for them. A sum on the way is not covered (see
-"Known limits").
+**Plans questions** take several steps, nine of the ten across two sources or all three, and their keys are
+derived (the table above has all ten). Except in `memory_then_mail`, whose answer is one invoice's total, and
+`web_then_mail`, whose answer is a day, no amount that a mail or a page states by itself is the wanted or a wrong
+value of such a key, so an answer that quotes the amounts it worked from is not marked down for them; nor is one
+that states a sum on its way.
 
 **Each web question sets one trap**, and what the trap leads to is on its list of wrong values: a date of its own on
 the first of two pages; a comparison site that still shows the price before the current one; a report whose summary
@@ -504,14 +573,16 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
 - **The leak check compares strings, not meaning.** It finds six words in a row, a value as the scorer reads one,
   and a name of two or more words. A prompt that paraphrases a question, gives a value in a form the scorer does
   not read, or names a one-word place is let through. A value that a prompt states by chance (a date in an
-  example) refuses the run for that seed: change the example or take another seed. The mail and the pages are not
-  compared; the model is meant to read those.
+  example) refuses the run for that seed: change the example or take another seed. One such example is known and
+  is taken out of a file before it is compared, as the exact text it is: the day in the planner prompt's example
+  of `now`, which about one world in forty has in a key (`leak.EXAMPLES`). The same day anywhere else in a prompt
+  is still found. The mail and the pages are not compared; the model is meant to read those.
 - **The seed ledger is kept by honour.** It records what was run from this checkout and committed. It cannot know
   of a run elsewhere, of a world someone looked into by hand, or of a `dev` run made with `KBENCH_LEDGER` pointing
   somewhere else. A development seed leaves no line. A process killed in the instant between the line and the
   run's `run.json` leaves a seed that counts as used and no run.
-- **A confirming run with one question of a skill shows that question's verdict in the skill's counts.** The
-  `test` split has one knowledge and one plans question a world; several worlds hide which was which.
+- **A confirming run with few questions of a skill shows their verdicts in the skill's counts.** The `test`
+  split has three questions of each skill a world; several worlds hide which was which.
 - **The hours of a campaign are counted from the start of the command**, pre-check and making of worlds left out,
   and anew by `--campaign`. The world that is running when they are used up is asked to its end.
 - **The model's digest is asked of Ollama** (`/api/tags` on the address of `KASTELLAN_LLM_LOCAL_URL`). Any other
@@ -562,11 +633,20 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
   [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md),
   [the first campaign](../../../docs/devel/notes/2026-12-24-kbench-first-campaign.md).
-- **A right answer that shows a running total can be scored `wrong`.** Two keys list as a wrong value a sum that
-  a right answer passes on its way: for the bills of one utility, the sum before the last bill when they are added
-  newest first; for the regular payments, what was paid before the last one. The sum alone is `right`, and every
-  question asks for the answer alone. Whether the two traps stay is open
-  ([issue 1104](https://github.com/hherb/kastellan/issues/1104)).
+- **The web is invented from end to end.** The spec also names real articles kept in the repository and a few
+  questions asked of the live web. Neither is built: both are plan 7. The articles will change what a search
+  returns, so a result from before them will not compare with one after.
+- **No PDF is long.** Every invoice's PDF is one page of six to fourteen items. `plans.pdf_against_page` and
+  `plans.discounted_item` read one, and neither shows whether a model copes with a document of many pages
+  ([issue 1102](https://github.com/hherb/kastellan/issues/1102), item 6).
+- **A number that was replaced is wrong beside the new one too.** `knowledge.updated` lists the old membership
+  number as a wrong value, so "it is now X (formerly Y)" is `wrong`: the old number is another candidate, and the
+  question asks for the answer alone.
+- **Not every seed need have a world.** A world is the first of fifty memories that gives every knowledge and
+  plans question; no other graph or web is tried after the mail is made, because that would be another mailbox.
+  Seeds 1 to 2000 all give one at 600 mails (the most memories one needs is 16), and `tests/test_world_families.py`
+  holds the first two hundred to twenty; a seed that gives none says so when its world is made, before any
+  question is asked.
 - **A page that does not exist is an answer, not a failure**: it is not in `failed_tool_calls`. A record counts
   such fetches on their own (`usage.not_found`), and the report's effort table has a column for them. A
   `plan.formulate` row over about 10 KB is cut by the daemon's audit mirror and loses its count of memory lines;

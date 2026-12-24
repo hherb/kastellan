@@ -370,7 +370,7 @@ class GenerateTest(unittest.TestCase):
         return out
 
     def test_a_world_of_generator_version_5_is_not_sound(self):
-        """It has no memory, and its questions are not the twenty-six this version asks."""
+        """It has no memory, and its questions are not the forty this version asks."""
         out = self.older(5, FILES_5, 15, ("memory_attempt", "memory_lines"))
         self.assertEqual(world.verify(out), [
             "The world has generator version 5; this tool has generator version {}.".format(GENERATOR_VERSION),
