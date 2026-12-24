@@ -118,7 +118,7 @@ class GenerateTest(unittest.TestCase):
         lines = world.load_memory(out)
         self.assertEqual(lines, list(memfacts.lines(built.memory)))
         self.assertEqual(json.loads((out / "memory" / "l1.json").read_bytes()), lines)
-        self.assertEqual((len(lines), manifest["memory_lines"]), (8, 8))
+        self.assertEqual((len(lines), manifest["memory_lines"]), (13, 13))
         self.assertTrue(all(isinstance(line, str) for line in lines))
         # The address of the web server is not known when a world is written.
         self.assertEqual(sum(web.URL in line for line in lines), 1)

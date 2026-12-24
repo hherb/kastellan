@@ -43,7 +43,7 @@ PINNED = (7, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
-    "memory/l1.json": "178891c5fa529f969bb0b7f977c4dbde533be012f5afffe0ec6251841e6939c2",
+    "memory/l1.json": "fbd9805cbd1bfbfd8547b81a0fea1866db797889f168d76a84ebc5554462e25a",
     "questions.json": "bd93bb8aa67f465b08d8723b0c9fab9e3024e703090c88627d169d22c4b62ace",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
@@ -254,7 +254,7 @@ class GenerateTest(unittest.TestCase):
             {k: v for k, v in manifest.items() if k != "sha256"},
             {"seed": 11, "anchor": "2026-12-22", "mail_size": SIZE, "generator_version": GENERATOR_VERSION,
              "attempt": graph.attempt, "web_attempt": found.attempt, "pages": len(pages), "messages": boxes,
-             "memory_attempt": built.memory.attempt, "memory_lines": 8,
+             "memory_attempt": built.memory.attempt, "memory_lines": 13,
              "distinct_message_ids": len({m.message_id for m in messages})})
         for box, count in boxes.items():
             found = mailbox.mbox(str(out / "mail" / (box + ".mbox")), create=False)
@@ -441,7 +441,7 @@ class CommandTest(unittest.TestCase):
             "inbox: {} messages".format(counts["inbox"]),
             "sent: {} messages".format(counts["sent"]),
             "web: {} pages".format(len(json.loads((out / "web" / "pages.json").read_bytes()))),
-            "memory: 8 lines"])
+            "memory: 13 lines"])
 
     def test_the_default_place_is_under_the_benchmark_home(self):
         root = temp(self)

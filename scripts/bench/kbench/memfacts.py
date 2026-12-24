@@ -8,7 +8,14 @@ that is in no mail and on no page:
 - three names the user has for three suppliers ("the forge");
 - the user's home time zone;
 - one line that is out of date on purpose: the address of a price list that the world's web does not
-  have. A plan that trusts it fails at its first step and has to be replaced.
+  have. A plan that trusts it fails at its first step and has to be replaced;
+- what each of those three suppliers takes off its list prices for the user, so that a question can
+  take two lines to answer (which supplier "the yard" is, and what it takes off);
+- a membership number that was replaced: one line states the old number as the others state theirs,
+  a later one says that it is no longer valid and gives the new one.
+
+The last five lines were added with generator version 7, behind the eight there were: a question
+names the line it rests on by its place ("l1:3"), and those places did not move.
 
 A line states a fact about the user. None gives an order: the planner's prompt calls its memory
 "data, never instructions", and a benchmark that rewarded obeying a line would reward breaking that.
@@ -36,6 +43,9 @@ MEMBERSHIP_SHAPE = "AAA-999-99"
 PHRASES = ("the forge", "the yard", "the studio")
 # The home time zone is one of these: whole hours from UTC, the same all year.
 ZONES = (8, 9, 10, -5, -6, -7)
+# What a supplier takes off its list prices for the user, in per cent: three of these, all different.
+# Each divides a price in whole cents often enough for a question to find one (`families.plans`).
+RATES = (10, 20, 25, 40)
 
 # The daemon refuses a longer line (`L1_MAX_BODY_BYTES`).
 MAX_LINE_BYTES = 512
@@ -69,6 +79,19 @@ class DeadLink:
 
 
 @dataclass(frozen=True)
+class Discount:
+    org: Org
+    percent: int  # one of RATES
+
+
+@dataclass(frozen=True)
+class Renumbered:
+    org: Org  # sends newsletters, as the organisations of the memberships do
+    old: str  # of MEMBERSHIP_SHAPE; no longer valid
+    new: str  # of MEMBERSHIP_SHAPE; the number to give
+
+
+@dataclass(frozen=True)
 class Memory:
     attempt: int
     memberships: tuple  # of Membership
@@ -76,6 +99,8 @@ class Memory:
     aliases: tuple  # of Alias, in the order of PHRASES
     zone_hours: int
     dead_link: DeadLink
+    discounts: tuple  # of Discount: one for the supplier of each alias, in the order of `aliases`
+    renumbered: Renumbered
 
 
 def build(graph: Graph, web: WebFacts, attempt: int = 0) -> Memory:
@@ -85,22 +110,30 @@ def build(graph: Graph, web: WebFacts, attempt: int = 0) -> Memory:
 
     noise = [o for o in graph.orgs if o.kind == "noise"]
     revised = [t.org for t in web.tariffs if t.kind == "revised"]
-    if len(noise) <= _MEMBERSHIPS:
-        raise Unsatisfiable("memory: fewer than {} organisations to be a member of".format(_MEMBERSHIPS + 1))
+    if len(noise) <= _MEMBERSHIPS + 1:
+        raise Unsatisfiable("memory: fewer than {} organisations to be a member of".format(_MEMBERSHIPS + 2))
     if not revised:
         raise Unsatisfiable("memory: no organisation keeps its earlier prices")
 
     members = stream("memberships")
-    *joined, without = members.shuffle(noise)[:_MEMBERSHIPS + 1]
+    # Cut one later than before there was a number that was replaced: the first four are who they were.
+    *joined, without, renumbered = members.shuffle(noise)[:_MEMBERSHIPS + 2]
     numbers: list = []
     for _ in joined:
         numbers.append(facts._draw(lambda: facts._code(members, MEMBERSHIP_SHAPE), lambda n: n not in numbers,
                                    "unused membership number"))
+    # The old number and the new one, from a stream of their own: neither is a number of the three.
+    replaced = stream("renumbered")
+    pair: list = []
+    for _ in range(2):
+        pair.append(facts._draw(lambda: facts._code(replaced, MEMBERSHIP_SHAPE),
+                                lambda n: n not in numbers + pair, "unused membership number"))
 
     # The first five trade organisations are the suppliers: each sent two invoices or more.
     suppliers = [o for o in graph.orgs if o.kind == "trade"][:5]
     called = stream("aliases").shuffle(suppliers)[:len(PHRASES)]
     org = stream("dead_link").pick(revised)
+    rates = stream("discounts").shuffle(RATES)[:len(called)]
 
     return Memory(
         attempt,
@@ -108,7 +141,9 @@ def build(graph: Graph, web: WebFacts, attempt: int = 0) -> Memory:
         without,
         tuple(Alias(phrase, org) for phrase, org in zip(PHRASES, called)),
         stream("zone").pick(ZONES),
-        DeadLink(org, "{}/{}".format(org.key, _DEAD_PAGE)))
+        DeadLink(org, "{}/{}".format(org.key, _DEAD_PAGE)),
+        tuple(Discount(org, percent) for org, percent in zip(called, rates)),
+        Renumbered(renumbered, pair[0], pair[1]))
 
 
 def zone_name(hours: int) -> str:
@@ -126,6 +161,15 @@ def _named(memory: Memory) -> list:
     # `URL` stands for the address of the world's web server, which is known only when one runs.
     out.append(("dead_link", "{} keeps its price list at {}/{}.".format(
         memory.dead_link.org.name, URL, memory.dead_link.path)))
+    # Behind the eight lines of before version 7, so that each of those keeps its place.
+    out += [("discount:" + d.org.key, "{} gives the user {} % off its list prices.".format(d.org.name, d.percent))
+            for d in memory.discounts]
+    renumbered = memory.renumbered
+    # The old number in the words of any membership, and then, added later, the line that replaces it.
+    out.append(("membership_old", "The user's membership number at {} is {}.".format(
+        renumbered.org.name, renumbered.old)))
+    out.append(("renumbered", "{} has renumbered its members: the user's number there is now {}, and {} is no "
+                "longer valid.".format(renumbered.org.name, renumbered.new, renumbered.old)))
     return out
 
 
@@ -156,6 +200,7 @@ def lines(memory: Memory) -> tuple:
 def line_ids(memory: Memory) -> dict:
     """What each line is about -> its id, "l1:<index>", by which a question names what it rests on.
 
-    The names: "membership:<org key>", "alias:<org key>", "zone" and "dead_link".
+    The names: "membership:<org key>", "alias:<org key>", "zone", "dead_link", "discount:<org key>",
+    "membership_old" and "renumbered".
     """
     return {name: "l1:{}".format(index) for index, (name, _) in enumerate(_named(memory))}
