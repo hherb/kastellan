@@ -12,8 +12,8 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from kbench import (GENERATOR_VERSION, asking, bench, facts, guard, instance, lifecycle, precheck, report, runner, tap,
-                    webserver, world)
+from kbench import (GENERATOR_VERSION, asking, bench, campaign, facts, guard, instance, lifecycle, precheck, report,
+                    runner, tap, webserver, world)
 
 COMMANDS = ("generate", "precheck", "fixtures", "up", "run", "score", "down", "status", "bench", "serve-web")
 
@@ -88,7 +88,9 @@ def _run(args: argparse.Namespace) -> int:
     runs = instance.runs_dir(os.environ)
     found = runner.read_instance(p)
     world_dir = Path(found["world_dir"])
-    if args.resume:
+    if args.into is not None:
+        run_dir = args.into  # `bench` named the run of a campaign's world, new or to go on with
+    elif args.resume:
         run_dir = runner.resumable(runs, found["world_key"], args.size, args.split, args.skill)
     else:
         seed = json.loads((world_dir / "manifest.json").read_text(encoding="utf-8"))["seed"]
@@ -106,10 +108,12 @@ def _score(args: argparse.Namespace) -> int:
         if not found:
             raise report.NoRun("there is no run in {}".format(instance.runs_dir(os.environ)))
         run_dir = found[-1]
-    made, reasons = report.report(run_dir)
-    report.save(run_dir, made)
+    # A campaign's directory holds the runs of several worlds by name, and is reported as one.
+    kind = campaign if campaign.is_one(run_dir) else report
+    made, reasons = kind.report(run_dir)
+    kind.save(run_dir, made)
     say = guard.quiet(_say)  # the report is on disk by now
-    say(report.markdown(made))
+    say(kind.markdown(made))
     say(str(run_dir / "report.md"))
     for reason in reasons:
         _complain("kbench score: not valid: " + reason)
@@ -140,6 +144,7 @@ def _precheck(args: argparse.Namespace) -> int:
         _say("{}: {}, {:.0f} s".format(name, verdict, seconds))
 
     results = precheck.run(url, model, precheck.FIXTURES, settings, post=precheck.http_post, done=done)
+    args.precheck_busy = precheck.busy(results)  # for `bench`, which then tries again later
     if not results:
         _complain("kbench {}: there is no fixture in {}".format(args.command, precheck.FIXTURES))
     return 0 if results and not any(problems for _, problems in results) else 1
@@ -183,10 +188,18 @@ def _serve_web(args: argparse.Namespace) -> int:
     return 0
 
 
-def _world_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--seed", type=int, required=True)
+def _world_options(parser: argparse.ArgumentParser, several: bool = False) -> None:
+    """Which world. `several` is for `bench`: it takes more than one seed, or none with `--campaign`, and so
+    has no default that would hide whether an option was given (`bench` fills them in)."""
+    if several:
+        parser.add_argument("--seed", type=int, action="append",
+                            help="given more than once: the worlds are asked one after the other and reported "
+                                 "as one campaign")
+    else:
+        parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--anchor", type=date.fromisoformat, help="YYYY-MM-DD; default: today in UTC")
-    parser.add_argument("--mail-size", type=int, default=5000, help="messages in the world")
+    parser.add_argument("--mail-size", type=int, default=None if several else world.MAIL_SIZE,
+                        help="messages in the world; default: {}".format(world.MAIL_SIZE))
 
 
 def _instance_options(parser: argparse.ArgumentParser, mode_required: bool) -> None:
@@ -200,12 +213,15 @@ def _instance_options(parser: argparse.ArgumentParser, mode_required: bool) -> N
                       help="leave the live core running")
 
 
-def _question_options(parser: argparse.ArgumentParser) -> None:
-    """Which questions a run asks, and what it is for."""
-    parser.add_argument("--size", choices=sorted(runner.SIZES), required=True)
-    parser.add_argument("--split", choices=runner.SPLITS, default="dev",
+def _question_options(parser: argparse.ArgumentParser, several: bool = False) -> None:
+    """Which questions a run asks, and what it is for. `several`: as in `_world_options`."""
+    # One world cannot be the full size, so `run` does not offer it.
+    sizes = sorted(size for size in runner.SIZES if several or size != "full")
+    parser.add_argument("--size", choices=sizes, required=not several,
+                        help="full: every question, in two worlds or more" if several else None)
+    parser.add_argument("--split", choices=runner.SPLITS, default=None if several else "dev",
                         help="dev: the questions to tune by; test: those that confirm a change, on a seed that "
-                             "was not tuned on; default: %(default)s")
+                             "was not tuned on; default: dev")
     parser.add_argument("--skill", action="append", choices=runner.SKILLS,
                         help="ask only about this skill; may be given more than once. Default: every skill")
     parser.add_argument("--purpose", metavar="TEXT",
@@ -254,7 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--resume", action="store_true",
                      help="go on with the newest run of the same world, size and split; the skills must be "
                           "the same too")
-    run.set_defaults(handler=_run)
+    run.set_defaults(handler=_run, into=None)
 
     scored = commands["score"]
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
@@ -267,11 +283,17 @@ def build_parser() -> argparse.ArgumentParser:
     served.set_defaults(handler=_serve_web)
 
     whole = commands["bench"]
-    _world_options(whole)
+    _world_options(whole, several=True)
     _instance_options(whole, mode_required=True)
-    _question_options(whole)
+    _question_options(whole, several=True)
+    whole.add_argument("--hours", type=float, metavar="H",
+                       help="of several worlds, start no world that would end after this many hours; "
+                            "default: {:g} for the size full, no limit otherwise".format(bench.FULL_HOURS))
+    whole.add_argument("--campaign", type=Path, metavar="DIR",
+                       help="go on with the campaign in this directory: its whole runs are skipped, a broken "
+                            "one is resumed, the rest are asked. Not with the options that say what is asked")
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
-    whole.set_defaults(handler=_bench, out=None, resume=False, url=None, tap=False)
+    whole.set_defaults(handler=_bench, out=None, resume=False, into=None, url=None, tap=False)
     return parser
 
 

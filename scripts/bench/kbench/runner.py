@@ -21,9 +21,9 @@ from .asking import Context, RunError, ask_one, settled
 from .procs import replace_file, running
 
 # How many questions of each skill a run of a size asks; None: every one. The skills are asked about
-# in this order.
-SIZES = {"quick": {"mail": 3, "web": 3, "knowledge": 3, "plans": 3},
-         "all": {"mail": None, "web": None, "knowledge": None, "plans": None}}
+# in this order. `full` asks of one world what `all` asks; `bench` gives it two worlds or more.
+_EVERY = {"mail": None, "web": None, "knowledge": None, "plans": None}
+SIZES = {"quick": {"mail": 3, "web": 3, "knowledge": 3, "plans": 3}, "all": _EVERY, "full": dict(_EVERY)}
 SKILLS = tuple(SIZES["all"])
 SPLITS = ("dev", "test", "both")
 RUN_FILE = "run.json"

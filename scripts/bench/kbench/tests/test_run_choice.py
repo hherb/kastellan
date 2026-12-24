@@ -21,8 +21,9 @@ class SelectTest(unittest.TestCase):
         return [q.id for q in select(WEB[:2] + QUESTIONS + WEB[2:], size, split, skills)]
 
     def test_the_sizes(self):
+        every = {"mail": None, "web": None, "knowledge": None, "plans": None}
         self.assertEqual(runner.SIZES, {"quick": {"mail": 3, "web": 3, "knowledge": 3, "plans": 3},
-                                        "all": {"mail": None, "web": None, "knowledge": None, "plans": None}})
+                                        "all": every, "full": every})
         self.assertEqual(runner.SKILLS, ("mail", "web", "knowledge", "plans"))
 
     def test_quick_takes_three_of_each_of_the_four_skills_in_the_order_of_the_size(self):
@@ -44,6 +45,12 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(self.both("all", "test"), ["mail.held", "web.gone"])
         self.assertEqual(self.both("all", "dev"), ["mail.one", "mail.two", "mail.slow", "mail.three", "mail.four",
                                                    "web.page", "web.pages", "web.long", "web.sites", "web.more"])
+
+    def test_full_asks_of_one_world_what_all_asks(self):
+        """What makes it the full size is the number of worlds, which `bench` sees to."""
+        for split in ("dev", "test", "both"):
+            self.assertEqual(self.both("full", split), self.both("all", split))
+        self.assertEqual(self.both("full", "dev", ["web"]), self.both("all", "dev", ["web"]))
 
     def test_only_the_skills_named_are_asked_about_in_the_order_of_the_size(self):
         self.assertEqual(self.both("quick", "dev", ["web"]), ["web.page", "web.pages", "web.sites"])

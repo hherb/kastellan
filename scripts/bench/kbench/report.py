@@ -292,28 +292,45 @@ def skills_tables(made: dict) -> list:
     return out
 
 
+def commit_line(commit: Optional[str], dirty: Optional[bool]) -> str:
+    """The line of a report that names the commit, and says what is known of the tree it was made from."""
+    tree = {True: ", with uncommitted changes", False: "", None: ", state of the tree unknown"}[dirty]
+    return "- commit: {}{}".format(commit or "unknown", tree)
+
+
+def questions_lines(made: dict) -> list:
+    """The section with a line for each question; of a report that hides them, where they are instead.
+
+    The lines of a campaign each name their `world`, which is then the first column.
+    """
+    out = ["## Questions", ""]
+    if made.get("questions_hidden"):
+        return out + [HIDDEN]
+    worlds = any("world" in line for line in made["questions"])
+    head = ["question", "verdict", "points", "state", "seconds", "planner calls", "sorter calls", "dispatches",
+            "tool calls", "not found"]
+    return out + _table((["world"] if worlds else []) + head, [
+        ([line.get("world")] if worlds else [])
+        + [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
+           _used(line, "sorter_calls"), line["dispatch_calls"], _counts(line["tool_calls"]),
+           _counts(_used(line, "not_found"), names=False)]
+        for line in made["questions"]])
+
+
 def markdown(made: dict) -> str:
     out = ["# kbench run {}".format(made["run_id"]), ""]
     if not made["valid"]:
         out += ["**This report is not valid:**", ""] + ["- " + why for why in made["not_valid_because"]] + [""]
     out += ["- " + notice for notice in made["notices"]]
     out += ["- model: {model}".format(**made), "- world: {world_key}; size {size}; split {split}".format(**made)]
-    tree = {True: ", with uncommitted changes", False: "", None: ", state of the tree unknown"}[made["dirty"]]
-    out += ["- commit: {}{}".format(made["commit"] or "unknown", tree), ""]
-    out += skills_tables(made) + [""] + provenance_lines(made["provenance"]) + ["", "## Questions", ""]
-    if made.get("questions_hidden"):
-        return "\n".join(out + [HIDDEN]) + "\n"
-    out += _table(["question", "verdict", "points", "state", "seconds", "planner calls", "sorter calls", "dispatches",
-                   "tool calls", "not found"], [
-        [line["id"], line["verdict"], line["points"], line["state"], line["seconds"], line["planner_calls"],
-         _used(line, "sorter_calls"), line["dispatch_calls"], _counts(line["tool_calls"]),
-         _counts(_used(line, "not_found"), names=False)]
-        for line in made["questions"]])
+    out += [commit_line(made["commit"], made["dirty"]), ""]
+    out += skills_tables(made) + [""] + provenance_lines(made["provenance"]) + [""] + questions_lines(made)
     return "\n".join(out) + "\n"
 
 
-def save(run_dir: Path, made: dict) -> None:
-    """Write `report.json` and `report.md` into the run directory.
+def save(run_dir: Path, made: dict, text: Optional[str] = None) -> None:
+    """Write `report.json` and `report.md` into the run directory; `text` is the report in words, if not
+    `markdown(made)` (a campaign's is its own).
 
     The lines of a run that confirms go into `QUESTIONS_FILE` and not into the report, so that the
     two files a person opens name no `test` question. `made` itself is not changed.
@@ -327,4 +344,4 @@ def save(run_dir: Path, made: dict) -> None:
             lines_file.unlink()
         shown = made
     replace_file(Path(run_dir) / "report.json", (json.dumps(shown, indent=1) + "\n").encode("utf-8"), 0o600)
-    replace_file(Path(run_dir) / "report.md", markdown(made).encode("utf-8"), 0o600)
+    replace_file(Path(run_dir) / "report.md", (markdown(made) if text is None else text).encode("utf-8"), 0o600)

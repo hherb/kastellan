@@ -31,6 +31,8 @@ WEB_PAGES = "web/pages.json"
 # What the agent is told to remember: the list of lines `memfacts.lines` gives, the first to be added first.
 MEMORY = "memory/l1.json"
 _ATTEMPTS = 50
+# How many messages a world has unless told otherwise.
+MAIL_SIZE = 5000
 # For one graph: how many webs are tried before the seed is given up.
 _WEB_ATTEMPTS = 50
 # For one graph and web: how many memories are tried before the seed is given up.
@@ -161,7 +163,7 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def generate(seed: int, anchor: date, out: Path, mail_size: int = 5000) -> dict:
+def generate(seed: int, anchor: date, out: Path, mail_size: int = MAIL_SIZE) -> dict:
     """Write the world into `out` and return its manifest."""
     graph, messages, found, pages, memory, questions = build(seed, anchor, mail_size)
     # Before anything is written: a memory with a line the daemon would refuse is a ValueError here.

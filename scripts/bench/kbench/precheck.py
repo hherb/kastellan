@@ -29,6 +29,8 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PROMPTS = Path(__file__).resolve().parents[3] / "prompts"
 PROMPT_FILES = {"planner": "agent_notebook.md", "sorter": "sift_sorter.md"}
 LIMIT_S = 180
+# What a request that got no answer within the limit is reported as; `busy` knows a pre-check by it.
+NO_ANSWER = "no answer within {} seconds".format(LIMIT_S)
 _MAX_BYTES = 120 * 1024  # of a request that becomes a fixture
 _BASE = "<base>\n"  # the daemon's prompt assembly puts this before the planner's prompt file
 
@@ -196,10 +198,20 @@ def _ask(url: str, kind: str, body: dict, post) -> tuple:
     except PostError as error:
         problem = str(error)
     except socket.timeout:
-        problem = "no answer within {} seconds".format(LIMIT_S)
+        problem = NO_ANSWER
     except (OSError, http.client.HTTPException) as error:
         problem = "the connection failed: {}".format(str(error) or type(error).__name__)
     return [problem], "", False
+
+
+def busy(results: list) -> bool:
+    """Whether what `run` returned failed only because requests got no answer in time.
+
+    Then the server may have been busy with someone else's request, and asking again later can pass.
+    Any other failure (a reply of the wrong shape, no connection) would fail the same way again.
+    """
+    failed = [problems for _, problems in results if problems]
+    return bool(failed) and all(problems == [NO_ANSWER] for problems in failed)
 
 
 def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], post=http_post,

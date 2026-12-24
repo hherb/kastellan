@@ -21,8 +21,9 @@ REAL_RUN = __main__._run
 WORLD = "s5-20261222-m50-g{}".format(GENERATOR_VERSION)
 
 
-class BenchTest(unittest.TestCase):
-    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
+class BenchCase(unittest.TestCase):
+    """A benchmark home with the world of seed 5 in it, and every step of `bench` replaced by a stand-in
+    that notes its name in `self.steps`. No test is here, so that another file can build on it."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -82,6 +83,10 @@ class BenchTest(unittest.TestCase):
         self.err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(self.err):
             return __main__.main(self.argv + self.unchecked + list(more))
+
+
+class BenchTest(BenchCase):
+    """`kbench bench`: once `up` has begun, `down` runs, however it ends."""
 
     def test_the_steps(self):
         self.assertEqual(self.run_bench(), 0)
