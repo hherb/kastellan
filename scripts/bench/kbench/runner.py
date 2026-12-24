@@ -273,6 +273,9 @@ def _check_same(before: dict, now: dict) -> None:
     # Not the digest of kbench itself: a fault in it can be mended in the middle of a run.
     for name in ("model", "model_digest", "live_mode", "live_was_active", "tap", "questions_sha256", "memory_sha256",
                  "skills"):
+        # A server that gave no digest at one of the two times says nothing of what the tag points at.
+        if name == "model_digest" and None in (before.get(name), now[name]):
+            continue
         if before.get(name) != now[name]:
             differences.append("{} was {}, now it is {}".format(name, before.get(name), now[name]))
     # Only the names: a setting that is masked shows no difference in any case.
@@ -285,6 +288,26 @@ def _check_same(before: dict, now: dict) -> None:
     if differences:
         raise lifecycle.Refused("cannot resume {}: {}. Start a new run without --resume.".format(
             before.get("run_id"), "; ".join(differences)))
+
+
+def _check_alike(alike: Path, described: dict) -> None:
+    """Refuse a run that would make its campaign not valid beside `alike`, a run the campaign has.
+
+    A campaign's report is valid only while its runs share what `provenance.SAME` lists. Found at
+    `score`, a forgotten `--model` or an edited prompt costs the night and the seeds; found here it
+    costs nothing, since no question is asked yet and the seed is not in the ledger.
+    """
+    try:
+        before = json.loads((alike / RUN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise lifecycle.Refused("the campaign's run {} cannot be read, so this world cannot be held against "
+                                "it: {}".format(alike.name, error)) from None
+    differing = provenance.differing([provenance.of_run(before), provenance.of_run(described)])
+    if differing:
+        raise lifecycle.Refused(
+            "this world cannot be asked as part of its campaign: against the campaign's run {} the two differ "
+            "in: {}; {}. Put back what changed, or begin a new campaign.".format(
+                alike.name, ", ".join(differing), provenance.ONE_OF_EACH))
 
 
 @contextmanager
@@ -371,7 +394,7 @@ def _note_live(run_dir: Path, call) -> None:
 
 
 def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str, resume: bool, *,
-        skills: Optional[Sequence[str]] = None, purpose: Optional[str] = None,
+        skills: Optional[Sequence[str]] = None, purpose: Optional[str] = None, alike: Optional[Path] = None,
         env: Mapping[str, str] = os.environ, call=subprocess.run,
         popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, clock=time.time, say=print) -> int:
     """Ask the questions into `run_dir`; returns 0 when each has a record.
@@ -379,7 +402,11 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
     `skills` names the skills to ask about; None is every skill of the size. With `resume`, `run_dir` is
     an earlier run of the same skills and the questions that have a record are skipped. `purpose` is
     what the run is for: asked of every run on a seed that is no development seed (`gates`), which
-    also leaves a line in the seed ledger once its `run.json` is written.
+    also leaves a line in the seed ledger. The line is written before `run.json`: a run that can be
+    gone on with is then always in the ledger (a process killed between the two leaves a seed that
+    counts as used and no run, which is the safe side). `alike` is a run of the same campaign that
+    this one must match (`_check_alike`). A run that confirms (any split but `dev`) does not name its
+    questions as it goes: "failed" beside a name would be a line of the report it must not show.
     """
     instance.assert_isolated(p, env)
     say = guard.quiet(say)  # a closed terminal costs the lines, not the run
@@ -398,13 +425,19 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
         marker = _checked_marker(p, found, call, env)
         described = _describe(p, found, world_dir, run_dir, size, split, skills_of(size, skills), questions,
                               memory, marker, purpose, call, env, clock)
+        if alike is not None:
+            _check_alike(alike, described)
         if resume:
             _check_same(json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8")), described)
         else:
+            if not world.is_development_seed(world.seed_of(world_dir.name)):
+                try:
+                    ledger.append(ledger.path(env), _ledger_entry(described, world_dir))
+                except OSError as error:
+                    raise lifecycle.Refused("the seed ledger {} could not be written, so the run has not "
+                                            "begun: {}".format(ledger.path(env), error)) from None
             run_dir.mkdir(parents=True, mode=0o700)
             _write_json(run_dir / RUN_FILE, described)
-            if not world.is_development_seed(world.seed_of(world_dir.name)):
-                ledger.append(ledger.path(env), _ledger_entry(described, world_dir))
         for name in (ANSWERS, AUDIT):
             (run_dir / name).mkdir(exist_ok=True)
 
@@ -413,7 +446,7 @@ def run(p: instance.Paths, world_dir: Path, run_dir: Path, size: str, split: str
         try:
             for number, q in enumerate(questions, 1):
                 record_file = run_dir / ANSWERS / (q.id + ".json")
-                title = "{}/{} {}: ".format(number, len(questions), q.id)
+                title = "{}/{}{}: ".format(number, len(questions), "" if split != "dev" else " " + q.id)
                 if record_file.exists():
                     say(title + "has a record; skipped")
                     continue

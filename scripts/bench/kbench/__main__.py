@@ -100,7 +100,7 @@ def _run(args: argparse.Namespace) -> int:
     guard.quiet(_say)(str(run_dir))
     args.run_dir = run_dir
     return runner.run(p, world_dir, run_dir, args.size, args.split, args.resume, skills=args.skill,
-                      purpose=args.purpose, say=_say)
+                      purpose=args.purpose, alike=args.alike, say=_say)
 
 
 def _score(args: argparse.Namespace) -> int:
@@ -287,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--resume", action="store_true",
                      help="go on with the newest run of the same world, size and split; the skills must be "
                           "the same too")
-    run.set_defaults(handler=_run, into=None)
+    run.set_defaults(handler=_run, into=None, alike=None)
 
     scored = commands["score"]
     scored.add_argument("run_dir", type=Path, nargs="?", metavar="RUN_DIR", help="default: the newest run")
@@ -320,7 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="go on with the campaign in this directory: its whole runs are skipped, a broken "
                             "one is resumed, the rest are asked. Not with the options that say what is asked")
     whole.add_argument("--no-precheck", action="store_true", help="do not check the model first")
-    whole.set_defaults(handler=_bench, out=None, resume=False, into=None, url=None, tap=False)
+    whole.set_defaults(handler=_bench, out=None, resume=False, into=None, alike=None, url=None, tap=False)
     return parser
 
 

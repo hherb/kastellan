@@ -81,7 +81,7 @@ class CommandTest(Case):
         runs = self.tmp / "runs"
         calls = []
 
-        def fake(p, world_dir, run_dir, size, split, resume, skills, purpose, say):
+        def fake(p, world_dir, run_dir, size, split, resume, skills, purpose, alike, say):
             self.assertIsNone(purpose)
             calls.append((world_dir.name, run_dir.parent, size, split, resume, skills))
             return 0

@@ -232,6 +232,65 @@ class SeveralWorldsTest(CampaignCase):
             self.assertEqual(seen.pop(), (self.runs / "named-by-bench", resume))
 
 
+class OneOfEachTest(CampaignCase):
+    """A campaign is one model, one tool, one set of prompts: `bench` keeps to it where it can, and
+    has `run` refuse the rest before a question is asked (`runner._check_alike`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.given = []  # (seed, the model, the run it is held against) of each call of `run`
+        fake = self.fake_run
+
+        def run(args):
+            self.given.append((args.seed, args.model, args.alike.name if args.alike is not None else None))
+            return fake(args)
+
+        self.patch(__main__, "_run", run)
+
+    def go_on(self, *more):
+        self.given.clear()
+        self.argv = ["bench", "--campaign", str(self.the_campaign()), "--beside-live"]
+        return self.run_bench(*more)
+
+    def test_each_world_after_the_first_whole_run_is_held_against_it(self):
+        self.assertEqual(self.run_bench(), 0)
+        runs = campaign.read(self.the_campaign())["runs"]
+        self.assertEqual(self.given, [(5, None, None), (6, None, runs["5"]), (7, None, runs["5"])])
+
+    def test_a_run_that_did_not_end_is_not_what_the_next_is_held_against(self):
+        self.outcomes[5] = RunError("the instance failed")
+        self.assertEqual(self.run_bench(), 1)
+        self.assertEqual(self.go_on(), 0)
+        runs = campaign.read(self.the_campaign())["runs"]
+        # Seed 5 is gone on with and held against nothing; once it is whole the others are held against it.
+        self.assertEqual(self.given, [(5, None, None), (6, None, runs["5"]), (7, None, runs["5"])])
+
+    def test_a_campaign_keeps_the_model_it_was_begun_with(self):
+        self.outcomes[6] = RunError("the instance failed")
+        self.run_bench("--model", "muse")
+        directory = self.the_campaign()
+        self.assertEqual(campaign.read(directory)["model"], "muse")
+        self.assertEqual(self.go_on("--model", "inkling"), 2)
+        self.assertEqual(self.steps, [])
+        self.assertIn("muse", self.err.getvalue())
+        self.assertIn("--model inkling", self.err.getvalue())
+        self.assertEqual(self.go_on("--model", "muse"), 0)  # the same one may be said again
+        runs = campaign.read(directory)["runs"]
+        self.assertEqual(self.given, [(6, "muse", runs["5"]), (7, "muse", runs["5"])])
+
+    def test_a_campaign_begun_with_the_model_of_the_settings_goes_on_with_what_its_first_run_was_asked_of(self):
+        """The settings may name another model by the second night; the run's own record is what was asked."""
+        self.outcomes[6] = RunError("the instance failed")
+        self.run_bench()
+        directory = self.the_campaign()
+        self.assertIsNone(campaign.read(directory)["model"])
+        first = self.runs / campaign.read(directory)["runs"]["5"] / "run.json"
+        first.write_text(json.dumps(dict(json.loads(first.read_text()), model="of-the-settings")))
+        self.assertEqual(self.go_on("--model", "another"), 2)
+        self.assertEqual(self.go_on(), 0)
+        self.assertEqual([model for _, model, _ in self.given], ["of-the-settings"] * 2)
+
+
 class PrecheckAgainTest(CampaignCase):
     """`bench` tries the pre-check again only when the model's server gave no answer in time."""
 

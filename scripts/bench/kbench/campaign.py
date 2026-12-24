@@ -9,6 +9,10 @@ asked and names the run of each seed; the runs themselves are ordinary runs, eac
 report. The campaign's report is valid only when every one of its runs is: a run that is not valid
 is not left out of the numbers, because the rule against a dead tool cannot tell a broken tool from
 a model that never called one, and leaving out the runs that went badly would flatter the rest.
+
+It is one model, one tool, one set of prompts and of settings (`provenance.SAME`): runs that differ
+in one of them are not one sample. And each run must be the run of its seed, asked as the campaign
+says: `bench` writes nothing else into the file, but the file can be edited.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Sequence
 
+from . import provenance, world
 from . import report as run_report
 from .procs import replace_file
 from .runner import ANSWERS, RUN_FILE, skills_of
@@ -24,10 +29,10 @@ from .runner import ANSWERS, RUN_FILE, skills_of
 FILE = "campaign.json"
 # Why a seed was not asked: the hours given to the campaign were used up before its turn.
 TIME = "time"
-# What every run of a campaign must have been asked with: (as a report says it, its name in `provenance`).
-_SAME = (("model", "model"), ("model digest", "model_digest"), ("tool", "tool_sha256"),
-         ("binaries", "binaries_sha256"), ("prompt files", "prompts_sha256"), ("commit", "commit"),
-         ("generator version", "generator_version"))
+# Said when the runs were not all made at one commit. No fault: `provenance.SAME` has the reason.
+COMMITS = ("the runs were made at different commits; what decides an answer (the tool, the binaries, the prompt "
+           "files) is compared by its digest")
+NONE_ASKED = "no world of this campaign was asked"
 
 
 def new_dir(runs: Path, size: str, seeds: Sequence[int], clock=time.time) -> Path:
@@ -72,11 +77,19 @@ def report(directory: Path) -> tuple:
     """
     directory = Path(directory)
     described = read(directory)
-    not_run = dict(described.get("not_run") or {})
+    named = dict(described.get("runs") or {})
+    # A seed that has a run is reported by it, whatever else the file says of the seed.
+    not_run = {seed: why for seed, why in (described.get("not_run") or {}).items() if seed not in named}
     reasons, lines, runs, noticed, provenances = [], [], [], {}, []
-    demanded = dict.fromkeys(skills_of(described["size"], described.get("skills")), 0)
+    asked = skills_of(described["size"], described.get("skills"))
+    demanded = dict.fromkeys(asked, 0)
+    # One run cannot be the run of two worlds: its questions would be counted twice.
+    twice = sorted({name for name in named.values() if list(named.values()).count(name) > 1})
+    reasons += ["the run {} is named for more than one seed".format(name) for name in twice]
     for seed in described["seeds"]:
-        name = (described.get("runs") or {}).get(str(seed))
+        name = named.get(str(seed))
+        if name in twice:
+            continue
         if name is None:
             if str(seed) not in not_run:
                 reasons.append("seed {} has no run; `kbench bench --campaign` with this directory goes on "
@@ -89,6 +102,7 @@ def report(directory: Path) -> tuple:
                            "directory asks it again".format(seed, name, RUN_FILE))
             continue
         reasons += ["{}: {}".format(name, reason) for reason in why]
+        reasons += _not_its_own(seed, name, made, described, asked)
         runs.append({"seed": seed, "run_id": name, "world_key": made["world_key"], "valid": not why})
         lines += [dict(line, world=made["world_key"]) for line in made["questions"]]
         for skill, found in made["skills"].items():
@@ -100,17 +114,19 @@ def report(directory: Path) -> tuple:
     if described["size"] == "full" and len(runs) < 2:
         reasons.append("the size full is every question in two worlds or more; this campaign has {}".format(
             len(runs)))
-    differing = [label for label, name in _SAME
-                 if len({json.dumps(found.get(name), sort_keys=True) for found in provenances}) > 1]
+    differing = provenance.differing(provenances)
     if differing:
-        reasons.append("the runs differ in: {}; a campaign is one model, one tool and one set of prompts".format(
-            ", ".join(differing)))
+        reasons.append("the runs differ in: {}; {}".format(", ".join(differing), provenance.ONE_OF_EACH))
+    if not runs and not reasons:
+        reasons.append(NONE_ASKED)
 
     skills, overall, effort = run_report.summarise(lines, demanded, directory.name)
     # Whether the questions are few is told from the pool. A notice of some runs alone names them.
     notices = [run_report.FEW] if run_report._few(skills) else []
     notices += [notice if len(names) == len(runs) else "{} (run {})".format(notice, ", ".join(names))
                 for notice, names in noticed.items() if notice != run_report.FEW]
+    if len({found.get("commit") for found in provenances}) > 1:
+        notices.append(COMMITS)
     if not_run:
         notices.append("not asked, since the hours were used up: seed {}".format(", ".join(sorted(not_run, key=int))))
     made = {name: described.get(name) for name in ("size", "split", "seeds", "purpose")}
@@ -119,6 +135,25 @@ def report(directory: Path) -> tuple:
                 valid=not reasons, not_valid_because=reasons, skills=skills, overall=overall, effort=effort,
                 questions=lines, questions_hidden=described.get("split", "dev") != "dev")
     return made, reasons
+
+
+def _not_its_own(seed: int, name: str, made: dict, described: dict, asked: list) -> list:
+    """Why the run `name`, reported as `made`, is not the run of this seed in this campaign; none if it is.
+
+    `bench` writes only runs that are. A file that a person changed (to save a night after a
+    campaign was cut short, say) can name a run of another world, or one that asked other questions,
+    and its numbers would be pooled as if they were of this campaign.
+    """
+    found = []
+    if world.seed_of(str(made.get("world_key"))) != seed:
+        found.append("seed {}: its run {} is of the world {}, which is not this seed's".format(
+            seed, name, made.get("world_key")))
+    for what, its, ours in (("size", made.get("size"), described["size"]),
+                            ("split", made.get("split"), described.get("split", "dev")),
+                            ("skills", ", ".join(made["skills"]), ", ".join(asked))):
+        if its != ours:
+            found.append("{}: it was asked with {} {}, the campaign with {}".format(name, what, its, ours))
+    return found
 
 
 def markdown(made: dict) -> str:

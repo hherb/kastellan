@@ -60,6 +60,12 @@ class IntervalTest(unittest.TestCase):
         self.assertGreaterEqual(low, 0.5)
         self.assertLessEqual(high, 1)
 
+    def test_the_bounds_leave_a_fortieth_of_the_resamples_outside_on_each_side(self):
+        """Of 4 000 sorted values the 100 smallest and the 100 largest lie outside: one index more or
+        less on either side is another interval, and no other test would see it."""
+        self.assertEqual(stats._bounds(list(range(4000))), (100, 3899))
+        self.assertEqual(stats._bounds(list(reversed(range(40)))), (1, 38))
+
     def test_the_numbers_of_one_interval_are_pinned(self):
         """A change to the stream, to the percentile or to the rounding shows here: reports made before
         it would no longer be made again with the same numbers."""

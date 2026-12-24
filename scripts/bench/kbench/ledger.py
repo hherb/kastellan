@@ -78,12 +78,35 @@ def unwritable(ledger: Path) -> Optional[str]:
     return None
 
 
+def _ends_a_line(ledger: Path) -> bool:
+    """Whether the next byte written would begin a line: no file, an empty one, or one whose last byte is a newline."""
+    try:
+        with open(str(ledger), "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            if not handle.tell():
+                return True
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) == b"\n"
+    except FileNotFoundError:
+        return True
+
+
 def append(ledger: Path, entry: dict) -> None:
-    """Add one entry as one line, in one write, so that two runs at once cannot mix their lines."""
+    """Add one entry as one line, in one write, so that two runs at once cannot mix their lines.
+
+    A ledger that a person edited or merged may lack its last newline, and `read` takes it so. The
+    line then begins with one: glued to the last line it would make the whole ledger unreadable,
+    and every later run would be refused. `OSError` if the line could not be written whole (a full
+    disk): what is left is a cut line, which `read` refuses until someone has looked at it.
+    """
     line = (json.dumps(entry, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+    if not _ends_a_line(ledger):
+        line = b"\n" + line
     handle = os.open(str(ledger), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
-        os.write(handle, line)
+        written = os.write(handle, line)
         os.fsync(handle)
     finally:
         os.close(handle)
+    if written != len(line):
+        raise OSError("only {} of {} bytes of the ledger's line were written to {}".format(written, len(line), ledger))

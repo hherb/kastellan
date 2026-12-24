@@ -11,10 +11,12 @@ from kbench import __main__, campaign, compare, lifecycle, report, stats
 from .test_campaign import RIGHT, WRONG, Case
 
 NOTHING = "nothing of the kind"  # incomplete: 0 points
+# Four worlds of three questions: twelve a side, enough for a verdict (`report._ENOUGH` is ten).
+FOUR = (201, 202, 203, 204)
 
 
 class CompareCase(Case):
-    def campaign_of(self, label, seeds=(201, 202), answers=(RIGHT, RIGHT, RIGHT), **more):
+    def campaign_of(self, label, seeds=FOUR, answers=(RIGHT, RIGHT, RIGHT), **more):
         """A campaign of these seeds in a directory of runs of its own, scored and saved; its directory."""
         self.runs = self.tmp / label
         self.dir = self.runs / "20261222T010000-all-c{}".format(len(seeds))
@@ -47,7 +49,7 @@ class CompareTest(CompareCase):
         for row in (found["skills"]["mail"], found["overall"]):
             self.assertEqual((row["first"], row["second"], row["difference"], row["interval"], row["verdict"]),
                              (0.5, 0.5, 0.0, [0.0, 0.0], "not distinguishable"))
-        self.assertEqual(found["skills"]["mail"]["questions"], [6, 6])
+        self.assertEqual(found["skills"]["mail"]["questions"], [12, 12])
 
     def test_better_on_every_question_names_the_better_one(self):
         ours, theirs = self.campaign_of("a"), self.campaign_of("b", answers=(NOTHING, NOTHING, NOTHING))
@@ -63,16 +65,16 @@ class CompareTest(CompareCase):
         ours = self.campaign_of("a", answers=(RIGHT, WRONG, RIGHT))
         theirs = self.campaign_of("b", answers=(WRONG, RIGHT, RIGHT))
         found = self.compared(ours, theirs)
-        differences = [[1.5, -1.5, 0.0, 1.5, -1.5, 0.0]]
+        differences = [[1.5, -1.5, 0.0] * 4]
         name = "compare/{}/{}/mail".format(ours.name, theirs.name)
         self.assertEqual(found["skills"]["mail"]["interval"], list(stats.interval(differences, name)))
         self.assertEqual(found["skills"]["mail"]["verdict"], "not distinguishable")
 
     def test_reports_of_other_worlds_are_compared_as_two_samples_and_the_text_says_so(self):
-        ours, theirs = self.campaign_of("a"), self.campaign_of("b", seeds=(203, 204), answers=(RIGHT, WRONG, RIGHT))
+        ours, theirs = self.campaign_of("a"), self.campaign_of("b", seeds=(205, 206, 207, 208), answers=(RIGHT, WRONG, RIGHT))
         found = self.compared(ours, theirs)
         self.assertIs(found["paired"], False)
-        expected = stats.difference([[1.0] * 6], [[1.0, -0.5, 1.0] * 2], False,
+        expected = stats.difference([[1.0] * 12], [[1.0, -0.5, 1.0] * 4], False,
                                     "compare/{}/{}/mail".format(ours.name, theirs.name))
         self.assertEqual([found["skills"]["mail"]["difference"]] + found["skills"]["mail"]["interval"], list(expected))
         text = compare.markdown(found)
@@ -92,8 +94,8 @@ class CompareTest(CompareCase):
         ours, theirs = self.campaign_of("a"), self.campaign_of("b", answers=(NOTHING, NOTHING, NOTHING))
         text = compare.markdown(self.compared(ours, theirs))
         self.assertIn("| skill | questions | first | second | difference | 95 % interval | verdict |", text)
-        self.assertIn("| mail | 6 / 6 | 1.0 | 0.0 | 1.0 | 1.0 to 1.0 | first |", text)
-        self.assertIn("| overall | 6 / 6 | 1.0 | 0.0 | 1.0 | 1.0 to 1.0 | first |", text)
+        self.assertIn("| mail | 12 / 12 | 1.0 | 0.0 | 1.0 | 1.0 to 1.0 | first |", text)
+        self.assertIn("| overall | 12 / 12 | 1.0 | 0.0 | 1.0 | 1.0 to 1.0 | first |", text)
         self.assertIn("- first: {} (model m)".format(ours.name), text)
         self.assertIn("- second: {} (model m)".format(theirs.name), text)
 
@@ -109,6 +111,49 @@ class CompareTest(CompareCase):
         self.assertEqual((list(found["skills"]), found["left_out"]), (["mail"], ["web"]))
         self.assertIs(found["paired"], True)  # told from the questions of the skills that are compared
         self.assertIn("not compared, since only one of the two asked about it: web", compare.markdown(found))
+
+    def test_fewer_than_ten_questions_on_a_side_name_no_better_one(self):
+        """With a handful of questions that were all answered alike the interval has no width, and a
+        verdict from it would be chance: two models of the same strength were told apart in more than
+        half of the trials with one question a side. The report says the same of its own numbers."""
+        ours = self.campaign_of("a", seeds=(201, 202, 203))
+        theirs = self.campaign_of("b", seeds=(201, 202, 203), answers=(NOTHING, NOTHING, NOTHING))
+        found = self.compared(ours, theirs)
+        for row in (found["skills"]["mail"], found["overall"]):
+            self.assertEqual((row["questions"], row["difference"], row["verdict"]), ([9, 9], 1.0, "too few questions"))
+        text = compare.markdown(found)
+        self.assertIn("| mail | 9 / 9 | 1.0 | 0.0 | 1.0 | 1.0 to 1.0 | too few questions |", text)
+        self.assertIn("`too few questions`: a side has fewer than 10 questions of the skill", text)
+        # The smaller side decides, and ten are enough.
+        many = self.campaign_of("c", answers=(NOTHING, NOTHING, NOTHING))
+        self.assertEqual(self.compared(ours, many)["skills"]["mail"]["verdict"], "too few questions")
+        self.assertEqual(self.compared(many, ours)["skills"]["mail"]["verdict"], "too few questions")
+
+    def test_overall_names_no_better_one_while_one_of_its_skills_has_too_few(self):
+        ours, theirs = self.campaign_of("a"), self.campaign_of("b", answers=(NOTHING, NOTHING, NOTHING))
+
+        def with_web(made):
+            made["skills"]["web"] = dict(made["skills"]["mail"])
+            made["questions"] += [dict(line, skill="web", id="web.q1") for line in made["questions"][:2]]
+
+        self.rewrite(ours, with_web)
+        self.rewrite(theirs, with_web)
+        found = self.compared(ours, theirs)
+        self.assertEqual([found["skills"][skill]["verdict"] for skill in ("mail", "web")] + [found["overall"]["verdict"]],
+                         ["first", "too few questions", "too few questions"])
+
+    def test_what_each_report_says_of_itself_is_carried_over(self):
+        """A report on a development seed, or one made beside the live daemon, says so; the comparison
+        of two such must not read as if nothing stood against it."""
+        ours, theirs = self.campaign_of("a"), self.campaign_of("b")
+        self.rewrite(ours, lambda made: made.update(notices=[report.DEVELOPMENT_SEED, report.BESIDE_LIVE]))
+        self.rewrite(theirs, lambda made: made.update(notices=[]))
+        found = self.compared(ours, theirs)
+        self.assertEqual(found["notices"], [[report.DEVELOPMENT_SEED, report.BESIDE_LIVE], []])
+        text = compare.markdown(found)
+        self.assertIn("- the first says of itself: " + report.DEVELOPMENT_SEED, text)
+        self.assertIn("- the first says of itself: " + report.BESIDE_LIVE, text)
+        self.assertNotIn("the second says of itself", text)
 
     def test_two_confirming_reports_are_compared_from_their_hidden_lines_and_the_text_names_no_question(self):
         ours = self.campaign_of("a", answers=(RIGHT, WRONG, RIGHT), split="test")

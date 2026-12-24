@@ -16,11 +16,16 @@ It is a development tool: Python standard library only (3.9 syntax), run from th
 | **knowledge** | 5 | what the agent was told to remember, a fact every model knows, or a calculation |
 | **plans** | 5 | several steps: two of the three sources together, or many messages added up |
 
-The quick size asks three questions of each skill, twelve in all. Confidence intervals and the overnight size are
-planned ([design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md)). First runs and what is still
-unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md),
-[web, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md) and
-[knowledge and plans, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
+There are three sizes. `quick` asks three questions of each skill, twelve in all, and tells you whether something
+is broken. `all` asks every question of one world (19 to tune by, 7 held back to confirm a change). `full` asks
+every question in two worlds or more and is the size whose numbers may be quoted: a report gives each skill's mean
+points with a 95 % confidence interval, and `compare` says whether two reports can be told apart at all.
+
+The [design](../../../docs/superpowers/specs/2026-12-22-model-benchmark-design.md) has the reasons. First runs and
+what is still unproven: [mail, 2026-12-22](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md),
+[web, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
+[knowledge and plans, 2026-12-23](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md) and
+[the first campaign, 2026-12-24](../../../docs/devel/notes/2026-12-24-kbench-first-campaign.md).
 
 ## Before the first run
 
@@ -72,10 +77,12 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
 | `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. The memory lines are not loaded here: `run` writes them before each question. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
 | `run --size quick` | Asks the questions, one at a time. `quick` is three questions of each skill (twelve), `all` is every question of the split. |
-| `score [RUN_DIR]` | Writes `report.md` and `report.json` into the run directory (default: the newest run) and prints the report. Needs no running instance. |
+| `score [DIR]` | Writes `report.md` and `report.json` into the directory of a run or of a campaign (default: the newest run) and prints the report. Needs no running instance. |
+| `compare DIR DIR` | Holds two saved reports against each other: the difference of each skill's mean points, its interval, and which of the two is better or that they cannot be told apart. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
 | `status` | Says what runs. Changes nothing. |
 | `serve-web --world DIR` | Serves one world's web by hand, for looking at it with a browser or `curl -g`. `up` starts the same server itself. |
+| `realism` | Asks the **live** agent the questions of a private file and keeps the answers for you to grade. The one command that reaches the live agent; see "The realism check". |
 
 All of it in one command:
 
@@ -86,25 +93,83 @@ scripts/bench/kbench/kbench bench --seed 11 --size quick --beside-live
 `bench` runs the pre-check, makes the world if there is none, then `up`, `run`, `down` and `score`. Once `up` has begun,
 `down` runs whatever happens, except after a SIGKILL. If the pre-check fails, nothing is started. Nor is it if `run`
 would refuse for a reason that shows without an instance: too few questions for the size, a results directory inside
-the live data, or another run at work.
+the live data, another run at work, or one of the gates below. A pre-check that failed only because the model's
+server gave no answer in time is tried again, up to three times, two minutes apart: the server may have been busy
+with someone else's request.
+
+**Several worlds in one command: a campaign.** Give `--seed` more than once:
+
+```sh
+scripts/bench/kbench/kbench bench --seed 1301 --seed 1302 --size full --purpose "baseline of <model>" --stop-live
+```
+
+Every world is made and checked first; then each in turn is brought up, asked and stopped, and the report is of all
+of them together. The campaign has a directory of its own beside its runs' (`<UTC time>-<size>-c<number of worlds>`)
+with `campaign.json`, which names the run of each seed before that world is started. One world of 19 questions took
+about an hour beside the live agent, plus about ten minutes for a new world's mail.
+
+- `--size full` needs two seeds or more. Which and how many is yours to choose; more worlds make narrower intervals.
+- `--hours H` keeps the night from growing: no world is begun that, at the pace of the slowest world so far, would
+  end after `H` hours. The default is 8 for `full` and no limit otherwise. Seeds that were not reached are named in
+  the report, which stays valid (for `full`: while two worlds were asked).
+- A campaign stops at the first world whose run fails or whose instance did not stop cleanly.
+  `bench --campaign DIR --beside-live` (or `--stop-live`) goes on with it: whole runs are skipped, a broken one is
+  resumed, the rest are asked, and the hours start anew. It takes no `--seed`, `--size`, `--split`, `--skill`,
+  `--anchor`, `--mail-size` or `--purpose`: those are the campaign's. So is the model: the one its first whole run
+  was asked of, and another `--model` is refused.
+- **A campaign's report is valid only if every one of its runs is**, and if all were asked with the same model (tag
+  and digest), tool, binaries, prompts, settings and generator version. A run that is not valid is not left out of
+  the numbers: the rule against a dead tool cannot tell a broken tool from a model that never called one. A digest
+  the model server did not give for one of the runs is not a difference; the report names that run.
+- **Each world after the first is held against the campaign's first whole run before its first question**, and
+  refused if the report would not be valid with it: a prompt edited between two nights, another setting, a kbench
+  that was changed. Put back what changed, or begin a new campaign. A new commit alone is no difference (the first
+  night's ledger line is committed before the second); the report then says that the commits differ.
+
+**The gates.** Before the first question, `run` (and `bench`, before it starts anything) refuses:
+
+- **A prompt that holds a string of the world**, for every seed. Every file of `prompts/` and `seeds/` is held
+  against the world: any six words in a row of a question or a memory line, every value of every answer key as the
+  scorer would find it in an answer, and every name of two or more words in the world's facts. The refusal names
+  the file and the kind of string, never the string. `bench` checks the repository's files, `run` the copies the
+  instance was started with.
+- **A seed that is no development seed without `--purpose`.** Such a run spends its seed: it appends one line to
+  the seed ledger, `scripts/bench/kbench/ledger.jsonl` (seed, split, size, skills, purpose, model, run, day; no
+  setting and no path). The line is written before the run's own `run.json`, so a run that can be gone on with
+  is always in the ledger. Commit that line with your results.
+- **For such a seed, a tree with uncommitted changes** (the ledger's own file excepted), or one whose commit `git`
+  cannot tell. A result must name the commit it was made from.
+- **`--split test` or `both` on a seed the ledger shows with `dev`** (or `both`), under any generator version. A
+  change to a prompt or to the workflow is tuned on `dev` questions; it counts as an improvement only when the `test`
+  questions of a world that was never tuned on improve as well.
+
+The ledger is only as complete as the repository it is committed to: a run on another checkout that was never
+pushed is not in it.
 
 **Options**
 
-- `--seed N`, `--anchor YYYY-MM-DD`, `--mail-size N` (`generate`, `up`, `bench`) name the world. The anchor is the day
-  all dates in the world are counted from. It defaults to **today in UTC**, so the same seed on another day is another
+- `--seed N`, `--anchor YYYY-MM-DD`, `--mail-size N` (`generate`, `up`, `bench`) name the world; `bench` takes `--seed`
+  more than once. The anchor is the day all dates in the world are counted from. It defaults to **today in UTC**, so the same seed on another day is another
   world with another import. Give `--anchor` to use an older one; its mail is then older relative to the clock the
   agent sees.
 - `--beside-live` or `--stop-live` (`up`, `bench`). `bench` always needs one; `up` needs one unless it is certain that
   the live core is not running. See the next section.
 - `--model M` (`precheck`, `up`, `bench`) replaces `KASTELLAN_LLM_LOCAL_MODEL`. `precheck` also takes `--url`.
 - `--bin-src DIR` (`up`, `bench`): where the built programs are. Default: `target/release`.
-- `--split dev|test|both` (`run`). Default `dev`. Keep `test` for confirming a change that was tuned on `dev`.
+- `--size quick|all` (`run`), `--size quick|all|full` (`bench`).
+- `--split dev|test|both` (`run`, `bench`). Default `dev`. Keep `test` for confirming a change that was tuned on
+  `dev`, on a seed that was not tuned on. The report of a `test` or `both` run shows the numbers only (see "Reading a
+  report").
+- `--purpose "..."` (`run`, `bench`): what the run is for, in one line of at most 200 characters. Needed for every
+  seed that is no development seed.
+- `--hours H`, `--campaign DIR` (`bench`): see above.
 - `--skill mail|web|knowledge|plans` (`run`, `bench`): ask only about this skill. It may be given more than once;
   without it every skill of the size is asked about, in that order. The instance is the same either way: `up` always
   serves the mail and the web, and every question is asked with the world's memory lines in place.
 - `--resume` (`run`): go on with the newest run of the same world, size, split and skills. Questions with a
   record are skipped. A newer run of another skill is not in the way.
 - `--no-precheck` (`bench`).
+- `--questions FILE` (`realism`).
 - `--out DIR` (`generate`): write the world somewhere else. `up` looks only in the benchmark home.
 
 **Every seed below 100, and seed 900001, is a development seed. Never score a model on one.** The tests build the
@@ -128,6 +193,8 @@ until then `precheck` prints a `[WARN]` and still runs.
 The unit tests, from `scripts/bench`: `python3 -m unittest discover -s kbench/tests -t .` (CI job `kbench-unit`).
 
 ## What it will never touch
+
+Everything in this section holds for every command but one, `realism`, which is described after it.
 
 - The live data is never written: `~/.local/share/kastellan`, `~/.config/kastellan`, `~/.config/localmail`,
   `~/.local/lib/kastellan`, `~/.kastellan`, and `~/.local/state/kastellan` except its `bench/` directory. A benchmark
@@ -161,6 +228,36 @@ It is Linux-only.
 
 An installed live daemon that runs outside its unit, started by hand for example, counts as a running live core too.
 
+### The realism check
+
+A generated world is cleaner than real mail, so a rising score could be a rise on the generator's habits alone. The
+check against that is a handful of questions about your real mail, asked of the live agent with the model it is
+deployed with, and graded by you. If the score rises while these do not get better, the benchmark has drifted.
+
+```sh
+scripts/bench/kbench/kbench realism                      # the questions in <benchmark home>/realism.txt
+scripts/bench/kbench/kbench realism --questions FILE
+```
+
+The file holds one question a line; blank lines and lines that begin with `#` are passed over. It must be readable
+by you alone (`chmod 600`) and belongs in no repository: the questions are about your own mail.
+
+**This is the one command that reaches the live agent.** What it does there, and no more:
+
+- It runs the installed `~/.local/lib/kastellan/kastellan-cli ask --classification-floor Public <question>` once for
+  each question, as you would by hand. The child is given `HOME`, `USER`, `PATH`, `XDG_RUNTIME_DIR` and
+  `DBUS_SESSION_BUS_ADDRESS` and no other variable, so nothing of the benchmark can point it elsewhere.
+- **Each question is a task of your live agent like any other**: it is in its audit log, it uses its tools and its
+  model, and what the agent learns from it stays in its memory.
+- It changes no setting and stops, starts and reads nothing. It refuses while a benchmark instance is up (the two
+  would share the model) and when the live core does not run.
+- An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task.
+
+The questions and the answers go to `~/.local/state/kastellan/bench/realism-<UTC time>/` (mode 0700): `answers.md`
+with each question, its answer and an empty `Grade:` line, and `realism.json` with the times, exit statuses and task
+numbers only. Nothing that is printed holds a question or an answer, and no points are given. **Never commit or
+paste `answers.md`.**
+
 ## Where things are
 
 The benchmark home is `~/.local/share/kastellan-bench` (or `KBENCH_HOME`):
@@ -180,9 +277,14 @@ Every `up` starts the daemon with an empty database and moves the last daemon's 
 **Nothing ever clears `old/`, or removes a world and its mail database; they grow until you delete them.**
 
 Runs are in `~/.local/state/kastellan/bench/<UTC time>-<size>-s<seed>/` (or under `KBENCH_RUNS`): `run.json` (what was
-run, with the digests of the binaries, the prompts and the memory lines), `answers/<question>.json`, `audit/<question>.jsonl` (the daemon's
-raw audit rows), `report.md` and `report.json`. The answers and rows are what the model wrote and read; the keys are in
-the world's `questions.json`. The report holds neither.
+run and what with: the commit, the digests of kbench itself, of the binaries, of the prompts, of the questions and of
+the memory lines, and the digest the model's tag pointed at), `answers/<question>.json`, `audit/<question>.jsonl`
+(the daemon's raw audit rows), `report.md` and `report.json`. The answers and rows are what the model wrote and read;
+the keys are in the world's `questions.json`. The report holds neither. A run of the `test` questions also has
+`report-questions.json`, the only place its verdicts per question are written.
+
+A campaign is in `<UTC time>-<size>-c<number of worlds>/` beside its runs: `campaign.json` and a report under the
+same file names. The realism check writes `realism-<UTC time>/`.
 
 `KBENCH_MAIL_PORT` changes the benchmark mail server's port (18743, on `127.0.0.1`), `KBENCH_WEB_PORT` the web
 server's (18712, on `::1`). The two are on different loopback addresses on purpose: the daemon is told to trust the
@@ -266,10 +368,46 @@ the first of two pages; a comparison site that still shows the price before the 
 gives what was budgeted where the question asks what was spent, beside the reports of earlier years; the change
 before the last one. An amount that is on no list, a sum added up wrongly for example, is `incomplete`, not `wrong`.
 
-**Planner calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
-items and is **not** in that number; look for `sorter_calls` in the `sift.finished` rows under `audit/`.
+**The interval.** Beside each skill's mean points stands a 95 % confidence interval. It is a bootstrap over the
+skill's questions (4 000 resamples, drawn from a stream fixed by the report's name, so a report made again has the
+same numbers) and says how far the mean would move if other questions of the same kind had been asked. With three
+questions it is as wide as the scale; a campaign pools the questions of its worlds, and only that makes it narrow.
+It does not treat a question's family as fixed, so it is a little wider than it could be. **Overall** is the mean
+of the skills' means, so a skill with more questions does not weigh more; it has no number while a skill has no
+scored question.
 
-**Notices** at the top qualify a valid report: always that this is a development run without intervals; that the live
+**Effort** is a second table, beside the points and never part of them: per skill the seconds, the planner's calls,
+the sorter's calls, the tool calls and how many of them failed, the planner calls the daemon had to throw away
+(`plan.formulate_failed`), the questions that timed out, and how many questions used `python.exec`,
+`web.research`, a `sift`, or fetched a page that was not there. A number that a run from before 2026-12-24 did not
+keep is shown as `-`, not as 0.
+
+**Planner calls** is the daemon's own count for the planner. The `sift` tool's sorter calls the model once per batch of
+items and is **not** in that number; it is the column beside it, from the `sift.finished` rows under `audit/`.
+
+**Provenance** lists what the numbers rest on: the generator version, and the digests of kbench itself, of the
+model (from Ollama's `/api/tags`; another server has none to give, and a notice then says that the tag alone names
+the model), of the binaries, the prompt files, the settings (as a run shows them, a secret as its mask), the
+questions and the memory lines. The commit and the model's tag are at the top. Without these a number is no result.
+
+**A run of the `test` questions shows the numbers only.** Whoever tunes reads the report, and a verdict beside a
+question's name would tell them which `test` question to tune for. The lines per question are in
+`report-questions.json` in the run's directory and are never printed. `--split both` counts as `test`. While such a
+run is asked, its progress lines give the number of the question and not its name (`3/7: completed, 41 s`).
+
+**Comparing two reports.** `kbench compare DIR DIR` takes two runs or campaigns that `score` has reported and gives,
+for each skill both asked about and overall, the difference of the mean points with its own 95 % interval. If the
+interval holds zero the verdict is `not distinguishable`: these questions cannot tell which is better, which is not
+the same as equal. Two reports that asked the same questions of the same worlds are compared question by question,
+which tells two models apart with far fewer questions; any others are compared as two independent samples, and the
+text says which was done. Reports of different splits or generator versions, and reports that are not valid, are
+refused. **A side with fewer than ten questions of a skill gets `too few questions` and no verdict**, and so does
+"overall" while one of its skills has so few: when every answer of a handful got the same verdict the interval has
+no width, and two models of the same strength would be told apart by chance. What each report says of itself (a
+development seed, the live agent beside it) is repeated above the table.
+
+**Notices** at the top qualify a valid report: that a skill has fewer than ten scored questions, so its interval
+says little and the report cannot rank two models; that the run holds no digest of the model; that the live
 core was running, or was found running at the end of a run that had stopped it, so times are not comparable; that
 this could not be found out; that requests went through the tap; that the seed is a development seed; that the clean-up of the agent's
 own L1 memory before a question could not be confirmed, so an earlier question may have influenced it; that the run does not say which questions it
@@ -287,22 +425,26 @@ whose audit row carries an error in place of a result. They are part of `tool_ca
 question, no task completed, the instance held another world, or the world's questions cannot be read or are not
 the ones the run was asked from. Two more rules are about whether a skill was measured at all:
 
-- **A tool the skill needs never answered.** Mail questions need a call that went through to a `mail.*` method in
-  the record of at least one of them, web questions one to a `web.*` method, and plans questions one of each
-  (in any of the plans records, not in every one). A daemon can advertise a tool while every call to it fails, and
-  a model can answer from what it believes; either way the answers say nothing about the skill. A call that failed
-  does not count. A fetch that the server answered with 404 is no failed call: it went through, and it is not in
-  `failed_tool_calls`. Knowledge has no such rule.
+- **A tool the skill needs never answered.** Mail questions need a call that went through to a `mail.*` method,
+  web questions one to a `web.*` method, and plans questions one of each, **in any record of the run**: the rule
+  asks whether the tool was alive, and another skill's question shows that as well. A daemon can advertise a tool
+  while every call to it fails; then the answers say nothing about the skill. A call that failed does not count. A
+  fetch that the server answered with 404 is no failed call: it went through, and it is not in
+  `failed_tool_calls`. Knowledge has no such rule. (Whether one answer rested on a look is a different question,
+  and is asked of that record alone: on the question that has no answer, a fetch of a page that was not there is
+  no look.)
 - **A knowledge or plans question was planned without the memory.** A record holds the smallest number of memory
-  lines any of its plans was given. If that is not the world's number (fewer, or more because something else was
-  in the memory), or the record of a completed task does not say how many, the report is not valid: the answer
-  says nothing about what the agent was told to remember.
+  lines any of its plans was given. If that is fewer than the world's, more (something else was in the memory), or
+  the record of a completed task does not say how many, the report is not valid: the answer says nothing about what
+  the agent was told to remember. Since 2026-12-24 `run` stops at the first such question, which gets no record;
+  `--resume` asks it again.
 
 Do not quote the numbers of a report that is not valid.
 
 **Compare only runs of the same generator version** (the `g` in the world's name). Another version is another mailbox.
 
-Three questions tell you whether something is broken. They do not rank two models.
+Three questions tell you whether something is broken. They do not rank two models; the notice about few questions
+says so on every such report.
 
 ## When a run was killed
 
@@ -345,8 +487,31 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   reply of the wrong shape is asked for once more. It cannot check what depends on the task (whether a named step
   exists), and it says nothing about whether an answer is right. Its requests were recorded on one host; the model
   name and the thinking switch are replaced by this host's, any other host-specific field would not be.
-- **`--resume`** refuses if the questions, model, live mode, tap, settings, binaries or prompts changed. It cannot notice a
-  changed credential, because credentials are masked on both sides.
+- **`--resume`** refuses if the questions, model (tag or digest), live mode, tap, settings, binaries or prompts
+  changed. It cannot notice a changed credential, because credentials are masked on both sides. It does not refuse
+  for a change to kbench itself, so that a fault in it can be mended in the middle of a run; a campaign's report
+  then says that its runs differ in the tool.
+- **The intervals are over questions, not over families or worlds.** Ten questions of two families are treated as
+  ten independent questions, which they are not quite; an interval within families would be narrower and is not
+  computed. Two campaigns of different worlds are compared as independent samples, which needs several times the
+  questions to tell the same difference.
+- **The leak check compares strings, not meaning.** It finds six words in a row, a value as the scorer reads one,
+  and a name of two or more words. A prompt that paraphrases a question, gives a value in a form the scorer does
+  not read, or names a one-word place is let through. A value that a prompt states by chance (a date in an
+  example) refuses the run for that seed: change the example or take another seed. The mail and the pages are not
+  compared; the model is meant to read those.
+- **The seed ledger is kept by honour.** It records what was run from this checkout and committed. It cannot know
+  of a run elsewhere, of a world someone looked into by hand, or of a `dev` run made with `KBENCH_LEDGER` pointing
+  somewhere else. A development seed leaves no line. A process killed in the instant between the line and the
+  run's `run.json` leaves a seed that counts as used and no run.
+- **A confirming run with one question of a skill shows that question's verdict in the skill's counts.** The
+  `test` split has one knowledge and one plans question a world; several worlds hide which was which.
+- **The hours of a campaign are counted from the start of the command**, pre-check and making of worlds left out,
+  and anew by `--campaign`. The world that is running when they are used up is asked to its end.
+- **The model's digest is asked of Ollama** (`/api/tags` on the address of `KASTELLAN_LLM_LOCAL_URL`). Any other
+  server gives none; the report then names the model by its tag, which can be made to point at other weights.
+- **`realism` has no test split, no key and no score**, and its questions are not checked for anything. Whether
+  the live agent is the build that was benchmarked is not checked either.
 - **Not everything here has been run for real.** As of 2026-12-22, `--stop-live` is among the things that have not; the
   [note](../../../docs/devel/notes/2026-12-22-kbench-first-mail-run.md) has the list.
 - **macOS** is untested. `--stop-live` refuses there.
@@ -387,18 +552,20 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
   also leaves a page's heading out of its text, so no question rests on a title. The guard reads the first 64 KiB
   of a result, which is less than a long report.
 - **`web.research` has not been called in a real run**, not even for `web.compare`, the family built to call for
-  it; and the test split (three web families, one of knowledge, one of plans) has not been asked. The notes have
-  the lists: [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
-  [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md).
+  it. The notes have the lists of what else is unproven:
+  [web](../../../docs/devel/notes/2026-12-23-kbench-first-web-run.md),
+  [knowledge and plans](../../../docs/devel/notes/2026-12-23-kbench-first-knowledge-run.md),
+  [the first campaign](../../../docs/devel/notes/2026-12-24-kbench-first-campaign.md).
 - **A right answer that shows a running total can be scored `wrong`.** Two keys list as a wrong value a sum that
   a right answer passes on its way: for the bills of one utility, the sum before the last bill when they are added
   newest first; for the regular payments, what was paid before the last one. The sum alone is `right`, and every
   question asks for the answer alone. Whether the two traps stay is open
   ([issue 1104](https://github.com/hherb/kastellan/issues/1104)).
-- **A page that does not exist is an answer, not a failure**, so a record does not show whether a model met the
-  out-of-date address; the audit rows do (`status: 404`). And a `plan.formulate` row over about 10 KB is cut by
-  the daemon's audit mirror and loses its count of memory lines; such a row is passed over
-  ([issue 1102](https://github.com/hherb/kastellan/issues/1102) lists these and the other small findings).
+- **A page that does not exist is an answer, not a failure**: it is not in `failed_tool_calls`. A record counts
+  such fetches on their own (`usage.not_found`), and the report's effort table has a column for them. A
+  `plan.formulate` row over about 10 KB is cut by the daemon's audit mirror and loses its count of memory lines;
+  such a row is passed over ([issue 1102](https://github.com/hherb/kastellan/issues/1102) lists this and the other
+  small findings that are still open).
 - **The web is one server on one port.** Each "site" is a path prefix of `http://[::1]:<port>/`, not a host name; a
   model sees one origin with 27 sites under it. No page of the real web can be fetched because the benchmark
   database has no allowlist row for a web tool: do not add one.

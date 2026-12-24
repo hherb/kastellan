@@ -49,6 +49,44 @@ class ProvenanceTest(RunCase):
             self.go(resume=True)
         self.assertEqual(self.children, [])
 
+    def test_resume_goes_on_when_the_server_gave_the_digest_at_one_of_the_two_times_only(self):
+        """A server too busy to list its models stops no run, so it must not stop one from going on
+        either: what is not known is not another model."""
+        self.go()
+        (self.dir / "answers" / "mail.two.json").unlink()
+        self.digest_of_model = None
+        self.assertEqual(self.go(resume=True), 0)
+        run = self.run_json()
+        run["model_digest"] = None
+        (self.dir / "run.json").write_text(json.dumps(run))
+        (self.dir / "answers" / "mail.two.json").unlink()
+        self.digest_of_model = "4fd270ee"
+        self.assertEqual(self.go(resume=True), 0)
+
+    def test_a_world_of_a_campaign_is_refused_before_its_first_question_if_it_would_not_be_valid_beside_the_first(self):
+        """A campaign whose runs differ in the model, the tool, the prompts, the binaries or the
+        settings is not valid. That is found here, before the hours are spent and the seed is used."""
+        self.go()
+        first = self.dir
+        self.dir = self.runs / "20261222T010204-quick-s5"
+        self.assertEqual(self.go(alike=first), 0)
+        self.children.clear()
+        (self.p.prompts / "sub" / "a.md").write_text("another prompt")
+        self.digest_of_model = "0000aaaa"
+        self.dir = self.runs / "20261222T010205-quick-s5"
+        with self.assertRaisesRegex(lifecycle.Refused, "{}.*differ in: model digest, prompt files".format(first.name)):
+            self.go(alike=first)
+        self.assertEqual(self.children, [])
+        self.assertFalse(self.dir.exists())
+        # Going on with a run of the campaign is held against the first as well.
+        self.dir = self.runs / "20261222T010204-quick-s5"
+        (self.dir / "answers" / "mail.two.json").unlink()
+        (self.dir / "run.json").write_text(json.dumps(dict(self.run_json(), model_digest="0000aaaa",
+                                                           prompts_sha256=runner._sha256_tree(self.p.prompts))))
+        with self.assertRaisesRegex(lifecycle.Refused, "differ in: model digest, prompt files"):
+            self.go(resume=True, alike=first)
+        self.assertEqual(self.children, [])
+
     def test_resume_goes_on_with_another_version_of_the_tool_and_with_a_run_from_before_the_digest(self):
         """A fault in kbench found in the middle of a run can be mended and the run gone on with."""
         self.go()
@@ -67,7 +105,10 @@ class ProvenanceTest(RunCase):
             "model": "m", "model_digest": "4fd270ee",
             "binaries_sha256": provenance.tree_sha256({"kastellan": "d1"}),
             "prompts_sha256": provenance.tree_sha256(run["prompts_sha256"]),
+            # The settings as a run shows them, a masked value as its mask: one digest for the lot.
+            "settings_sha256": provenance.tree_sha256(run["settings"]),
             "questions_sha256": self.digest, "memory_sha256": self.memory_digest})
+        self.assertNotEqual(made["provenance"]["settings_sha256"], provenance.tree_sha256({}))
         text = report.markdown(made)
         self.assertIn("## Provenance", text)
         for value in made["provenance"].values():

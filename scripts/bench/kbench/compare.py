@@ -8,6 +8,11 @@ equal; it says that these questions cannot tell.
 Two reports that asked the same questions of the same worlds are compared question by question:
 what both found hard or easy cancels out, and far fewer questions are needed. Otherwise they are
 two independent samples. A report is a run's or a campaign's, as `kbench score` saved it.
+
+No verdict is given from a handful of questions. With few of them the interval of a bootstrap is
+too narrow, and when every answer of a side got the same verdict it has no width at all: one
+`right` against one `partial` would "tell two models apart". A side with fewer questions of a skill
+than a report needs for its own interval to say much (`report._ENOUGH`) gets `TOO_FEW` instead.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ from typing import Optional
 
 from . import lifecycle, report, stats
 
-FIRST, SECOND, NEITHER = "first", "second", "not distinguishable"
+FIRST, SECOND, NEITHER, TOO_FEW = "first", "second", "not distinguishable", "too few questions"
 _REPORT = "report.json"
 _VERSION = re.compile(r"-g([0-9]+)$")
 
@@ -70,9 +75,17 @@ def _points(found: dict, skill: str) -> dict:
 
 
 def _row(ours: list, theirs: list, paired: bool, name: str) -> dict:
-    """One line of the comparison, from the groups of points of both sides."""
+    """One line of the comparison, from the groups of points of both sides: one group a skill.
+
+    The smallest group decides whether there is a verdict at all (the module's docstring): for
+    "overall", which is resampled within each skill, one skill with a handful of questions is enough
+    to make the interval of the whole too narrow.
+    """
     difference, low, high = stats.difference(ours, theirs, paired, name)
-    verdict = FIRST if low > 0 else SECOND if high < 0 else NEITHER
+    if min(len(group) for group in list(ours) + list(theirs)) < report._ENOUGH:
+        verdict = TOO_FEW
+    else:
+        verdict = FIRST if low > 0 else SECOND if high < 0 else NEITHER
     return {"questions": [sum(map(len, ours)), sum(map(len, theirs))],
             "first": round(stats.spread(ours), 3), "second": round(stats.spread(theirs), 3),
             "difference": difference, "interval": [low, high], "verdict": verdict}
@@ -103,6 +116,8 @@ def compare(ours: dict, theirs: dict) -> dict:
     return {
         "first": ours["name"], "second": theirs["name"], "models": [ours.get("model"), theirs.get("model")],
         "split": ours.get("split"), "paired": paired,
+        # What each report says of itself (a development seed, the live daemon beside it, few questions).
+        "notices": [list(ours.get("notices") or []), list(theirs.get("notices") or [])],
         "left_out": [skill for skill in list(mine) + [s for s in yours if s not in mine] if skill not in common],
         "skills": {skill: _row([a[skill]], [b[skill]], paired, name + skill) for skill in common},
         "overall": _row([a[skill] for skill in common], [b[skill] for skill in common], paired, name + "overall"),
@@ -120,11 +135,15 @@ def markdown(found: dict) -> str:
                "independent samples, which tells two models apart far later")
     if found["left_out"]:
         out.append("- not compared, since only one of the two asked about it: {}".format(", ".join(found["left_out"])))
+    for which, notices in zip(("first", "second"), found["notices"]):
+        out += ["- the {} says of itself: {}".format(which, notice) for notice in notices]
     rows = [[name, "{} / {}".format(*row["questions"]), row["first"], row["second"], row["difference"],
              "{} to {}".format(*row["interval"]), row["verdict"]]
             for name, row in list(found["skills"].items()) + [("overall", found["overall"])]]
     out += [""] + report._table(["skill", "questions", "first", "second", "difference", "95 % interval", "verdict"],
                                 rows)
     out += ["", "The difference is the first's mean points less the second's. `{}`: its 95 % interval holds zero, "
-            "so these questions cannot tell which is better; that is not the same as equal.".format(NEITHER)]
+            "so these questions cannot tell which is better; that is not the same as equal. `{}`: a side has "
+            "fewer than {} questions of the skill (for overall: of one of the skills), and an interval from so "
+            "few would name a better one by chance.".format(NEITHER, TOO_FEW, report._ENOUGH)]
     return "\n".join(out) + "\n"

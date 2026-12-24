@@ -9,6 +9,7 @@ would leave the operator's live core stopped.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -73,6 +74,16 @@ def _resolved(args) -> tuple:
         args.anchor = date.fromisoformat(described["anchor"])
         if args.hours is None:
             args.hours = described.get("hours")
+        # One model a campaign: the one its first whole run was asked of, as that run recorded it (the
+        # settings may name another by now); before there is such a run, the one it was begun with.
+        first = _first_whole(directory, described)
+        model = _recorded_model(first) if first is not None else None
+        model = model or described.get("model")
+        if model is not None and args.model not in (None, model):
+            raise lifecycle.Refused("the campaign was begun with the model {}; --model {} cannot be given "
+                                    "with --campaign, since its runs would not be of one model".format(
+                                        model, args.model))
+        args.model = model or args.model
         described["not_run"] = {}  # what the hours left out before is asked now
     else:
         directory = described = None
@@ -131,6 +142,24 @@ def _made_ready(args, generate, check: bool = True) -> int:
     return 0
 
 
+def _first_whole(directory: Path, described: dict) -> Optional[Path]:
+    """The first of a campaign's runs, in the order of its seeds, that asked everything; None if none has."""
+    for seed in described["seeds"]:
+        name = (described.get("runs") or {}).get(str(seed))
+        if name and campaign.whole(directory.parent / name):
+            return directory.parent / name
+    return None
+
+
+def _recorded_model(run_dir: Path) -> Optional[str]:
+    """The model a run says it was asked of; None if its `run.json` does not say."""
+    try:
+        found = json.loads((run_dir / runner.RUN_FILE).read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return found if isinstance(found, str) else None
+
+
 def _to_ask(directory: Path, described: dict) -> list:
     """(seed, the run to resume or None) for each seed of a campaign that has no whole run yet, in order."""
     found = []
@@ -154,6 +183,7 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
             "campaign_id": directory.name, "size": args.size, "split": args.split, "skills": args.skill,
             "seeds": args.seeds, "anchor": args.anchor.isoformat(), "mail_size": args.mail_size,
             "purpose": args.purpose, "live_mode": args.live_mode, "hours": args.hours,
+            "model": args.model,  # as it was given; None is the model the settings name
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": {}, "not_run": {}}
     todo = _to_ask(directory, described)
     for seed, resume_dir in todo:
@@ -170,6 +200,9 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
     go_on = "`kbench bench --campaign {}` goes on with it".format(directory)
 
     started, longest, problems = _now(), 0.0, []
+    # Every world is held against one whole run of the campaign, so that a changed prompt, tool or
+    # setting refuses the world before its first question and not the report after the last.
+    alike = _first_whole(directory, described)
     try:
         for number, (seed, resume_dir) in enumerate(todo):
             # The night must not grow: no world is begun that, at the pace of the slowest so far,
@@ -187,7 +220,10 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
             described["runs"][str(seed)] = into.name
             campaign.write(directory, described)
             args.seed, args.resume, args.into = seed, resume_dir is not None, into
+            args.alike = alike
             problems = _up_run_down(args, up, run, say, complain)
+            if alike is None and campaign.whole(into):
+                alike = into
             longest = max(longest, _now() - began)
             if problems:
                 complain("kbench bench: the instance did not stop cleanly, so no other world is begun. "

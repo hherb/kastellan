@@ -162,22 +162,79 @@ class ReportTest(Case):
         self.assertEqual(made["not_run"], {"203": "time"})
 
     def test_the_full_size_needs_two_worlds(self):
+        self.run_of(201, size="full")
         self.names.pop(202)
         self.describe(size="full", not_run={"202": "time"})
         self.assertEqual(self.reasons(), ["the size full is every question in two worlds or more; this campaign "
                                           "has 1"])
-        self.run_of(202)
+        self.run_of(202, size="full")
         self.describe(size="full")
         self.assertEqual(self.reasons(), [])
 
-    def test_runs_that_were_not_asked_with_the_same_things_are_named(self):
+    def test_each_thing_a_campaign_must_share_makes_it_not_valid_when_one_run_differs_in_it(self):
+        """One case for each, so that none can be dropped from the list without a test failing."""
+        for label, change in (("model", {"model": "n"}), ("model digest", {"model_digest": "e" * 64}),
+                              ("tool", {"tool_sha256": "other"}), ("binaries", {"binaries_sha256": {"kastellan": "b2"}}),
+                              ("prompt files", {"prompts_sha256": {"a.md": "p2"}}),
+                              ("settings", {"settings": {"KASTELLAN_LLM_TIMEOUT_MS": "1"}}),
+                              ("generator version", {"generator_version": 7})):
+            self.run_of(202, **change)
+            self.assertEqual(self.reasons(), ["the runs differ in: {}; a campaign is one model, one tool, one set "
+                                              "of prompts and one set of settings".format(label)], label)
         self.run_of(202, prompts_sha256={"a.md": "p2"}, model_digest="e" * 64)
-        self.describe()
-        self.assertEqual(self.reasons(), ["the runs differ in: model digest, prompt files; a campaign is one "
-                                          "model, one tool and one set of prompts"])
+        self.assertIn("the runs differ in: model digest, prompt files;", self.reasons()[0])
+
+    def test_a_digest_the_server_gave_for_some_runs_only_is_not_a_difference(self):
+        """Nothing stops a run for want of the model's digest, so a busy server at one world must not
+        spoil the night: unknown is not another model. The run without one is named in a notice."""
+        name = self.run_of(202, model_digest=None).name
+        made = self.made()
+        self.assertIn("{} (run {})".format(report.NO_MODEL_DIGEST, name), made["notices"])
+        self.run_of(201, model_digest=None)
+        self.assertIn(report.NO_MODEL_DIGEST, self.made()["notices"])
+
+    def test_runs_made_at_different_commits_are_named_in_a_notice_and_the_report_stays_valid(self):
+        """The first night's ledger line is committed before the second: what decides an answer is
+        compared by its digest, so the commit alone must not make a campaign worthless."""
+        self.assertNotIn(campaign.COMMITS, self.made()["notices"])
         self.run_of(202, commit="def")
-        self.assertEqual(self.reasons(), ["the runs differ in: commit; a campaign is one model, one tool and "
-                                          "one set of prompts"])
+        self.assertIn(campaign.COMMITS, self.made()["notices"])
+
+    def test_a_run_that_is_not_of_its_seed_or_not_asked_as_the_campaign_was_is_named(self):
+        ours, theirs = self.names[201], self.names[202]
+        self.names = {201: theirs, 202: ours}
+        self.describe()
+        self.assertEqual(self.reasons(), [
+            "seed 201: its run {} is of the world s202-20261222-m50-g6, which is not this seed's".format(theirs),
+            "seed 202: its run {} is of the world s201-20261222-m50-g6, which is not this seed's".format(ours)])
+        self.names = {201: ours, 202: theirs}
+        self.describe()
+        for change, said in (({"size": "quick"}, "size quick, the campaign with all"),
+                             ({"demanded": {"mail": 3, "web": 3}}, "skills mail, web, the campaign with mail")):
+            self.run_of(202, **change)
+            self.assertIn("{}: it was asked with {}".format(theirs, said), self.reasons(), change)
+        self.run_of(202)
+        self.describe(split="test")
+        self.assertIn("{}: it was asked with split dev, the campaign with test".format(theirs), self.reasons())
+
+    def test_a_run_named_for_two_seeds_is_counted_for_neither(self):
+        self.names[202] = self.names[201]
+        self.describe()
+        made, reasons = campaign.report(self.dir)
+        self.assertIn("the run {} is named for more than one seed".format(self.names[201]), reasons)
+        self.assertLessEqual(made["skills"]["mail"]["scored"], 3)  # its questions are not counted twice
+
+    def test_a_seed_that_has_a_run_is_not_also_one_that_was_left_out(self):
+        self.describe(not_run={"202": "time"})
+        made = self.made()
+        self.assertEqual((made["not_run"], [n for n in made["notices"] if "not asked" in n]), ({}, []))
+
+    def test_a_campaign_none_of_whose_worlds_was_asked_is_no_result(self):
+        self.names.clear()
+        self.describe(not_run={"201": "time", "202": "time"})
+        self.assertEqual(self.reasons(), ["no world of this campaign was asked"])
+        self.describe(seeds=())
+        self.assertEqual(self.reasons(), ["no world of this campaign was asked"])
 
     def test_a_notice_of_every_run_is_given_once_and_one_of_some_runs_names_them(self):
         self.run_of(201, live_mode="beside-live", tap=True)

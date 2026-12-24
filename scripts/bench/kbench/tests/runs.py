@@ -221,9 +221,10 @@ class RunCase(Case):
         self.found.update(changes)
         (self.p.run / lifecycle.INSTANCE_FILE).write_text(json.dumps(self.found))
 
-    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",), purpose=None):
+    def go(self, resume=False, fake=None, size="quick", split="dev", skills=("mail",), purpose=None, alike=None):
         """A run of the mail questions, which are all this world has unless `with_web` was called."""
         return runner.run(self.p, self.world, self.dir, size, split, resume, skills=skills, purpose=purpose,
+                          alike=alike,
                           env=self.env, call=self.call, popen=fake or self.fake_ask(), now=self.clock.now,
                           sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
 

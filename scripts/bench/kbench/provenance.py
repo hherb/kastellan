@@ -9,6 +9,11 @@ beside the OpenAI API at `/v1` that the daemon speaks; each entry has the tag (`
 the `digest` of what the tag points at. A tag can be made to point at other weights, so the tag
 alone does not say which model answered. A server without such a list gives no digest; the run goes
 on and its report says so.
+
+`of_run` turns what `run.json` holds into one value for each of these, and `differing` says in
+which of them several runs are known to differ. A campaign's report is valid only if its runs do
+not (`campaign.report`), and a world of a campaign is refused before its first question if it
+would (`runner._check_alike`): both ask the same function, so that the two cannot disagree.
 """
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 _PACKAGE = Path(__file__).resolve().parent
@@ -33,6 +38,44 @@ def tree_sha256(digests: Mapping[str, str]) -> str:
     """
     lines = "".join("{}\0{}\n".format(name, digests[name]) for name in sorted(digests))
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def of_run(run: Mapping) -> dict:
+    """What a score rests on, each as one value, from what `run.json` holds (spec §8).
+
+    A whole map (the binaries' digests, the prompt files', the settings as they are shown) is given
+    as the one digest that stands for it (`tree_sha256`); `run.json` has each entry. None for what
+    an older run did not keep.
+    """
+    def tree(name: str) -> Optional[str]:
+        held = run.get(name)
+        return tree_sha256({key: str(value) for key, value in held.items()}) if isinstance(held, dict) else None
+
+    found = {name: run.get(name) for name in ("commit", "dirty", "generator_version", "tool_sha256", "model",
+                                               "model_digest", "questions_sha256", "memory_sha256")}
+    found.update(binaries_sha256=tree("binaries_sha256"), prompts_sha256=tree("prompts_sha256"),
+                 settings_sha256=tree("settings"))
+    return found
+
+
+# What the runs of one campaign must share: (as a report says it, its name in `of_run`). Not the
+# commit: each thing that decides an answer is compared by its own digest, and a campaign over two
+# nights has the first night's ledger line committed in between.
+SAME = (("model", "model"), ("model digest", "model_digest"), ("tool", "tool_sha256"),
+        ("binaries", "binaries_sha256"), ("prompt files", "prompts_sha256"), ("settings", "settings_sha256"),
+        ("generator version", "generator_version"))
+ONE_OF_EACH = "a campaign is one model, one tool, one set of prompts and one set of settings"
+
+
+def differing(found: Sequence[Mapping]) -> list:
+    """The things of `SAME`, as a report says them, in which these runs (`of_run`) are known to differ.
+
+    A value that is not known (None: a server that gave no digest this time, a run from before the
+    value was kept) differs from nothing. Nothing stops a run for want of such a value, so the lack
+    of it must not make a night's runs worthless afterwards either; a report names the lack.
+    """
+    return [label for label, name in SAME
+            if len({json.dumps(run.get(name), sort_keys=True) for run in found if run.get(name) is not None}) > 1]
 
 
 def tool_sha256(package: Path = _PACKAGE) -> str:

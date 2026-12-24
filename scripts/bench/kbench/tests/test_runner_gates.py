@@ -75,6 +75,54 @@ class GatesTest(RunCase):
         self.go(fake=ask, purpose="p")
         self.assertEqual(seen, [1, 1, 1])
 
+    def test_the_line_is_written_before_the_run_is_on_disk_and_a_line_that_cannot_be_written_begins_no_run(self):
+        """A run with a `run.json` can be gone on with, and going on asks nothing of the ledger. So
+        the line comes first: a run that began is in the ledger, however its process ended."""
+        self.real()
+        real, seen = ledger.append, []
+
+        def append(path, entry):
+            seen.append((self.dir / "run.json").exists())
+            real(path, entry)
+
+        self.patch(ledger, "append", append)
+        self.assertEqual(self.go(purpose="p"), 0)
+        self.assertEqual(seen, [False])
+
+        def full(path, entry):
+            raise OSError(28, "No space left on device")
+
+        self.patch(ledger, "append", full)
+        self.children.clear()
+        self.dir = self.runs / "20261222T010209-quick-s4242"
+        with self.assertRaisesRegex(lifecycle.Refused, "the seed ledger .* could not be written.*No space left"):
+            self.go(purpose="p")
+        self.assertEqual(self.children, [])
+        self.assertFalse((self.dir / "run.json").exists())
+
+    def test_a_run_refused_for_its_campaign_leaves_no_line(self):
+        self.real()
+        first = self.runs / "20261222T010101-quick-s4300"
+        first.mkdir(parents=True)
+        (first / "run.json").write_text(json.dumps({"model": "another"}))
+        with self.assertRaisesRegex(lifecycle.Refused, "differ.*model"):
+            self.go(purpose="p", alike=first)
+        self.assertEqual(ledger.read(self.ledger), [])
+        self.assertFalse(self.dir.exists())
+        self.assertEqual(self.children, [])
+
+    def test_a_confirming_run_does_not_name_a_question_as_it_goes(self):
+        """A question that was not answered is `failed`, whatever else: its name beside that word is
+        a line of the report that a confirming run must not show."""
+        self.assertEqual(self.go(size="all", split="both"), 0)
+        told = "\n".join(self.said)
+        self.assertNotIn("mail.", told)
+        self.assertRegex(told, "(?m)^1/6: completed")
+        self.said.clear()
+        self.dir = self.runs / "20261222T010204-all-s5"
+        self.assertEqual(self.go(size="all"), 0)
+        self.assertRegex("\n".join(self.said), "(?m)^1/5 mail.one: completed")
+
     def test_resume_appends_nothing_and_needs_no_purpose(self):
         self.real()
         self.go(purpose="p")

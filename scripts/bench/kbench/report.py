@@ -139,31 +139,16 @@ def report(run_dir: Path) -> tuple:
         + ([DEVELOPMENT_SEED] if _is_development_run(run) else []) \
         + ([] if run.get("questions_sha256") else [UNPINNED]) \
         + ([] if run.get("model_digest") else [NO_MODEL_DIGEST]) + unconfirmed
-    made["provenance"] = _provenance(run)
+    made["provenance"] = provenance.of_run(run)
     # The lines stay in what is returned, since a campaign pools them; `markdown` and `save` leave them out.
     made.update(valid=not reasons, not_valid_because=reasons, skills=skills, overall=overall, effort=effort,
                 questions=lines, questions_hidden=run.get("split", "dev") != "dev")
     return made, reasons
 
 
-def _provenance(run: dict) -> dict:
-    """What a score rests on, each as one value: a report without these is no result (spec §8).
-
-    A whole map of digests (the binaries, the prompt files) is given as the one digest that stands for
-    it (`provenance.tree_sha256`); `run.json` has each file's. None for what an older run did not keep.
-    """
-    def tree(name: str) -> Optional[str]:
-        return provenance.tree_sha256(run[name]) if isinstance(run.get(name), dict) else None
-
-    found = {name: run.get(name) for name in ("commit", "dirty", "generator_version", "tool_sha256", "model",
-                                               "model_digest", "questions_sha256", "memory_sha256")}
-    found.update(binaries_sha256=tree("binaries_sha256"), prompts_sha256=tree("prompts_sha256"))
-    return found
-
-
 _SHOWN = (("generator version", "generator_version"), ("tool", "tool_sha256"), ("model digest", "model_digest"),
-          ("binaries", "binaries_sha256"), ("prompt files", "prompts_sha256"), ("questions", "questions_sha256"),
-          ("memory lines", "memory_sha256"))
+          ("binaries", "binaries_sha256"), ("prompt files", "prompts_sha256"), ("settings", "settings_sha256"),
+          ("questions", "questions_sha256"), ("memory lines", "memory_sha256"))
 
 
 def provenance_lines(found: dict) -> list:

@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from kbench import ledger, lifecycle
 
@@ -35,6 +36,22 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(ledger.read(self.path), [DEV, TEST])
         lines = self.path.read_text().split("\n")
         self.assertEqual([json.loads(line) for line in lines[:2]] + lines[2:], [DEV, TEST, ""])
+
+    def test_a_line_goes_on_a_line_of_its_own_after_a_file_that_does_not_end_with_one(self):
+        """A ledger that a person edited or merged may lack its last newline, and reads well without it.
+        The next line must not be glued to the last: that would make the whole ledger unreadable."""
+        self.path.write_text(json.dumps(DEV))  # no newline at its end
+        self.assertEqual(ledger.read(self.path), [DEV])
+        ledger.append(self.path, TEST)
+        self.assertEqual(ledger.read(self.path), [DEV, TEST])
+        ledger.append(self.path, DEV)
+        self.assertEqual(self.path.read_text().count("\n"), 3)  # and no empty line where there was a newline
+
+    def test_a_line_that_was_not_written_whole_is_an_error(self):
+        """A full disk can take part of a line; the run must not go on as if its seed were on record."""
+        with mock.patch.object(ledger.os, "write", lambda handle, data: len(data) - 1):
+            with self.assertRaisesRegex(OSError, "only .* of .* bytes"):
+                ledger.append(self.path, DEV)
 
     def test_a_ledger_that_cannot_be_read_says_so(self):
         """What was used cannot be known then, so nothing may be taken for unused."""
