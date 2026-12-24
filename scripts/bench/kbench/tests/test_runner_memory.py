@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from kbench import lifecycle, report, runner
+from kbench import GENERATOR_VERSION, lifecycle, report, runner
 from kbench.asking import RunError
 
 from .runs import MEMORY, SEEDED, RunCase
@@ -109,7 +109,8 @@ class MemoryTest(RunCase):
         # A world of generator version 5: its manifest knows of no memory.
         (self.world / "manifest.json").write_text(json.dumps(
             {"generator_version": 5, "sha256": {"questions.json": self.digest}}))
-        refused("the world .* has no memory: it is of generator version 5; `kbench generate` makes one of version 6")
+        refused("the world .* has no memory: it is of generator version 5; `kbench generate` makes one of "
+                "version {}".format(GENERATOR_VERSION))
 
     def test_an_instance_that_does_not_say_where_its_web_is_cannot_be_given_a_line_that_names_a_page(self):
         del self.found["web_url"]

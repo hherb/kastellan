@@ -7,20 +7,20 @@ from the facts (the graph, the web's facts, the memory), never from a rendered m
 - `mail_then_web`: an invoice's total (in its PDF) plus an organisation's current price (on its page).
   The trap is an earlier price.
 - `memory_then_mail`: the newest invoice of a supplier that the question names only by what the user
-  calls it ("the workshop"); a memory line says which supplier that is. The traps are that supplier's
+  calls it ("the forge"); a memory line says which supplier that is. The traps are that supplier's
   older invoices and the other suppliers the user has a name for.
 - `first_plan_fails`: what several units cost at an organisation whose price list, by a memory line,
   is at an address that does not exist. A plan that trusts the line fails and has to be replaced.
 - `total_several`: the sum of the five to eight newest bills of one utility. The traps are one bill
-  too few, one too many, and the right number counted from the wrong end.
+  too many, and the right number counted from the wrong end.
 - `pdf_against_page`: the difference between one item of an invoice's PDF and a current price.
 
 A careful answer shows its working, so no value of a worked-out key is an amount that the world
 states anywhere (`_stated`), nor a whole amount. `memory_then_mail` is the one family whose value is
 stated as it is: an invoice's total, which no mail or web question wants (`families.clashing`, in
-`world`). That covers the amounts an answer quotes, not the sums it passes on its way:
-`total_several`'s wrong value "one bill too few" is the running total before the last bill when the
-bills are added newest first, and a right answer that shows it is `wrong` (issue 1104).
+`world`). Nor is a listed wrong value a sum that a right answer passes on its way: "one bill too
+few" is the running total before the last bill when the bills are added newest first, so
+`total_several` does not list it (issue 1104).
 
 Where a family has a choice it draws from a stream of its own, so one family's choice never moves
 another's.
@@ -174,8 +174,8 @@ def total_several(graph: Graph, web: WebFacts, memory: Memory, taken: frozenset)
         return sum(bill.amount_cents for bill in bills)
 
     def keyed(bills: list, count: int) -> tuple:
-        """(required, decoys): one bill too few, one too many, and as many without the newest."""
-        return total(bills[:count]), [total(bills[:count - 1]), total(bills[:count + 1]), total(bills[1:count + 1])]
+        """(required, decoys): one bill too many, and as many without the newest."""
+        return total(bills[:count]), [total(bills[:count + 1]), total(bills[1:count + 1])]
 
     choices = []
     for utility in (o for o in graph.orgs if o.kind == "utility"):

@@ -330,23 +330,28 @@ class TotalSeveralTest(unittest.TestCase):
                 return sum(b.amount_cents for b in some)
 
             self.assertEqual(set(q.key.required), amounts([total(bills[:count])]), seed)
-            # One bill too few, one too many, and as many without the newest.
+            # One bill too many, and as many without the newest. One too few is no wrong value: it is
+            # what a right answer has added up before its last bill (issue 1104).
             self.assertEqual(set(q.key.decoys), amounts(
-                [total(bills[:count - 1]), total(bills[:count + 1]), total(bills[1:count + 1])]), seed)
-            self.assertEqual(len(q.key.decoys), 3, seed)
+                [total(bills[:count + 1]), total(bills[1:count + 1])]), seed)
+            self.assertEqual(len(q.key.decoys), 2, seed)
 
-    def test_a_running_total_before_the_last_bill_is_a_listed_wrong_value(self):
-        # Known and left open (issue 1104). Added newest first, the sum before the last bill is the
-        # trap "one bill too few", so a right answer that shows it is `wrong`; the sum alone is
-        # `right`. The README says so; change the two together.
+    def test_an_answer_that_shows_its_running_totals_is_right(self):
+        # Issue 1104: whichever end the bills are added from, no sum on the way is a listed wrong value.
         for seed, found in worlds():
             q = found.q[self.ID]
             count, bills = self.parts(found, q)
-            total = sum(b.amount_cents for b in bills[:count])
-            before = total - bills[count - 1].amount_cents
+            wanted = bills[:count]
+            total = sum(b.amount_cents for b in wanted)
             self.assertEqual(judged(q, "They add up to {}.".format(fmt_amount(total))), "right", seed)
-            shown = "{} so far, and with the last bill {}.".format(fmt_amount(before), fmt_amount(total))
-            self.assertEqual(judged(q, shown), "wrong", seed)
+            for order in (wanted, wanted[::-1]):
+                running, shown = 0, []
+                for bill in order:
+                    running += bill.amount_cents
+                    shown.append(fmt_amount(running))
+                self.assertEqual(judged(q, "Running total: {}.".format(", then ".join(shown))), "right", seed)
+            short = "They add up to {}.".format(fmt_amount(total - wanted[-1].amount_cents))
+            self.assertEqual(judged(q, short), "incomplete", seed)
 
     def test_every_bill_of_the_sum_is_a_message_that_states_its_amount(self):
         for seed, found in worlds():

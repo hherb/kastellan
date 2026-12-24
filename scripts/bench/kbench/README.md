@@ -342,7 +342,7 @@ web, and a call that failed reached nothing. The knowledge question without an a
 remembers is in every prompt, and no tool reads it.
 
 **The memory lines.** A world tells the agent eight things to remember (`memory/l1.json`): three membership numbers
-of the user, three names the user has for suppliers ("the workshop"), the user's home time zone, and one line that
+of the user, three names the user has for suppliers ("the forge"), the user's home time zone, and one line that
 is out of date on purpose, the address of a price list the world's web does not have. Each line states a fact about
 the user; none gives an order. Before **every** question, of any skill, `run` removes what the agent's short memory
 (L1) holds, adds the eight lines, and asks the daemon whether the part of L1 it puts into a prompt now has exactly
@@ -360,7 +360,7 @@ with its zone, and with the host's own zone there the question about "my" date w
 and another in Denver.
 
 **Plans questions** take several steps, four of the five across two sources, and their keys are derived: the sum of an invoice's total in the mail and a
-current price on the web; the newest invoice from "the workshop", which only the memory names; the price times a
+current price on the web; the newest invoice from "the forge", which only the memory names; the price times a
 number of units where the memory's own address for the price list is dead and the plan has to be replaced; the sum
 of the five to eight most recent bills of one utility; the difference between a line of a PDF in the mail and a
 current price on the web. Each has listed wrong values: an earlier price in place of the current one, an older

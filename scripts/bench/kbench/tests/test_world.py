@@ -33,17 +33,16 @@ FILES_4 = [name for name in FILES_5 if name != "web/pages.json"]
 SKILLS = ["mail"] * 8 + ["web"] * 8 + ["knowledge"] * 5 + ["plans"] * 5
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
-# The graph and the mail are byte for byte those of version 4: version 5 added the web beside them and
-# version 6 the memory, and each draws from streams of its own. Their three digests here are the ones
-# pinned for version 4.
-PINNED = (6, {
+# The graph, the mail and the pages are byte for byte those of version 6 (the mail those of version 4):
+# version 7 changes keys and adds families and memory lines, each from streams of its own, and no mail
+# and no page. A digest of those four that moves means a new family made the seed take another graph
+# or web: look at why before pinning it.
+PINNED = (7, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
-    "memory/l1.json": "822e03cf60de27adb34886da1b9d5e9e76536cf318e72a3c6b79a446c48d8c72",
-    "questions.json": "fb8a6f68e2b01a8100f0b9ed3bef757dea8f91d342f33c421a0db99959383361",
-    # As version 5 pinned it: the eighth web family asks about pages that were there already. (It can
-    # make a seed take another web than it did; for this seed the first web gives it.)
+    "memory/l1.json": "a341e353e509a68c5539940eecca78572d4b40e67551db222318e27489526491",
+    "questions.json": "b789cc3cbb3f68b3a020c35762bd637afb3f6a6f290e14ba1d985268f970686a",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -176,7 +175,7 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g6")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g{}".format(GENERATOR_VERSION))
 
     def test_the_seed_is_read_back_from_a_name(self):
         for seed in (0, 11, 4711, 900001, -3):
@@ -213,8 +212,7 @@ class KeysTest(unittest.TestCase):
             for q in world.build(seed, ANCHOR, SIZE).questions:
                 right, wrong = answers(q)
                 self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
-                # One question has no wrong value on its list: see `families.knowledge.preference`.
-                self.assertEqual(not wrong, q.id == "knowledge.preference", (seed, q.id))
+                self.assertTrue(wrong, (seed, q.id))
                 for text in wrong:
                     self.assertEqual(score.verdict(text, q.key, "completed"), "wrong", (seed, q.id, text))
 
@@ -366,14 +364,14 @@ class GenerateTest(unittest.TestCase):
         """It has no memory, and its questions are not the twenty-six this version asks."""
         out = self.older(5, FILES_5, 15, ("memory_attempt", "memory_lines"))
         self.assertEqual(world.verify(out), [
-            "The world has generator version 5; this tool has generator version 6.",
+            "The world has generator version 5; this tool has generator version {}.".format(GENERATOR_VERSION),
             "memory/l1.json is missing."])
 
     def test_a_world_of_generator_version_4_is_not_sound(self):
         """It has neither a web nor a memory."""
         out = self.older(4, FILES_4, 8, ("memory_attempt", "memory_lines", "web_attempt", "pages"))
         self.assertEqual(world.verify(out), [
-            "The world has generator version 4; this tool has generator version 6.",
+            "The world has generator version 4; this tool has generator version {}.".format(GENERATOR_VERSION),
             "web/pages.json is missing.",
             "memory/l1.json is missing."])
 
@@ -444,7 +442,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g6"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g{}".format(GENERATOR_VERSION)), FILES)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):

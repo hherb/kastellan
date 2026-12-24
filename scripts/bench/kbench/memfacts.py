@@ -5,7 +5,7 @@ with the lines of the world before each question (`l1.restore`), so a question c
 that is in no mail and on no page:
 
 - three membership numbers of the user, at three organisations that only ever send newsletters;
-- three names the user has for three suppliers ("the workshop");
+- three names the user has for three suppliers ("the forge");
 - the user's home time zone;
 - one line that is out of date on purpose: the address of a price list that the world's web does not
   have. A plan that trusts it fails at its first step and has to be replaced.
@@ -25,14 +25,15 @@ from . import facts
 from .facts import Graph, Org
 from .families import Unsatisfiable
 from .rng import Stream
-from .web import URL
+from .web import LONGEST_BASE, URL
 from .webfacts import WebFacts
 
 # The form of a membership number, read as `facts._code` reads the others. It is no invoice number
 # ("AA-99999"), no booking reference ("AA9-AAA") and no operating permit ("AA-9999-A").
 MEMBERSHIP_SHAPE = "AAA-999-99"
-# What the user calls three of the suppliers.
-PHRASES = ("the workshop", "the yard", "the studio")
+# What the user calls three of the suppliers. No filler mail and no page holds one of the three words
+# (`tests/test_memfacts.py`), so none of the names is harder to search for than the others.
+PHRASES = ("the forge", "the yard", "the studio")
 # The home time zone is one of these: whole hours from UTC, the same all year.
 ZONES = (8, 9, 10, -5, -6, -7)
 
@@ -57,7 +58,7 @@ class Membership:
 
 @dataclass(frozen=True)
 class Alias:
-    phrase: str  # "the workshop"
+    phrase: str  # "the forge"
     org: Org
 
 
@@ -139,7 +140,8 @@ def lines(memory: Memory) -> tuple:
         why = None
         if not (line.isascii() and line.isprintable()):
             why = "holds a character that is not printable ASCII"
-        elif len(line) > MAX_LINE_BYTES:
+        elif len(line.replace(URL, LONGEST_BASE)) > MAX_LINE_BYTES:
+            # As long as it will be once the web server's address stands where `URL` does.
             why = "is longer than {} bytes".format(MAX_LINE_BYTES)
         elif any(tag in line for tag in _TAGS):
             why = "holds a tag of the prompt's memory block"

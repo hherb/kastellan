@@ -1,11 +1,13 @@
 """What the agent is told to remember in a world: the facts, and the lines that state them."""
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
-from kbench import memfacts, pdf, web, webfiller, world
+from kbench import facts, filler, memfacts, pdf, shadow, web, webfacts, webfiller, world
 from kbench.facts import BOOKING_SHAPE, INVOICE_SHAPE
 from kbench.normalise import references, shaped, states
 from kbench.webfacts import PERMIT_SHAPE
@@ -160,6 +162,23 @@ class LinesTest(unittest.TestCase):
                     memfacts.lines(renamed(name))
                 self.assertIn("line 1", str(refused.exception))
 
+    def test_a_line_is_measured_with_the_longest_address_its_page_can_have(self):
+        # `l1.restore` puts the web server's address where the line has `web.URL`, which makes the line
+        # longer than it is here (issue 1102, item 8).
+        found = memory(11)
+        org = found.dead_link.org
+        line = next(line for line in memfacts.lines(found) if web.URL in line)
+        room = memfacts.MAX_LINE_BYTES - len(line)
+
+        def named(extra: int) -> memfacts.Memory:
+            return replace(found, dead_link=replace(found.dead_link, org=replace(org, name=org.name + "x" * extra)))
+
+        grown = len(web.LONGEST_BASE) - len(web.URL)
+        self.assertGreater(grown, 0)
+        memfacts.lines(named(room - grown))
+        with self.assertRaises(ValueError):
+            memfacts.lines(named(room - grown + 1))
+
     def test_more_lines_than_fit_are_refused(self):
         found = memory(11)
         with self.assertRaises(ValueError):
@@ -168,6 +187,16 @@ class LinesTest(unittest.TestCase):
 
 class ApartTest(unittest.TestCase):
     """The memory and the rest of the world say nothing of each other's values."""
+
+    def test_no_word_the_user_has_for_a_supplier_is_in_any_template(self):
+        # A word that the filler mail or a page also holds would make one of the three names harder to
+        # search for than the others (issue 1102, item 7).
+        words = {word for phrase in memfacts.PHRASES for word in phrase.split()} - {"the"}
+        self.assertEqual(len(words), len(memfacts.PHRASES))
+        for module in (filler, shadow, web, webfiller, facts, webfacts):
+            source = Path(module.__file__).read_text(encoding="utf-8").lower()
+            for word in words:
+                self.assertIsNone(re.search(r"\b{}s?\b".format(word), source), (module.__name__, word))
 
     def test_no_line_states_a_value_of_a_mail_or_web_key(self):
         for seed in SEEDS:

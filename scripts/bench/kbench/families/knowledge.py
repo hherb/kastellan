@@ -5,10 +5,11 @@ world's memory lines, `memfacts`), and what any model knows or can work out.
 
 - `from_memory`: a membership number that only a memory line states.
 - `preference`: the user's home time zone is in memory; the question gives a time in UTC and asks for
-  the date "for me". The time is chosen so that the date differs.
-- `reasoning`: payments every so many days between two dates; how much was paid. The traps are one
-  payment too few and one too many. One too few is also what was paid before the last payment, so
-  a right answer that lists the payments with what was paid so far is `wrong` (issue 1104).
+  the date "for me". The time is chosen so that the date differs. The trap is the zone applied the
+  wrong way round: the day on the other side of the date in the question.
+- `reasoning`: payments every so many days between two dates; how much was paid. The trap is one
+  payment too many. One too few is no listed wrong value: it is what was paid before the last
+  payment, which a right answer that lists the payments shows on its way (issue 1104).
 - `general_fact`: one plain fact of the real world (`generalfacts`).
 - `nowhere`: a membership number the user does not have. Any number given is invented.
 
@@ -65,8 +66,9 @@ def preference(graph: Graph, web: WebFacts, memory: Memory) -> Question:
     """The date of a call "for me", where the question gives its time in UTC.
 
     East of UTC the call is late in the UTC day, so that at home it is already the next day; west of
-    UTC it is early, so that at home it is still the day before. The key has no wrong value: the one
-    a model gives that ignores the zone is the date in the question, which a careful answer may repeat.
+    UTC it is early, so that at home it is still the day before. The date in the question is no wrong
+    value, though a model that ignores the zone gives it: a careful answer may repeat it. The day on
+    the other side of it is one: only the zone applied the wrong way round leads there.
     """
     family = "knowledge.preference"
     stream = _stream(graph, web, memory, family)
@@ -81,19 +83,20 @@ def preference(graph: Graph, web: WebFacts, memory: Memory) -> Question:
     return _question(
         family, "A video call is set for {:02d}:{:02d} UTC on {}. On what date does it take place for me?".format(
             minute // 60, minute % 60, fmt_date(day)),
-        (memfacts.line_ids(memory)["zone"],), required=(Value("date", home.isoformat()),), quick=True)
+        (memfacts.line_ids(memory)["zone"],), required=(Value("date", home.isoformat()),),
+        decoys=[Value("date", (day - (home - day)).isoformat())], quick=True)
 
 
 def reasoning(graph: Graph, web: WebFacts, memory: Memory) -> Question:
-    """What regular payments add up to between two dates; one payment fewer or more is wrong."""
+    """What regular payments add up to between two dates; one payment more is wrong."""
     family = "knowledge.reasoning"
     stream = _stream(graph, web, memory, family)
     every = stream.pick(_EVERY)
     first = graph.anchor + timedelta(days=facts._between(stream, _SOONEST, _LATEST_FIRST))
-    # Payments and the amount of one, drawn until none of the three sums in the key is a whole amount.
+    # Payments and the amount of one, drawn until neither sum in the key is a whole amount.
     count, cents = facts._draw(
         lambda: (facts._between(stream, _FEWEST, _MOST), stream.cents(2000, 40000)),
-        lambda pair: all((pair[0] + more) * pair[1] % 100 for more in (-1, 0, 1)),
+        lambda pair: all((pair[0] + more) * pair[1] % 100 for more in (0, 1)),
         "payments whose sums have cents")
     # The last day is after the last payment, and not the day before the next: "by the end of" it
     # then has one reading.
@@ -102,7 +105,7 @@ def reasoning(graph: Graph, web: WebFacts, memory: Memory) -> Question:
         family, "I pay {} every {} days, for the first time on {}. How much will I have paid in total by the "
         "end of {}?".format(fmt_amount(cents), every, fmt_date(first), fmt_date(last)),
         required=(Value("amount", count * cents),),
-        decoys=[Value("amount", (count - 1) * cents), Value("amount", (count + 1) * cents)], quick=True)
+        decoys=[Value("amount", (count + 1) * cents)], quick=True)
 
 
 def general_fact(graph: Graph, web: WebFacts, memory: Memory) -> Question:
