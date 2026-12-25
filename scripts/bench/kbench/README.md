@@ -77,7 +77,7 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
 | `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. The memory lines are not loaded here: `run` writes them before each question. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
 | `run --size quick` | Asks the questions, one at a time. `quick` is three questions of each skill (twelve), `all` is every question of the split. |
-| `score [DIR]` | Writes `report.md` and `report.json` into the directory of a run or of a campaign (default: the newest run) and prints the report. Needs no running instance. |
+| `score [DIR]` | Writes `report.md` and `report.json` into the directory of a run or of a campaign and prints the report. Without `DIR` it takes the newest run, or the campaign that run belongs to. Needs no running instance. |
 | `compare DIR DIR` | Holds two saved reports against each other: the difference of each skill's mean points, its interval, and which of the two is better or that they cannot be told apart. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
 | `status` | Says what runs. Changes nothing. |
@@ -114,7 +114,9 @@ about an hour beside the live agent, plus about ten minutes for a new world's ma
   the report, which stays valid (for `full`: while two worlds were asked).
 - A campaign stops at the first world whose run fails or whose instance did not stop cleanly.
   `bench --campaign DIR --beside-live` (or `--stop-live`) goes on with it: whole runs are skipped, a broken one is
-  resumed, the rest are asked, and the hours start anew. It takes no `--seed`, `--size`, `--split`, `--skill`,
+  resumed, the rest are asked, and the hours start anew. The pace does not: `campaign.json` keeps how long each world
+  took (`seconds`), so the short rest of a broken run is not taken for the time a world takes. The first world that
+  is left is always begun. It takes no `--seed`, `--size`, `--split`, `--skill`,
   `--anchor`, `--mail-size` or `--purpose`: those are the campaign's. So is the model: the one its first whole run
   was asked of, and another `--model` is refused.
 - **A campaign's report is valid only if every one of its runs is**, and if all were asked with the same model (tag

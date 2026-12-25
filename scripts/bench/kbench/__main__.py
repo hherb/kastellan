@@ -109,7 +109,8 @@ def _score(args: argparse.Namespace) -> int:
         found = runner.run_dirs(instance.runs_dir(os.environ))
         if not found:
             raise report.NoRun("there is no run in {}".format(instance.runs_dir(os.environ)))
-        run_dir = found[-1]
+        # The newest run of a campaign stands for the campaign, which is what was asked last.
+        run_dir = campaign.naming(instance.runs_dir(os.environ), found[-1].name) or found[-1]
     # A campaign's directory holds the runs of several worlds by name, and is reported as one.
     kind = campaign if campaign.is_one(run_dir) else report
     made, reasons = kind.report(run_dir)
