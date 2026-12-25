@@ -84,7 +84,18 @@ class ModelDigestTest(unittest.TestCase):
         self.assertEqual(self.asked, ["https://models.example.com:8443/api/tags"])
 
     def test_a_tag_the_server_does_not_list_has_no_digest(self):
-        self.assertIsNone(self.ask("http://127.0.0.1:11434/v1", "muse"))
+        for tag in ("other", "muse:7b", "muse:", "muse:latest:latest", ""):
+            self.assertIsNone(self.ask("http://127.0.0.1:11434/v1", tag), tag)
+
+    def test_a_name_without_a_tag_is_the_one_ollama_lists_as_latest(self):
+        """Ollama takes `muse` for `muse:latest` and lists it under the longer name only, so the report
+        said that there was no digest (issue 1106). A colon in a registry's port is no tag."""
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "muse"), "3f2693b5")
+        listed = {"models": [{"name": "registry.example:5000/team/muse:latest", "digest": "9a"}]}
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "registry.example:5000/team/muse", listed), "9a")
+        # A name that is listed as it stands is taken as it stands, before any other.
+        both = {"models": [{"name": "muse:latest", "digest": "late"}, {"name": "muse", "digest": "bare"}]}
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "muse", both), "bare")
 
     def test_a_server_that_is_not_such_a_one_gives_none_and_stops_nothing(self):
         for answer in (OSError("refused"), ValueError("no JSON"), TimeoutError(), [], {"models": "x"}, {"data": []},

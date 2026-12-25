@@ -6,8 +6,9 @@ import unittest
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
-from kbench import leak, lifecycle, memfacts, world
+from kbench import leak, lifecycle, memfacts, normalise, world
 from kbench.families import ANSWER_RULE, Key, Question, Value
 
 KEY = Key(required=(Value("amount", 128437), Value("date", "2026-11-03")), decoys=(Value("id", "INV-2026-0042"),),
@@ -58,6 +59,26 @@ class StringsTest(unittest.TestCase):
         text = "\n".join(["Olaf Brandt", "1,284.37", SENTENCE, "Hester Vane", MEMORY[0], "INV-2026-0042"])
         self.assertEqual(leak.kinds(text, self.found), [WORDS, VALUE, NAME])
 
+    def test_a_text_is_read_once_however_many_values_and_names_the_world_has(self):
+        """Every value and every name had the whole text levelled again: 18 s for 1 MB of prompts
+        (issue 1106). The text is levelled a fixed number of times now."""
+        values = tuple(Value("id", "INV-2026-{:04d}".format(n)) for n in range(40))
+        names = tuple("name number{}".format(n) for n in range(40))
+        found = leak.Strings(frozenset(), values, names)
+        text, levelled = CLEAN * 20, []
+        real = normalise._level
+
+        def level(given):
+            if given == text:
+                levelled.append(given)
+            return real(given)
+
+        with mock.patch.object(normalise, "_level", level):
+            self.assertEqual(leak.kinds(text, found), [])
+            self.assertEqual(leak.kinds(text + " see inv-2026-0039 and Name Number39.", found), [VALUE, NAME])
+        self.assertLessEqual(len(levelled), 4)
+        self.assertGreater(len(levelled), 0)
+
     def test_five_words_in_a_row_are_no_leak_and_six_are(self):
         self.assertEqual(leak.kinds("so the plumber charge for the work", self.found), [])  # five
         self.assertEqual(leak.kinds("so what did the plumber charge for it", self.found), [WORDS])  # six
@@ -105,6 +126,22 @@ class CheckTest(unittest.TestCase):
                     if v.kind == "date")
         (self.prompts / "raw.bin").write_bytes(b"\xff\xfe\x00 caf\xe9 \x80\n" + "On {} it was paid.".format(when).encode())
         self.assertEqual(leak.check([self.prompts], self.world), [(self.prompts / "raw.bin", VALUE)])
+
+    def test_a_file_written_as_utf_16_does_not_hide_its_strings(self):
+        """Read as UTF-8, every letter of such a file has a NUL beside it, so no word of it was found
+        (issue 1106), against what `leak.check` says of itself."""
+        line = list(memfacts.lines(self.built.memory))[0]
+        for number, encoding in enumerate(("utf-16", "utf-16-le", "utf-16-be")):  # the first writes a mark
+            path = self.prompts / "wide{}.md".format(number)
+            path.write_bytes(("Remember:\n" + line + "\n").encode(encoding))
+            found = leak.check([self.prompts], self.world)
+            self.assertIn((path, WORDS), found, encoding)
+            # Each kind once a file, in the order of `KINDS`, whatever the readings found.
+            mine = [kind for where, kind in found if where == path]
+            self.assertEqual(mine, [kind for kind in leak.KINDS if kind in mine], encoding)
+            path.unlink()
+        (self.prompts / "wide.md").write_bytes(CLEAN.encode("utf-16"))
+        self.assertEqual(leak.check([self.prompts], self.world), [])
 
     def test_a_world_whose_facts_cannot_be_read_is_not_taken_for_one_without_names(self):
         (self.world / "facts.json").unlink()
