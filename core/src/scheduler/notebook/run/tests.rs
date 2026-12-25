@@ -100,6 +100,7 @@ async fn the_notebook_loop_legs() {
     an_empty_completion_is_asked_again_once(&pool).await;
     super::at_once_tests::an_answer_given_at_once_is_taken(&pool).await;
     super::at_once_tests::a_re_asked_reply_that_answers_at_once_is_taken(&pool).await;
+    super::at_once_tests::a_later_turns_tick_on_its_own_step_is_refused_not_dropped(&pool).await;
     super::refusal_tests::a_refused_answer_ends_the_task_refused(&pool).await;
     super::refusal_tests::a_reviewer_constitutional_block_wins_over_a_refusal(&pool).await;
     super::refusal_tests::a_block_on_a_refused_answer_does_not_loop(&pool).await;

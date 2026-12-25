@@ -17,8 +17,8 @@
 //! the loop treats that exactly like a reply that is not JSON: one re-ask
 //! (#945), then the task fails in words. Two slips are mended instead of
 //! refused, before the check: a replan that leaves out the step it calls
-//! ([`keep_called_step`]) and a tick the notebook cannot place, in a reply
-//! that ends the task ([`drop_unlisted_closing_tick`]).
+//! ([`keep_called_step`]) and a tick in a reply that ends the task before
+//! any step is listed ([`drop_unlisted_closing_tick`]).
 //!
 //! Every `call` becomes a one-step [`Plan`] ([`call_plan`]) and goes through
 //! the same review and dispatch as a classic plan. An `answer` becomes a

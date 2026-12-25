@@ -5,7 +5,7 @@
 //! taken. Each runs on the cluster `super::tests::the_notebook_loop` brings
 //! up.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::scheduler::notebook::test_harness::*;
@@ -29,6 +29,35 @@ pub(super) async fn an_answer_given_at_once_is_taken(pool: &sqlx::PgPool) {
         assert_eq!(formulated.len(), 1, "{formulated:#?}");
         assert_eq!(formulated[0]["decision_kind"], "task_complete");
     }
+}
+
+/// Once the notebook lists steps, no tick is dropped (PR 1112 review). On a
+/// backend that does not think, a routine turn's answer is set aside and
+/// written again from the notebook, so the findings of a dropped tick would
+/// be missing from the answer the user gets. A tick on a step that only the
+/// same reply lists is refused there, the re-ask names the current step, and
+/// the findings ticked on it reach the turn that writes the answer.
+pub(super) async fn a_later_turns_tick_on_its_own_step_is_refused_not_dropped(pool: &sqlx::PgPool) {
+    const FOUND: &str = "the invoice is 42 EUR";
+    let mut script = Script::new(&[
+        json!({"steps": steps(&[1]), "call": call(1, "a")}),
+        json!({"steps": steps(&[2]), "tick": tick(2, FOUND), "answer": {"body": "a quick draft"}}),
+        json!({"tick": tick(1, FOUND), "answer": {"body": "a quick draft"}}),
+        json!({"answer": {"body": "the considered answer"}}),
+    ]);
+    script.thinks = false;
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    assert_eq!(r.result.outcome.final_state(), Some("completed"), "{:?}", r.result.outcome);
+    assert_eq!(body(&r.result), "the considered answer");
+    assert_eq!(r.result.failed_llm_calls, 1, "the reply that ticked its own step was refused");
+    let reasks = script.reasks.lock().unwrap().clone();
+    assert!(reasks[0].contains("`tick.step` 2: it is not listed") && reasks[0].contains("the current step is 1"), "{reasks:?}");
+    use EntryKind::*;
+    assert_eq!(kinds(pool, r.task_id).await, vec![Steps, Tick, Answer], "the findings are in the notebook");
+    let rewrite = script.messages().pop().expect("the rewrite turn's message");
+    assert!(rewrite.contains(FOUND), "the turn that writes the answer reads the findings: {rewrite}");
+    let reasons: Vec<Value> = discarded(pool, r.task_id).await.into_iter().map(|r| r["reason"].clone()).collect();
+    assert_eq!(reasons, ["answer_rewritten"], "the draft was set aside for the rewrite");
 }
 
 /// The one re-ask may come back in either of the shapes the DGX saw, and

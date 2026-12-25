@@ -8,8 +8,10 @@
 //!
 //! * only a `call` needs a step list: a reply that ends the task is taken
 //!   without one;
-//! * a tick that the notebook cannot place, in a reply that ends the task,
-//!   is dropped, because nothing reads it once the task has ended;
+//! * a tick in a reply that ends the task, before the notebook lists any
+//!   step, is dropped, because nothing reads it; once steps are listed the
+//!   notebook judges every tick, since a later turn's answer may be set
+//!   aside and written again from the findings;
 //! * a first `call` that has two faults (no steps, and a tick) is told both,
 //!   since there is one re-ask.
 
@@ -73,11 +75,21 @@ fn an_ending_replys_tick_on_a_step_its_own_reply_lists_is_dropped() {
     // The drop is what lets it through: the rules alone still refuse it.
     let err = check(reply, &empty).unwrap_err();
     assert!(err.contains("`tick.step` 1: it is not listed"), "{err}");
+}
 
-    // On a later turn too: a replan that adds a step and ticks it.
-    let reply = json!({"steps": [step(1), step(2), step(3)], "tick": tick(3), "answer": {"body": "b"}});
-    let r = check_as_asked(reply, &two_steps()).expect("the answer is taken");
-    assert_eq!(r.tick, None);
+#[test]
+fn once_the_notebook_lists_steps_a_tick_on_the_replys_own_step_is_refused() {
+    // A later turn's answer does not always end the task: on a backend that
+    // does not think it is set aside and written again from the notebook, so
+    // the findings of a dropped tick would be missing from the answer the
+    // user gets (PR 1112 review). Refused, and the re-ask names the step to
+    // tick instead.
+    for listed in [json!([step(1), step(2), step(3)]), json!([step(3)])] {
+        let reply = json!({"steps": listed, "tick": tick(3), "answer": {"body": "b"}});
+        let err = check_as_asked(reply, &two_steps()).unwrap_err();
+        assert!(err.contains("`tick.step` 3: it is not listed"), "{err}");
+        assert!(err.contains("the current step is 1"), "{err}");
+    }
 }
 
 #[test]
