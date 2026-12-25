@@ -70,6 +70,28 @@ fn the_notebook_prompt_states_the_limits_the_code_enforces() {
     assert!(prompt.contains("a skill whose line shows no `params:` takes no `args`"), "the args rule");
 }
 
+/// The prompt states when a step list is needed, as [`validate`] enforces it
+/// (issue 1105): with the first `call`, and not for a reply that ends the
+/// task at once. A prompt that said "required on your first turn" while the
+/// code took an answer without one was the drift this test is here to stop;
+/// the other direction (the code refusing what the prompt allows) failed
+/// four tasks on the DGX. It also holds the rule on a `tick` that the same
+/// check enforces: a tick names a step an earlier reply listed.
+///
+/// [`validate`]: crate::scheduler::notebook::reply::validate
+#[test]
+fn the_notebook_prompt_states_when_a_step_list_is_needed() {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
+    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
+    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(prompt.contains("**Required with your first `call`.**"), "the step list goes with the first call");
+    assert!(!prompt.contains("Required on your first turn"), "an answer given at once needs no step list");
+    assert!(prompt.contains("send `answer` alone on the first turn, with no `steps` and no `tick`"), "how to answer at once");
+    assert!(prompt.contains("names a step that an **earlier** reply listed"), "what a tick may name");
+}
+
 /// The tools block shows an operator allowlist as an `allowed:` line with each
 /// value between backticks (`prompt_assembly`). The prompt must bind that
 /// line, or the advertisement carries no authority, and say the backticks are
