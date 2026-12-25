@@ -173,6 +173,16 @@ class ExamplesTest(unittest.TestCase):
         self.assertEqual(leak.kinds("alpha beta gamma " + self.example + " delta epsilon zeta", found), [])
         self.assertEqual(leak.kinds("alpha beta gamma delta epsilon zeta " + self.example, found), [WORDS])
 
+    def test_words_and_a_name_that_only_the_example_holds_are_no_string_of_a_world(self):
+        """The example is taken out for all three kinds, not for the values alone (issue 1109): six of
+        its words in a row, and a name that stands in it, are the prompt's own."""
+        example = leak.EXAMPLES[0]
+        found = leak.Strings(frozenset({"sunday 1 november 2026 14 05"}), (), ("1 november",))
+        self.assertEqual(leak.kinds(CLEAN + " Now it is " + example + ". " + CLEAN, found), [])
+        # The same words anywhere else in the file are found as before.
+        self.assertEqual(leak.kinds(CLEAN + " On Sunday, 1 November 2026, 14:05 it rained.", found), [WORDS, NAME])
+        self.assertEqual(leak.kinds(example + " Paid on 1 November.", found), [NAME])
+
     def test_each_example_is_what_a_prompt_of_the_repository_says_once(self):
         # An example that no prompt holds any more excuses nothing and is to be taken out of the list.
         texts = [path.read_text() for path in sorted((lifecycle.REPO / "prompts").rglob("*")) if path.is_file()]
