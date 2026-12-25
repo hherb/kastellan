@@ -240,7 +240,8 @@ scripts/bench/kbench/kbench realism --questions FILE
 ```
 
 The file holds one question a line; blank lines and lines that begin with `#` are passed over. It must be readable
-by you alone (`chmod 600`) and belongs in no repository: the questions are about your own mail.
+by you alone (`chmod 600`) and belongs in no repository: the questions are about your own mail. A question may not
+begin with `--`, which `ask` reads as a flag: such a file is refused, with the number of the line and not its words.
 
 **This is the one command that reaches the live agent.** What it does there, and no more:
 
@@ -256,8 +257,12 @@ by you alone (`chmod 600`) and belongs in no repository: the questions are about
 - **Each question is a task of your live agent like any other**: it is in its audit log, it uses its tools and its
   model, and what the agent learns from it stays in its memory.
 - It changes no setting and stops, starts and reads nothing. It refuses while a benchmark instance is up (the two
-  would share the model) and when the live core does not run.
-- An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task.
+  would share the model), while an `up` or a `down` is at work, and when the live core does not run. While it asks,
+  `up` and `down` are refused in turn: all three hold one lock.
+- An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task. The task is then
+  cancelled once more with `kastellan-cli tasks cancel`, for an `ask` that had to be killed and cancelled nothing.
+- **While a question is asked, every user of the machine can read it in the process list** (`ps`): it is an
+  argument of `kastellan-cli ask`, as it is when you type it. Do not run this on a machine you share.
 
 The questions and the answers go to `~/.local/state/kastellan/bench/realism-<UTC time>/` (mode 0700): `answers.md`
 with each question, its answer and an empty `Grade:` line, and `realism.json` with the times, exit statuses, task

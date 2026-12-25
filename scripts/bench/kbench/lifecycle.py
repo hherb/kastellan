@@ -189,13 +189,14 @@ def _start_daemon(p: instance.Paths, env: dict, say) -> int:
 
 
 @contextmanager
-def _alone(p: instance.Paths):
-    """Hold the lock that keeps two `up` or `down` from working on one home at once."""
+def alone(p: instance.Paths):
+    """Hold the lock that keeps two `up` or `down` from working on one home at once. `realism` holds it
+    too while it asks the live agent, so that no instance comes up beside its questions."""
     try:
         instance.private_home(p)
         handle = guard.take_lock(p.run / _LOCK)
     except BlockingIOError:
-        raise Refused("another kbench up or down is running") from None
+        raise Refused("another kbench up, down or realism is running") from None
     try:
         yield
     finally:
@@ -258,7 +259,7 @@ def up(p: instance.Paths, world_dir: Path, settings_path: Path, model: Optional[
     """
     instance.assert_isolated(p, env)
     instance.assert_not_source(p, REPO)
-    with guard.interrupts(), _alone(p):
+    with guard.interrupts(), alone(p):
         settings, active = _check_up(p, world_dir, settings_path, bin_src, live_mode, run, env, say)
         if use_tap:
             try:
@@ -377,7 +378,7 @@ def down(p: instance.Paths, run, *, env: Mapping[str, str] = os.environ, say=pri
     Signals are ignored until it has finished: cut short, it would leave the live core stopped.
     """
     instance.assert_isolated(p, env)
-    with guard.held(), _alone(p):
+    with guard.held(), alone(p):
         return _stop_all(p, run, env, guard.quiet(say))
 
 

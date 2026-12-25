@@ -217,7 +217,7 @@ class BenchTest(BenchCase):
             self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "down", "down went on"])
 
     def test_down_is_tried_again_while_another_kbench_has_the_lock(self):
-        busy = lifecycle.Refused("another kbench up or down is running")
+        busy = lifecycle.Refused("another kbench up, down or realism is running")
         self.patch(lifecycle, "down", self.step("down", busy, busy, []))
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "wait", "down", "wait", "down", "score"])

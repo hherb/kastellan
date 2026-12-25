@@ -8,7 +8,7 @@ import signal
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from kbench import __main__, asking, lifecycle, realism
+from kbench import __main__, asking, guard, lifecycle, realism
 
 from .runs import Case
 
@@ -103,10 +103,51 @@ class QuestionsTest(RealismCase):
                 realism.questions(self.file)
 
 
+    def test_a_byte_order_mark_does_not_turn_a_first_comment_into_a_question(self):
+        """An editor that writes one would otherwise have the comment asked of the live agent (issue 1106)."""
+        self.file.write_bytes(b"\xef\xbb\xbf" + self.file.read_bytes())
+        self.assertEqual(realism.questions(self.file), QUESTIONS)
+
+    def test_a_question_that_ask_would_read_as_a_flag_is_refused_by_its_line_and_not_shown(self):
+        """`kastellan-cli ask` takes every word that begins with `--` for a flag (ask.rs), so such a line
+        would end with an error and no task. The refusal names the line, never its words."""
+        self.file.write_text("# c\n" + QUESTIONS[0] + "\n  --secret plan of the plumber?\n")
+        with self.assertRaisesRegex(lifecycle.Refused, "line 3 .*begins with `--`") as refused:
+            realism.questions(self.file)
+        self.assertNotIn("plumber", str(refused.exception))
+        # One dash is no flag to `ask`, and neither is a dash further on.
+        self.file.write_text("-5 degrees: which day?\nWhat is --long for?\n")
+        self.assertEqual(realism.questions(self.file), ["-5 degrees: which day?", "What is --long for?"])
+
+
 class RunTest(RealismCase):
     def test_it_is_refused_while_a_benchmark_instance_is_up(self):
         self.patch(lifecycle, "is_up", lambda p: True)
         self.refused("benchmark instance is up")
+
+    def test_it_is_refused_while_an_up_or_a_down_is_at_work(self):
+        """An `up` that has not written its instance file yet is not "up", but its daemon may run
+        already (issue 1106): the lock that `up` and `down` hold says so."""
+        handle = guard.take_lock(self.p.run / lifecycle._LOCK)
+        self.addCleanup(os.close, handle)
+        self.refused("another kbench")
+
+    def test_no_up_can_start_while_it_asks_and_one_can_afterwards(self):
+        held = []
+        child = self.child()
+
+        def asked(*args, **kwargs):
+            try:
+                os.close(guard.take_lock(self.p.run / lifecycle._LOCK))
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+            return child(*args, **kwargs)
+
+        realism.run(self.p, QUESTIONS, self.out, env=self.env, call=self.call, popen=asked, now=self.clock.now,
+                    sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+        self.assertEqual(held, [True, True])
+        os.close(guard.take_lock(self.p.run / lifecycle._LOCK))
 
     def test_it_is_refused_when_the_live_core_does_not_run_or_that_cannot_be_told(self):
         self.live = "inactive"
@@ -190,6 +231,43 @@ class RunTest(RealismCase):
         self.assertEqual([(found["timed_out"], found["exit_code"]) for found in asked], [(True, 130), (False, 0)])
         self.assertGreaterEqual(asked[0]["seconds"], asking.ASK_LIMIT_S)
         self.assertIn("1/2: 1200 s, exit status 130, ended after the limit", self.said)
+
+    def test_the_task_of_an_ask_that_did_not_end_is_cancelled_with_the_installed_program(self):
+        """An `ask` that had to be killed never cancelled its task, which would go on in the live agent
+        beside the next question (issue 1106). The cancel is given what the `ask` was given and no more."""
+        envs = []
+
+        def call(argv, **kwargs):
+            if argv[0] != "systemctl":
+                envs.append((argv, kwargs["env"]))
+            return self.call(argv, **kwargs)
+
+        self.ends = [None, 0]
+        realism.run(self.p, QUESTIONS, self.out, env=self.env, call=call, popen=self.child(), now=self.clock.now,
+                    sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+        # The first child's task is 41; the second ended in time and is not cancelled.
+        self.assertEqual(self.cli_calls, [["tasks", "cancel", "41"]])
+        ((argv, env),) = envs
+        self.assertEqual(argv[0], str(self.program))
+        self.assertEqual(env, self.children[0].env)
+
+    def test_a_cancel_that_fails_is_said_without_a_word_of_the_question_and_the_next_is_asked(self):
+        def call(argv, **kwargs):
+            if argv[0] == "systemctl":
+                return self.call(argv, **kwargs)
+            raise OSError("no such program")
+
+        self.ends = [None, 0]
+        code = realism.run(self.p, QUESTIONS, self.out, env=self.env, call=call, popen=self.child(),
+                           now=self.clock.now, sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+        self.assertEqual((code, len(self.children)), (1, 2))
+        self.assertIn("  `tasks cancel 41` failed: OSError", self.said)
+
+    def test_an_ask_that_submitted_no_task_has_none_to_cancel(self):
+        self.ends = [None]
+        self.patch(realism, "_TASK_ID", __import__("re").compile("never"))
+        self.go(QUESTIONS[:1])
+        self.assertEqual(self.cli_calls, [])
 
     def test_an_ask_that_failed_is_recorded_and_makes_the_exit_status_1(self):
         self.ends = [0, 1]

@@ -337,7 +337,7 @@ class RefusalTest(Outside):
     def test_a_second_up_or_down_is_refused_at_once(self):
         held = guard.take_lock(self.p.run / "kbench.lock")
         try:
-            self.refused("another kbench up or down is running", "stop-live")
+            self.refused("another kbench up, down or realism is running", "stop-live")
             with self.assertRaisesRegex(lifecycle.Refused, "another kbench"):
                 self.down()
         finally:
