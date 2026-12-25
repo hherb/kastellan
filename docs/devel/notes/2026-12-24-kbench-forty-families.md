@@ -112,6 +112,18 @@ After the fixes: 1 236 tests (1 118 before the plan); 23 mutants of the fixes th
 6 100 at 600 mails and 300 seeds at 5 000 mails all give a world. What the review left open is
 [issue 1109](https://github.com/hherb/kastellan/issues/1109).
 
+**A second review, before the merge, found one more.** The three discount lines read "N % off its list prices",
+and memory is in every prompt. Eight other families ask about a price of such a supplier and want the one on
+its page: `plans.memory_then_web` and `plans.three_sources` in every world, and six older ones where they happen
+to name such a supplier (over seeds 1 to 600: `plans.mail_then_web` 64 worlds of 100, `plans.pdf_against_page`
+60, `web.compare` 45, `web.sources_disagree` 33, `web.answer_changed` 33, `plans.first_plan_fails` 28). An
+answer that took the discount off there too was a fair reading and `incomplete`. The line now ends "but only when the user asks for the
+discount"; the two families that want it taken off say so in their questions. No question and no key changed,
+so the mail and web questions of version 6 keep their bytes; `memory/l1.json` has a new pin. 1 238 tests; seeds
+1 to 6 100 at 600 mails all give a world again. **The run above was made with the old line.** In it
+`plans.memory_then_web` and `plans.three_sources` were `right`, which shows only that one model, once, did not
+take the discount off.
+
 ## How long things take
 
 Beside the live daemon.
@@ -153,6 +165,7 @@ nine calls are at its head, and what changed while building is in its last two s
 
 - **No run was made on the fixed code.** The fixes change keys and, in other worlds, which invoice
   `mail.one_fact` asks about. For seed 11 the questions are word for word the same, which a script checked.
+  Three of its thirteen memory lines are not: the discount lines have the words added before the merge.
 - **One world.** A second seed was not asked: three hours each.
 - **`--stop-live` has still never run for real, and neither has `realism`.** Both need the operator.
 - **`web.two_pages` lists the day the landmark opened as wrong.** An answer that names it beside the operator's

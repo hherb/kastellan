@@ -165,7 +165,8 @@ class LinesTest(unittest.TestCase):
             + ["The user's home time zone is {} all year round, without daylight saving.".format(
                 memfacts.zone_name(found.zone_hours)),
                "{} keeps its price list at {{{{BASE}}}}/{}.".format(found.dead_link.org.name, found.dead_link.path)]
-            + ["{} gives the user {} % off its list prices.".format(x.org.name, x.percent) for x in found.discounts]
+            + ["{} gives the user {} % off its list prices, but only when the user asks for the discount."
+               .format(x.org.name, x.percent) for x in found.discounts]
             + ["The user's membership number at {} is {}.".format(r.org.name, r.old),
                "{} has renumbered its members: the user's number there is now {}, and {} is no longer valid."
                .format(r.org.name, r.new, r.old)]))

@@ -9,8 +9,9 @@ that is in no mail and on no page:
 - the user's home time zone;
 - one line that is out of date on purpose: the address of a price list that the world's web does not
   have. A plan that trusts it fails at its first step and has to be replaced;
-- what each of those three suppliers takes off its list prices for the user, so that a question can
-  take two lines to answer (which supplier "the yard" is, and what it takes off);
+- what each of those three suppliers takes off its list prices for the user when the user asks for
+  it, so that a question can take two lines to answer (which supplier "the yard" is, and what it
+  takes off);
 - a membership number that was replaced: one line states the old number as the others state theirs,
   a later one says that it is no longer valid and gives the new one.
 
@@ -46,6 +47,13 @@ ZONES = (8, 9, 10, -5, -6, -7)
 # What a supplier takes off its list prices for the user, in per cent: three of these, all different.
 # Each divides a price in whole cents often enough for a question to find one (`families.plans`).
 RATES = (10, 20, 25, 40)
+# The line that states one. "Only when the user asks": every prompt holds the line, and eight families
+# ask about a price of such a supplier and want the one on its page (`plans.memory_then_web` and
+# `plans.three_sources` in every world, six older ones in three to six worlds of ten). Without those
+# words an answer that took the discount off there too was a fair reading, and scored `incomplete`.
+# The two families that want it taken off say so (`knowledge.discount`, `plans.discounted_item`;
+# `tests/test_world_families.py`).
+DISCOUNT_LINE = "{} gives the user {} % off its list prices, but only when the user asks for the discount."
 
 # The daemon refuses a longer line (`L1_MAX_BODY_BYTES`).
 MAX_LINE_BYTES = 512
@@ -162,8 +170,7 @@ def _named(memory: Memory) -> list:
     out.append(("dead_link", "{} keeps its price list at {}/{}.".format(
         memory.dead_link.org.name, URL, memory.dead_link.path)))
     # Behind the eight lines of before version 7, so that each of those keeps its place.
-    out += [("discount:" + d.org.key, "{} gives the user {} % off its list prices.".format(d.org.name, d.percent))
-            for d in memory.discounts]
+    out += [("discount:" + d.org.key, DISCOUNT_LINE.format(d.org.name, d.percent)) for d in memory.discounts]
     renumbered = memory.renumbered
     # The old number in the words of any membership, and then, added later, the line that replaces it.
     out.append(("membership_old", "The user's membership number at {} is {}.".format(

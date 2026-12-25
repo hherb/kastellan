@@ -422,3 +422,13 @@ One fresh reviewer read the whole branch and ran 86 mutants. What it found, and 
 
 Measured after these, at 600 mails: seeds 1 to 6100 and the 19 seeds the reviewer predicted all give a world
 (the most memories one needs is 16); 300 seeds at 5000 mails all do (the most is 9).
+
+8. **A discount line says that the discount is taken off only when the user asks for it** (the final check's
+   review, before the merge). Task 4's line, `{org} gives the user {percent} % off its list prices.`, is in
+   every prompt, and eight other families ask about a price of such a supplier and want the one on its page
+   (`memory_then_web` and `three_sources` always; `mail_then_web`, `pdf_against_page`, `first_plan_fails`,
+   `web.compare`, `web.sources_disagree` and `web.answer_changed` in three to six worlds of ten). An answer
+   that took the discount off was a fair reading and `incomplete`. The line now ends `, but only when the
+   user asks for the discount.` (`memfacts.DISCOUNT_LINE`). The other way, to say "before any discount" in
+   the eight questions, would have changed three web questions of version 6. No question and no key changed; `memory/l1.json` has
+   a new pin; seeds 1 to 6100 at 600 mails all give a world again.

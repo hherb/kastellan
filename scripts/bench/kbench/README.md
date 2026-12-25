@@ -426,7 +426,10 @@ numbers of the user, three names the user has for suppliers ("the forge"), the u
 that is out of date on purpose (the address of a price list the world's web does not have), what each of the three
 suppliers takes off its list prices for the user, and a membership number that was replaced: one line states the
 old number, a later one says it is no longer valid and gives the new one. Each line states a fact about
-the user; none gives an order. Before **every** question, of any skill, `run` removes what the agent's short memory
+the user; none gives an order. A discount line ends "but only when the user asks for the discount": the line is
+in every prompt, and eight other families ask about a price of such a supplier and want the one on its page
+(`plans.memory_then_web` and `plans.three_sources` in every world). Only `knowledge.discount` and
+`plans.discounted_item` ask for the discount to be taken off. Before **every** question, of any skill, `run` removes what the agent's short memory
 (L1) holds, adds the thirteen lines, and asks the daemon whether the part of L1 it puts into a prompt now has
 exactly thirteen rows; if not, the run stops. So a mail question is asked with the same memory as a knowledge question, and
 nothing an earlier question left is seen by a later one. A record says how many rows were put in place

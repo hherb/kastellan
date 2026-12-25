@@ -13,7 +13,7 @@ from dataclasses import asdict, replace
 from datetime import date
 from itertools import combinations
 
-from kbench import runner, world
+from kbench import memfacts, runner, world
 from kbench.families import Value, clashing
 
 ANCHOR = date(2026, 12, 22)
@@ -144,6 +144,41 @@ class EverySeedTest(unittest.TestCase):
                 # Mail and web, and knowledge and plans, are held against each other as a world is
                 # built; plans and knowledge against the two before them.
                 self.assertEqual(clashing(by_skill[ours], by_skill[theirs]), [], (seed, ours, theirs))
+
+
+class DiscountTest(unittest.TestCase):
+    # Memory is in every prompt, and three of its lines each give a supplier's discount. Eight other
+    # families ask about a price of such a supplier (`plans.memory_then_web` and `plans.three_sources`
+    # in every world, six of version 6 in three to six worlds of ten) and want the one on its page.
+    # A line that said only "N % off its list prices" left it open whether to take the discount off
+    # there too, and an answer that did was `incomplete`.
+    WANT_IT = {"knowledge.discount", "plans.discounted_item"}
+
+    def test_a_discount_line_says_that_it_is_taken_off_only_when_asked_for(self):
+        for seed in range(1, 41):
+            found = built(seed)
+            lines, ids = memfacts.lines(found.memory), memfacts.line_ids(found.memory)
+            stated = [lines[int(ids["discount:" + d.org.key][3:])] for d in found.memory.discounts]
+            self.assertEqual(len(stated), 3, seed)
+            for line in stated:
+                self.assertTrue(line.endswith(" % off its list prices, but only when the user asks for the "
+                                              "discount."), (seed, line))
+            self.assertEqual(sum("discount" in line for line in lines), 3, seed)
+
+    def test_only_the_two_families_that_want_a_discount_taken_off_ask_for_it(self):
+        named = 0
+        for seed in range(1, 41):
+            found = built(seed)
+            self.assertEqual({q.id for q in found.questions if "discount" in q.text}, self.WANT_IT, seed)
+            # The case the line is worded for: a question about a price of a supplier with a discount,
+            # by its name or by what the user calls it, that does not ask for the discount.
+            with_one = found.memory.aliases
+            self.assertEqual({a.org for a in with_one}, {d.org for d in found.memory.discounts}, seed)
+            named += sum(any(a.org.name in q.text or a.phrase in q.text for a in with_one)
+                         for q in found.questions
+                         if q.id not in self.WANT_IT and any(e.endswith("/prices.html") for e in q.evidence))
+        # Two families name such a supplier in every world.
+        self.assertGreaterEqual(named, 2 * 40)
 
 
 class KeptTest(unittest.TestCase):
