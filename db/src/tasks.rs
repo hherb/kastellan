@@ -67,20 +67,6 @@ pub const DEFAULT_MAX_PLANS_LONG: u32 = 25;
 /// is roughly 9–15 plans.
 pub const DEFAULT_TIME_CEILING_FAST_S: u64 = 15 * 60;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lane_round_trips_through_sql_string() {
-        assert_eq!(Lane::Fast.as_sql(), "fast");
-        assert_eq!(Lane::Long.as_sql(), "long");
-        assert_eq!(Lane::from_sql("fast").unwrap(), Lane::Fast);
-        assert_eq!(Lane::from_sql("long").unwrap(), Lane::Long);
-        assert!(Lane::from_sql("medium").is_err());
-    }
-}
-
 /// One decoded `tasks` row.
 #[derive(Clone, Debug)]
 pub struct Task {
@@ -830,4 +816,19 @@ pub async fn list(
         out.push(decode_task_row(row)?);
     }
     Ok(out)
+}
+
+// Last in the file: clippy's `items_after_test_module` wants nothing below a test module.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lane_round_trips_through_sql_string() {
+        assert_eq!(Lane::Fast.as_sql(), "fast");
+        assert_eq!(Lane::Long.as_sql(), "long");
+        assert_eq!(Lane::from_sql("fast").unwrap(), Lane::Fast);
+        assert_eq!(Lane::from_sql("long").unwrap(), Lane::Long);
+        assert!(Lane::from_sql("medium").is_err());
+    }
 }

@@ -105,7 +105,8 @@ fn a_slot_handed_to_a_waiting_sender_can_end_in_a_refused_send() {
 
     let (tx, mut rx) = tok_mpsc::channel::<u8>(1);
     tx.try_send(0).unwrap();
-    let mut send = Box::pin(tx.send(1));
+    // Pinned on the stack: nothing moves this future, so it needs no heap allocation.
+    let mut send = std::pin::pin!(tx.send(1));
     assert!(send.as_mut().poll(&mut cx).is_pending(), "the buffer is full: the sender waits");
     assert_eq!(rx.try_recv().ok(), Some(0), "the bus reads one, handing its slot to the waiter");
     assert_eq!(
