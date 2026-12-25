@@ -198,6 +198,115 @@ class SeveralWorldsTest(CampaignCase):
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual((campaign.read(directory)["not_run"], len(campaign.read(directory)["runs"])), ({}, 3))
 
+    def test_going_on_counts_the_worlds_that_were_asked_before_as_the_pace(self):
+        """`longest` began at nothing when a campaign was gone on with, so the short remainder of a run
+        cut short was taken for the pace of a world, and a whole world was begun after it whatever the
+        hours (issue 1106: 7.2 hours used of 2)."""
+        self.world_seconds = 0.7 * 3600
+        self.outcomes[6] = RunError("the instance failed")
+        self.run_bench("--hours", "5")
+        directory = self.the_campaign()
+        self.assertEqual(campaign.read(directory)["seconds"], {"5": 2520.0, "6": 2520.0})
+        # The rest of world 6 takes six minutes; world 7 would take as long as the longest so far.
+        self.world_seconds = 0.1 * 3600
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live", "--hours", "0.5"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.asked, [(6, True)])
+        found = campaign.read(directory)
+        self.assertEqual((found["not_run"], found["seconds"]), ({"7": "time"}, {"5": 2520.0, "6": 2880.0}))
+        # With the hours for it, the world is asked.
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live", "--hours", "1"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.asked, [(7, False)])
+
+    def test_going_on_with_a_new_world_first_still_knows_how_long_a_world_took(self):
+        """The hours stopped the campaign after one slow world. The next is quick, and must not be
+        taken for the pace of the one after it."""
+        self.world_seconds = 0.7 * 3600
+        self.run_bench("--hours", "1")
+        directory = self.the_campaign()
+        self.assertEqual(campaign.read(directory)["not_run"], {"6": "time", "7": "time"})
+        self.world_seconds = 0.1 * 3600
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live", "--hours", "0.5"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.asked, [(6, False)])
+        self.assertEqual(campaign.read(directory)["not_run"], {"7": "time"})
+
+    def test_a_campaign_from_before_the_times_were_kept_goes_on_as_it_did(self):
+        self.outcomes[6] = RunError("the instance failed")
+        self.run_bench()
+        directory = self.the_campaign()
+        described = campaign.read(directory)
+        del described["seconds"]
+        campaign.write(directory, described)
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live", "--hours", "1"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.asked, [(6, True), (7, False)])
+
+    def test_a_campaign_file_that_cannot_be_gone_on_with_is_refused_in_words(self):
+        """A file that a person cut down ended in a KeyError and a traceback (issue 1106)."""
+        self.run_bench()
+        directory = self.the_campaign()
+        whole = campaign.read(directory)
+        for change, said in (({"anchor": None}, "anchor"), ({"anchor": "yesterday"}, "anchor"),
+                             ({"mail_size": None, "purpose": None, "skills": None}, None)):
+            campaign.write(directory, dict(whole, **change))
+            self.argv = ["bench", "--campaign", str(directory), "--beside-live"]
+            code = self.run_bench()
+            self.assertNotIn("Traceback", self.err.getvalue())
+            if said is None:  # these may be null: no purpose, every skill, the usual number of messages
+                continue
+            self.assertEqual(code, 2, change)
+            self.assertIn(said, self.err.getvalue())
+        for name in ("split", "skills", "anchor", "mail_size", "purpose"):
+            campaign.write(directory, {key: value for key, value in whole.items() if key != name})
+            self.steps.clear()
+            self.assertEqual(self.run_bench(), 2, name)
+            self.assertEqual(self.steps, [], name)
+            self.assertIn("does not say its " + name, self.err.getvalue())
+            self.assertNotIn("Traceback", self.err.getvalue())
+        (directory / campaign.FILE).write_text("{}")
+        self.assertEqual(self.run_bench(), 2)
+        self.assertIn("does not say what was to be asked", self.err.getvalue())
+
+    def test_the_pace_is_that_of_the_slowest_world_and_not_of_the_last(self):
+        times = {5: 0.9 * 3600, 6: 0.1 * 3600, 7: 0.1 * 3600}
+
+        def run(args):
+            self.world_seconds = times[args.seed]
+            return self.fake_run(args)
+
+        self.patch(__main__, "_run", run)
+        self.assertEqual(self.run_bench("--hours", "1.85"), 0)
+        # Before the third: one hour used, and a world may take 0.9 hours as the first did.
+        self.assertEqual([seed for seed, _ in self.asked], [5, 6])
+        self.assertEqual(campaign.read(self.the_campaign())["not_run"], {"7": "time"})
+
+    def test_going_on_keeps_the_hours_the_campaign_was_begun_with(self):
+        self.world_seconds = 0.7 * 3600
+        self.run_bench("--hours", "1")
+        directory = self.the_campaign()
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual([seed for seed, _ in self.asked], [6])
+        self.assertEqual(campaign.read(directory)["not_run"], {"7": "time"})
+
+    def test_a_campaign_outside_the_results_directory_is_refused(self):
+        """Its runs are named in its file and looked for beside it."""
+        self.run_bench()
+        elsewhere = self.runs.parent / "elsewhere" / self.the_campaign().name
+        elsewhere.mkdir(parents=True)
+        campaign.write(elsewhere, campaign.read(self.the_campaign()))
+        self.argv = ["bench", "--campaign", str(elsewhere), "--beside-live"]
+        self.assertEqual(self.run_bench(), 2)
+        self.assertEqual(self.steps, [])
+        self.assertIn("is not in the results directory", self.err.getvalue())
+
     def test_the_full_size_is_given_eight_hours_and_any_other_none(self):
         self.argv[self.argv.index("quick")] = "full"
         self.run_bench()

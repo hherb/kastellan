@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 from kbench import forms, memfacts
 from kbench.families import Value, check_key
@@ -174,6 +175,29 @@ class FairShareTest(unittest.TestCase):
 
     def test_every_number_of_friends_is_asked_about(self):
         self.assertEqual({self.parts(found)[1] for _, _, found in worlds()}, set(range(2, 8)))
+
+    def test_the_least_and_the_greatest_share_are_within_the_range_for_every_number_of_friends(self):
+        """The range of the part is rounded inwards at both of its ends. Rounded down at the lower
+        one, seven friends could be given a share of AUD 14.98 where the least is AUD 15 (issue 1109);
+        no world of the tests draws that end, so it is drawn here."""
+        found = built(11)
+        for friends in range(2, 8):
+            for end in ("least", "greatest"):
+                steps = iter(range(1000))
+
+                def between(stream, lo, hi):
+                    if (lo, hi) == families._FRIENDS:
+                        return friends
+                    step = next(steps)  # the end first, then inwards until a share has cents
+                    return lo + step if end == "least" else hi - step
+
+                with mock.patch.object(families.facts, "_between", between):
+                    q = families.fair_share(found.graph, found.web, found.memory)
+                (share,) = [value.value for value in q.key.required]
+                self.assertTrue(1500 <= share <= 15000, (friends, end, share))
+                # It is the end that was drawn: a step inwards changes the share by `friends` cents.
+                bound = 1500 if end == "least" else 15000
+                self.assertLess(abs(share - bound), 3 * friends, (friends, end, share))
 
 
 class UpdatedTest(unittest.TestCase):

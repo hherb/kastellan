@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence
 
 from . import provenance, world
 from . import report as run_report
@@ -33,6 +33,9 @@ TIME = "time"
 COMMITS = ("the runs were made at different commits; what decides an answer (the tool, the binaries, the prompt "
            "files) is compared by its digest")
 NONE_ASKED = "no world of this campaign was asked"
+# What `bench` writes when a campaign begins and needs again to go on with it. A value may be null
+# (no purpose, every skill); the name must be there.
+BEGUN = ("size", "split", "skills", "seeds", "anchor", "mail_size", "purpose")
 
 
 def new_dir(runs: Path, size: str, seeds: Sequence[int], clock=time.time) -> Path:
@@ -46,14 +49,39 @@ def is_one(directory: Path) -> bool:
 
 
 def read(directory: Path) -> dict:
-    """What `campaign.json` holds; `report.NoRun` for a directory that holds no readable one."""
+    """What `campaign.json` holds; `report.NoRun` for a directory that holds no readable one, and for
+    a file that does not say what was to be asked: its size and its seeds, which every reader needs.
+    The file can be edited, and a cut-down one must end in words, not in a `KeyError`."""
     try:
         found = json.loads((Path(directory) / FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         found = None
     if not isinstance(found, dict):
         raise run_report.NoRun("{} holds no readable {}".format(directory, FILE))
+    seeds = found.get("seeds")
+    # `True` is an `int` in Python: a seed is a whole number and nothing else.
+    # An empty list is a campaign of no world, which is reported as one that asked nothing.
+    whole = isinstance(seeds, list) and all(type(seed) is int for seed in seeds)
+    if not isinstance(found.get("size"), str) or not whole:
+        raise run_report.NoRun("{} in {} does not say what was to be asked: its size and its seeds".format(
+            FILE, directory))
     return found
+
+
+def naming(runs: Path, name: str) -> Optional[Path]:
+    """The newest campaign in `runs` whose file names the run `name`; None if no campaign does.
+
+    `score` without a directory takes the newest run. After a campaign that is its last world's
+    run, and the report that was asked for is the campaign's.
+    """
+    for directory in sorted((path.parent for path in Path(runs).glob("*/" + FILE)), reverse=True):
+        try:
+            named = read(directory).get("runs")
+        except run_report.NoRun:
+            continue
+        if isinstance(named, dict) and name in named.values():
+            return directory
+    return None
 
 
 def write(directory: Path, described: dict) -> None:

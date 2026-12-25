@@ -156,6 +156,7 @@ class BenchTest(BenchCase):
 
     def test_the_real_check_reads_the_world(self):
         self.patch(runner, "check_ready", REAL_CHECK)
+        (self.p.worlds / WORLD / "manifest.json").write_text('{"seed": 5}')  # the gates hold it against the name
         (self.p.worlds / WORLD / "questions.json").write_text("[]")
         self.assertEqual(self.run_bench(), 2)
         self.assertEqual(self.steps, [])
@@ -217,7 +218,7 @@ class BenchTest(BenchCase):
             self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "down", "down went on"])
 
     def test_down_is_tried_again_while_another_kbench_has_the_lock(self):
-        busy = lifecycle.Refused("another kbench up or down is running")
+        busy = lifecycle.Refused("another kbench up, down or realism is running")
         self.patch(lifecycle, "down", self.step("down", busy, busy, []))
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(self.steps, ["check_ready", "up", "run", "down", "wait", "down", "wait", "down", "score"])

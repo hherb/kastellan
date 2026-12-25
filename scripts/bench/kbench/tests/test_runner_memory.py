@@ -108,7 +108,7 @@ class MemoryTest(RunCase):
         refused("memory/l1.json of the world .* is missing")
         # A world of generator version 5: its manifest knows of no memory.
         (self.world / "manifest.json").write_text(json.dumps(
-            {"generator_version": 5, "sha256": {"questions.json": self.digest}}))
+            {"seed": 5, "generator_version": 5, "sha256": {"questions.json": self.digest}}))
         refused("the world .* has no memory: it is of generator version 5; `kbench generate` makes one of "
                 "version {}".format(GENERATOR_VERSION))
 

@@ -218,7 +218,7 @@ def _stands_alone(word: str, text: str) -> bool:
 
 
 def has_id(text: str, ident: str) -> bool:
-    return _stands_alone(_level(ident), _level(text))
+    return Read(text).has_id(ident)
 
 
 # The words a customer number may stand beside, which are no part of an identifier: "ID 48213".
@@ -313,19 +313,49 @@ def references(text: str) -> set[str]:
 
 
 def has_name(text: str, name: str) -> bool:
-    return _stands_alone(" ".join(_level(name).split()), " ".join(_level(text).split()))
+    return Read(text).has_name(name)
+
+
+class Read:
+    """One text, looked through for many values, and read only once for each kind of value.
+
+    `states`, `has_id` and `has_name` are this class with a text that is used once, so the scorer and
+    whoever holds one text against many values (`leak`) find the same things. Each reading of the
+    text (its amounts, its dates, its levelled form) is made when a value first needs it and kept:
+    making them again for every value cost 18 seconds for 1 MB of prompts (issue 1106).
+    """
+
+    def __init__(self, text: str):
+        self._text = text
+        self._made: dict = {}
+
+    def _once(self, name: str, make):
+        if name not in self._made:
+            self._made[name] = make(self._text)
+        return self._made[name]
+
+    def has_id(self, ident: str) -> bool:
+        return _stands_alone(_level(ident), self._once("level", _level))
+
+    def has_name(self, name: str) -> bool:
+        return _stands_alone(" ".join(_level(name).split()),
+                             self._once("spaced", lambda text: " ".join(_level(text).split())))
+
+    def states(self, value: Value) -> bool:
+        """Whether the text states this value. A date without a year states that day of any year."""
+        if value.kind == "amount":
+            return value.value in self._once("amounts", amounts_in)
+        if value.kind == "date":
+            wanted = date.fromisoformat(str(value.value))
+            found = self._once("dates", dates_in)
+            return any((year, wanted.month, wanted.day) in found for year in (wanted.year, None))
+        if value.kind == "id":
+            return self.has_id(str(value.value))
+        if value.kind == "name":
+            return self.has_name(str(value.value))
+        raise ValueError("unknown kind of value: {!r}".format(value.kind))
 
 
 def states(text: str, value: Value) -> bool:
     """Whether the text states this value. A date without a year states that day of any year."""
-    if value.kind == "amount":
-        return value.value in amounts_in(text)
-    if value.kind == "date":
-        wanted = date.fromisoformat(str(value.value))
-        found = dates_in(text)
-        return any((year, wanted.month, wanted.day) in found for year in (wanted.year, None))
-    if value.kind == "id":
-        return has_id(text, str(value.value))
-    if value.kind == "name":
-        return has_name(text, str(value.value))
-    raise ValueError("unknown kind of value: {!r}".format(value.kind))
+    return Read(text).states(value)

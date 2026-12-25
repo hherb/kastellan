@@ -65,6 +65,22 @@ class IntervalTest(Case):
         self.assertRegex(text, r"\| mail \| 3 \| 3 \| 2 \| 0 \| 0 \| 0 \| 1 \| 0\.5 \| -?[0-9.]+ to 1\.0 \|")
         self.assertRegex(text, r"\| overall \| 12 \| 12 \| 11 \| 0 \| 0 \| 0 \| 1 \| 0\.875 \| [0-9.]+ to 1\.0 \|")
 
+    def test_each_skills_interval_is_drawn_under_the_skills_own_name(self):
+        """Two skills with the same points are not given the same resamples: the draws are named
+        for the report and the skill."""
+        points = [1, 0, 1, 1, 0, -0.5, 0.5, 1, 0, 0, 1, -0.5, 1]
+        lines = [{"skill": skill, "points": p, "verdict": "right"} for skill in ("mail", "web") for p in points]
+        skills, overall, _ = report.summarise(lines, {"mail": 13, "web": 13}, "r")
+        for skill in ("mail", "web"):
+            self.assertEqual(skills[skill]["interval"], list(stats.interval([points], "r/" + skill)))
+        self.assertNotEqual(skills["mail"]["interval"], skills["web"]["interval"])
+        self.assertEqual(overall["interval"], list(stats.interval([points, points], "r/overall")))
+
+    def test_ten_scored_questions_of_a_skill_are_enough_and_nine_are_few(self):
+        self.assertEqual(report._ENOUGH, 10)
+        self.assertFalse(report._few({"mail": {"scored": 10}, "web": {"scored": 0}}))
+        self.assertTrue(report._few({"mail": {"scored": 10}, "web": {"scored": 9}}))
+
     def test_a_report_of_few_questions_says_that_its_intervals_say_little(self):
         made = self.made()
         self.assertIn(report.FEW, made["notices"])

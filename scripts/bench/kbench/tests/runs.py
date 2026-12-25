@@ -12,7 +12,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest import mock
 
-from kbench import instance, lifecycle, runner, web
+from kbench import instance, lifecycle, runner, web, world
 from kbench.asking import Context, ask_one
 from kbench.families import Key, Question, Value
 
@@ -212,10 +212,14 @@ class RunCase(Case):
         self.memory_lines = len(lines)
         return self.memory_digest
 
-    def write_manifest(self, digest):
-        (self.world / "manifest.json").write_text(json.dumps({
+    def write_manifest(self, digest, seed="of the name"):
+        """The world's manifest. It states the seed its directory is named for, unless another is given
+        (None: it states none)."""
+        stated = world.seed_of(self.world.name) if seed == "of the name" else seed
+        (self.world / "manifest.json").write_text(json.dumps(dict({
             "generator_version": 6, "memory_lines": self.memory_lines,
-            "sha256": {"questions.json": digest, "memory/l1.json": self.memory_digest}}))
+            "sha256": {"questions.json": digest, "memory/l1.json": self.memory_digest}},
+            **({} if stated is None else {"seed": stated}))))
 
     def write_instance(self, **changes):
         self.found.update(changes)
@@ -231,6 +235,7 @@ class RunCase(Case):
     def move_world(self, name):
         """Give the world and the instance another name, and so another seed."""
         self.world = self.world.rename(self.p.worlds / name)
+        self.write_manifest(self.digest)
         self.write_instance(world_key=name, world_dir=str(self.world))
 
     def with_web(self, more=()):

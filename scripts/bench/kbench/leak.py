@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple, Sequence
 
 from . import world
-from .normalise import has_name, states
+from .normalise import Read
 
 # So many words in a row of a question or a memory line are no chance. Fewer are: "the name of the".
 WORDS = 6
@@ -106,10 +106,25 @@ def kinds(text: str, found: Strings) -> list:
     What a prompt says as an example (`EXAMPLES`) does not count.
     """
     pieces = _around_examples(text)
+    # Each piece is read once for all the values and names (`normalise.Read`), not once for each.
+    read = [Read(piece) for piece in pieces]
     held = [any(found.phrases.intersection(_runs(piece)) for piece in pieces),
-            any(states(piece, value) for piece in pieces for value in found.values),
-            any(has_name(piece, name) for piece in pieces for name in found.names)]
+            any(piece.states(value) for piece in read for value in found.values),
+            any(piece.has_name(name) for piece in read for name in found.names)]
     return [kind for kind, has in zip(KINDS, held) if has]
+
+
+def _texts(data: bytes) -> list:
+    """A file's bytes as text, in each way a prompt file may have been written.
+
+    UTF-8 first, with whatever is no UTF-8 replaced. UTF-16 puts a NUL beside every plain letter, so
+    read as UTF-8 no word of such a file is found; a file with a NUL in it is therefore read as
+    UTF-16 as well, in both byte orders (with or without the mark that says which).
+    """
+    texts = [data.decode("utf-8", errors="replace")]
+    if b"\x00" in data:
+        texts += [data.decode(encoding, errors="replace") for encoding in ("utf-16-le", "utf-16-be")]
+    return texts
 
 
 def check(directories: Sequence[Path], world_dir: Path) -> list:
@@ -117,9 +132,13 @@ def check(directories: Sequence[Path], world_dir: Path) -> list:
 
     A directory that is not there is passed over: an instance need not have seeds. A file is read as
     text whatever its bytes are, so that one that is no text neither stops the check nor hides a
-    string that stands in it.
+    string that stands in it; one written as UTF-16 is read as that too (`_texts`). A kind is named
+    once a file, whichever reading found it.
     """
     found = strings(world_dir)
     files = sorted(path for directory in directories for path in Path(directory).rglob("*") if path.is_file())
-    return [(path, kind) for path in files
-            for kind in kinds(path.read_bytes().decode("utf-8", errors="replace"), found)]
+    out = []
+    for path in files:
+        held = {kind for text in _texts(path.read_bytes()) for kind in kinds(text, found)}
+        out += [(path, kind) for kind in KINDS if kind in held]
+    return out

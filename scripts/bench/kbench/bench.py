@@ -69,9 +69,18 @@ def _resolved(args) -> tuple:
         runs = instance.runs_dir(os.environ)
         if directory.parent != runs.resolve():  # the runs are named in the file, and looked for beside it
             raise lifecycle.Refused("the campaign {} is not in the results directory {}".format(directory, runs))
+        missing = [name for name in campaign.BEGUN if name not in described]
+        if missing:
+            raise lifecycle.Refused("the campaign {} does not say its {}, so it cannot be gone on with".format(
+                directory, ", ".join(missing)))
+        described["runs"] = described.get("runs") or {}
         args.seeds, args.size, args.split = list(described["seeds"]), described["size"], described["split"]
         args.skill, args.purpose, args.mail_size = described["skills"], described["purpose"], described["mail_size"]
-        args.anchor = date.fromisoformat(described["anchor"])
+        try:
+            args.anchor = date.fromisoformat(described["anchor"])
+        except (TypeError, ValueError):
+            raise lifecycle.Refused("the campaign {} names no day as its anchor, so its worlds cannot be "
+                                    "told".format(directory)) from None
         if args.hours is None:
             args.hours = described.get("hours")
         # One model a campaign: the one its first whole run was asked of, as that run recorded it (the
@@ -173,6 +182,16 @@ def _to_ask(directory: Path, described: dict) -> list:
     return found
 
 
+def _seconds(described: dict) -> dict:
+    """The seconds each world of a campaign took so far, by its seed as the file names it; none for a
+    campaign from before they were kept, and nothing that is not a number of seconds."""
+    found = described.get("seconds")
+    if not isinstance(found, dict):
+        return {}
+    return {seed: float(took) for seed, took in found.items()
+            if isinstance(took, (int, float)) and not isinstance(took, bool) and took >= 0}
+
+
 def _several(args, directory: Optional[Path], described: Optional[dict], generate, up, run, score, say,
              complain) -> int:
     """A campaign: new (`directory` is None) or gone on with. Returns the exit code."""
@@ -184,7 +203,8 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
             "seeds": args.seeds, "anchor": args.anchor.isoformat(), "mail_size": args.mail_size,
             "purpose": args.purpose, "live_mode": args.live_mode, "hours": args.hours,
             "model": args.model,  # as it was given; None is the model the settings name
-            "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": {}, "not_run": {}}
+            "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": {}, "not_run": {},
+            "seconds": {}}
     todo = _to_ask(directory, described)
     for seed, resume_dir in todo:
         args.seed = seed
@@ -199,7 +219,11 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
     say(str(directory))
     go_on = "`kbench bench --campaign {}` goes on with it".format(directory)
 
-    started, longest, problems = _now(), 0.0, []
+    # How long each world took to ask, by its seed, over every time the campaign was gone on with. It
+    # is the pace: without it a campaign that goes on would take the short rest of a run that was cut
+    # short for the time a world takes, and begin a whole world however few hours are left.
+    seconds = described["seconds"] = dict(_seconds(described))
+    started, longest, problems = _now(), max(seconds.values(), default=0.0), []
     # Every world is held against one whole run of the campaign, so that a changed prompt, tool or
     # setting refuses the world before its first question and not the report after the last.
     alike = _first_whole(directory, described)
@@ -221,16 +245,23 @@ def _several(args, directory: Optional[Path], described: Optional[dict], generat
             campaign.write(directory, described)
             args.seed, args.resume, args.into = seed, resume_dir is not None, into
             args.alike = alike
-            problems = _up_run_down(args, up, run, say, complain)
+            try:
+                problems = _up_run_down(args, up, run, say, complain)
+            finally:  # also for a run that failed: what it took so far is part of its world's time
+                seconds[str(seed)] = round(seconds.get(str(seed), 0.0) + _now() - began, 1)
             if alike is None and campaign.whole(into):
                 alike = into
-            longest = max(longest, _now() - began)
+            longest = max(longest, seconds[str(seed)])
             if problems:
                 complain("kbench bench: the instance did not stop cleanly, so no other world is begun. "
                          "{}".format(go_on))
                 break
     except BaseException:
         complain("kbench bench: the campaign was cut short. {}".format(go_on))
+        try:
+            campaign.write(directory, described)  # the times so far; the error that cut it short stands
+        except OSError:
+            pass
         raise
     campaign.write(directory, described)
     args.run_dir = directory

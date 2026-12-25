@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
+from unittest import mock
 
 from kbench import __main__, campaign, report, stats
 from kbench.families import Key, Question, Value
@@ -289,6 +290,42 @@ class ReportTest(Case):
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(__main__.main(["score", str(self.runs / self.names[201])]), 0)
         self.assertIn("# kbench run " + self.names[201], out.getvalue())
+
+    def test_score_without_a_directory_reports_the_campaign_of_the_newest_run(self):
+        """After a campaign the newest directory with a run is its last world's, and the report that was
+        asked for is the campaign's (issue 1106). A run that no campaign names is reported as itself."""
+        def score():
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"KBENCH_RUNS": str(self.runs)}), redirect_stdout(out), \
+                    redirect_stderr(err):
+                self.assertEqual(__main__.main(["score"]), 0, err.getvalue())
+            return out.getvalue()
+
+        self.assertIn("# kbench campaign " + self.dir.name, score())
+        # A campaign file that cannot be read names no run, and stops nothing.
+        (self.runs / "20261222T020000-all-c2").mkdir()
+        (self.runs / "20261222T020000-all-c2" / campaign.FILE).write_text("{")
+        self.assertIn("# kbench campaign " + self.dir.name, score())
+        # Of two campaigns that name the run (one gone on with under a copy, say), the newer is meant.
+        older = self.runs / "20261221T010000-all-c2"
+        older.mkdir()
+        campaign.write(older, campaign.read(self.dir))
+        self.assertIn("# kbench campaign " + self.dir.name, score())
+        alone = self.run_of(303)  # newer than both, and in no campaign's file
+        self.assertIn("# kbench run " + alone.name, score())
+
+    def test_a_campaign_file_that_does_not_say_what_was_asked_is_refused_in_words(self):
+        """`{}` ended in a KeyError and a traceback (issue 1106)."""
+        for text in ("{}", '{"size": "all"}', '{"seeds": [201]}', '{"size": "all", "seeds": ["201"]}',
+                     '{"size": 3, "seeds": [201]}', '{"size": "all", "seeds": [true]}'):
+            (self.dir / campaign.FILE).write_text(text)
+            with self.assertRaisesRegex(report.NoRun, "does not say what was to be asked"):
+                campaign.report(self.dir)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(__main__.main(["score", str(self.dir)]), 2, text)
+            self.assertIn("kbench score: ", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
 
     def test_a_campaign_without_one_run_has_no_number_and_says_so(self):
         self.names.clear()

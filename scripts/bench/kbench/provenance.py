@@ -121,17 +121,23 @@ def model_digest(url: Optional[str], model: str, get=http_get) -> Optional[str]:
     `url` is the address the daemon is given for the model (`KASTELLAN_LLM_LOCAL_URL`, ending in
     `/v1`); the list is asked of the same server at `/api/tags`. No address, an address that holds
     a credential, a server that does not answer in time or answers something else, a tag that is
-    not listed: None. Nothing here stops a run.
+    not listed: None. A name without a tag is looked for as `<name>:latest` too. Nothing here stops
+    a run.
     """
     try:
         parts = urlsplit(url or "")
         if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
             return None
         listed = get("{}://{}/api/tags".format(parts.scheme, parts.netloc))
-        for entry in listed["models"]:
-            if isinstance(entry, dict) and model in (entry.get("name"), entry.get("model")):
-                found = entry.get("digest")
-                return found if isinstance(found, str) else None
+        # The name as it stands first. Ollama takes a name without a tag for `<name>:latest` and
+        # lists it under that alone; the tag is what follows a colon in the last part of the name
+        # (a colon before a `/` is a registry's port).
+        names = [model] + ([model + ":latest"] if model and ":" not in model.rsplit("/", 1)[-1] else [])
+        for name in names:
+            for entry in listed["models"]:
+                if isinstance(entry, dict) and name in (entry.get("name"), entry.get("model")):
+                    found = entry.get("digest")
+                    return found if isinstance(found, str) else None
     except Exception:  # whatever a server that is no Ollama does; the digest is a plus, never a gate
         return None
     return None

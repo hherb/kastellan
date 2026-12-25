@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from kbench import provenance
 
@@ -84,7 +85,18 @@ class ModelDigestTest(unittest.TestCase):
         self.assertEqual(self.asked, ["https://models.example.com:8443/api/tags"])
 
     def test_a_tag_the_server_does_not_list_has_no_digest(self):
-        self.assertIsNone(self.ask("http://127.0.0.1:11434/v1", "muse"))
+        for tag in ("other", "muse:7b", "muse:", "muse:latest:latest", ""):
+            self.assertIsNone(self.ask("http://127.0.0.1:11434/v1", tag), tag)
+
+    def test_a_name_without_a_tag_is_the_one_ollama_lists_as_latest(self):
+        """Ollama takes `muse` for `muse:latest` and lists it under the longer name only, so the report
+        said that there was no digest (issue 1106). A colon in a registry's port is no tag."""
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "muse"), "3f2693b5")
+        listed = {"models": [{"name": "registry.example:5000/team/muse:latest", "digest": "9a"}]}
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "registry.example:5000/team/muse", listed), "9a")
+        # A name that is listed as it stands is taken as it stands, before any other.
+        both = {"models": [{"name": "muse:latest", "digest": "late"}, {"name": "muse", "digest": "bare"}]}
+        self.assertEqual(self.ask("http://127.0.0.1:11434/v1", "muse", both), "bare")
 
     def test_a_server_that_is_not_such_a_one_gives_none_and_stops_nothing(self):
         for answer in (OSError("refused"), ValueError("no JSON"), TimeoutError(), [], {"models": "x"}, {"data": []},
@@ -96,6 +108,43 @@ class ModelDigestTest(unittest.TestCase):
         for url in (None, "", "http://user:secret@127.0.0.1:11434/v1", "not an address", "ftp://127.0.0.1/v1"):
             self.assertIsNone(self.ask(url), url)
             self.assertEqual(self.asked, [], url)
+
+    def test_an_answer_that_is_no_200_is_no_list_though_it_is_json(self):
+        """An error page of a server may be JSON too, and may even have a list of `models`."""
+        class Answer:
+            def __init__(self, status):
+                self.status = status
+
+            def read(self, most):
+                return json.dumps(TAGS).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                return False
+
+        class Connection:
+            status = 200
+
+            def __init__(self, host, port, timeout):
+                self.asked = (host, port)
+
+            def request(self, method, path, headers):
+                self.path = path
+
+            def getresponse(self):
+                return Answer(Connection.status)
+
+            def close(self):
+                pass
+
+        with mock.patch.object(provenance.http.client, "HTTPConnection", Connection):
+            self.assertEqual(provenance.http_get("http://127.0.0.1:11434/api/tags"), TAGS)
+            for status in (404, 500, 204, 301):
+                Connection.status = status
+                with self.assertRaisesRegex(ValueError, "answered {}".format(status)):
+                    provenance.http_get("http://127.0.0.1:11434/api/tags")
 
     def test_the_answer_is_read_as_json_and_only_so_much_of_it(self):
         self.assertEqual(provenance._parsed(json.dumps(TAGS).encode()), TAGS)

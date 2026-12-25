@@ -77,7 +77,7 @@ Run them as `scripts/bench/kbench/kbench <command>`. In the order an operator us
 | `precheck` | Sends six recorded requests to the model and checks that the daemon would accept the replies. One to two minutes. Starts nothing. |
 | `up --seed N --beside-live` | Starts the benchmark instance with that world's mailbox and web. The memory lines are not loaded here: `run` writes them before each question. About nine minutes for a new world of 5 000 messages (the mail is embedded on the CPU), a few seconds afterwards. |
 | `run --size quick` | Asks the questions, one at a time. `quick` is three questions of each skill (twelve), `all` is every question of the split. |
-| `score [DIR]` | Writes `report.md` and `report.json` into the directory of a run or of a campaign (default: the newest run) and prints the report. Needs no running instance. |
+| `score [DIR]` | Writes `report.md` and `report.json` into the directory of a run or of a campaign and prints the report. Without `DIR` it takes the newest run, or the campaign that run belongs to. Needs no running instance. |
 | `compare DIR DIR` | Holds two saved reports against each other: the difference of each skill's mean points, its interval, and which of the two is better or that they cannot be told apart. |
 | `down` | Stops the instance, and restores the live core if kbench stopped it. |
 | `status` | Says what runs. Changes nothing. |
@@ -114,7 +114,9 @@ about an hour beside the live agent, plus about ten minutes for a new world's ma
   the report, which stays valid (for `full`: while two worlds were asked).
 - A campaign stops at the first world whose run fails or whose instance did not stop cleanly.
   `bench --campaign DIR --beside-live` (or `--stop-live`) goes on with it: whole runs are skipped, a broken one is
-  resumed, the rest are asked, and the hours start anew. It takes no `--seed`, `--size`, `--split`, `--skill`,
+  resumed, the rest are asked, and the hours start anew. The pace does not: `campaign.json` keeps how long each world
+  took (`seconds`), so the short rest of a broken run is not taken for the time a world takes. The first world that
+  is left is always begun. It takes no `--seed`, `--size`, `--split`, `--skill`,
   `--anchor`, `--mail-size` or `--purpose`: those are the campaign's. So is the model: the one its first whole run
   was asked of, and another `--model` is refused.
 - **A campaign's report is valid only if every one of its runs is**, and if all were asked with the same model (tag
@@ -240,7 +242,8 @@ scripts/bench/kbench/kbench realism --questions FILE
 ```
 
 The file holds one question a line; blank lines and lines that begin with `#` are passed over. It must be readable
-by you alone (`chmod 600`) and belongs in no repository: the questions are about your own mail.
+by you alone (`chmod 600`) and belongs in no repository: the questions are about your own mail. A question may not
+begin with `--`, which `ask` reads as a flag: such a file is refused, with the number of the line and not its words.
 
 **This is the one command that reaches the live agent.** What it does there, and no more:
 
@@ -256,8 +259,12 @@ by you alone (`chmod 600`) and belongs in no repository: the questions are about
 - **Each question is a task of your live agent like any other**: it is in its audit log, it uses its tools and its
   model, and what the agent learns from it stays in its memory.
 - It changes no setting and stops, starts and reads nothing. It refuses while a benchmark instance is up (the two
-  would share the model) and when the live core does not run.
-- An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task.
+  would share the model), while an `up` or a `down` is at work, and when the live core does not run. While it asks,
+  `up` and `down` are refused in turn: all three hold one lock.
+- An `ask` that has not ended after twenty minutes is interrupted, on which it cancels its task. The task is then
+  cancelled once more with `kastellan-cli tasks cancel`, for an `ask` that had to be killed and cancelled nothing.
+- **While a question is asked, every user of the machine can read it in the process list** (`ps`): it is an
+  argument of `kastellan-cli ask`, as it is when you type it. Do not run this on a machine you share.
 
 The questions and the answers go to `~/.local/state/kastellan/bench/realism-<UTC time>/` (mode 0700): `answers.md`
 with each question, its answer and an empty `Grade:` line, and `realism.json` with the times, exit statuses, task
