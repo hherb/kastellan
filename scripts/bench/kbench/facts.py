@@ -145,6 +145,11 @@ class Booking:
     reminders: tuple[date, ...]
     resent_with: Optional[str]  # an invoice number
 
+    @property
+    def starts(self) -> date:
+        """The day its first leg departs."""
+        return self.legs[0].depart.date()
+
 
 @dataclass(frozen=True)
 class Graph:

@@ -1,11 +1,14 @@
 """What the agent is told to remember in a world: the facts, and the lines that state them."""
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
+from unittest import mock
 
-from kbench import memfacts, pdf, web, webfiller, world
+from kbench import facts, filler, memfacts, pdf, shadow, web, webfacts, webfiller, world
 from kbench.facts import BOOKING_SHAPE, INVOICE_SHAPE
 from kbench.normalise import references, shaped, states
 from kbench.webfacts import PERMIT_SHAPE
@@ -37,9 +40,9 @@ class FactsTest(unittest.TestCase):
             graph, _, _, _, _ = built(seed)
             found = memory(seed)
             noise = [o for o in graph.orgs if o.kind == "noise"]
-            members = [m.org for m in found.memberships] + [found.without_membership]
+            members = [m.org for m in found.memberships] + [found.without_membership, found.renumbered.org]
             self.assertEqual(len(found.memberships), 3, seed)
-            self.assertEqual(len(set(members)), 4, seed)
+            self.assertEqual(len(set(members)), 5, seed)
             self.assertTrue(all(org in noise for org in members), seed)
             self.assertEqual([a.phrase for a in found.aliases], list(memfacts.PHRASES), seed)
             self.assertEqual(len({a.org for a in found.aliases}), 3, seed)
@@ -101,17 +104,82 @@ class FactsTest(unittest.TestCase):
             memfacts.build(graph, disputed, 0)
 
 
+class MoreFactsTest(unittest.TestCase):
+    """What generator version 7 added: a discount at each supplier the user has a word for, and one
+    membership number that was replaced."""
+
+    def test_each_aliased_supplier_gives_a_discount_and_the_three_differ(self):
+        for seed in SEEDS:
+            found = memory(seed)
+            self.assertEqual([d.org for d in found.discounts], [a.org for a in found.aliases], seed)
+            rates = [d.percent for d in found.discounts]
+            self.assertEqual(len(set(rates)), 3, seed)
+            self.assertLessEqual(set(rates), set(memfacts.RATES), seed)
+        self.assertEqual(memfacts.RATES, (10, 20, 25, 40))
+        seen = {d.percent for seed in SEEDS for d in memory(seed).discounts}
+        self.assertEqual(seen, set(memfacts.RATES))
+
+    def test_the_replaced_number_and_its_successor_are_of_the_form_and_no_ones_else(self):
+        for seed in SEEDS:
+            found = memory(seed)
+            old, new = found.renumbered.old, found.renumbered.new
+            taken = {m.number for m in found.memberships}
+            self.assertEqual(len(taken | {old, new}), 5, seed)
+            for number in (old, new):
+                self.assertEqual(shaped(number, memfacts.MEMBERSHIP_SHAPE), {number}, seed)
+
+    def test_a_number_that_a_membership_has_is_drawn_again_for_the_replaced_pair(self):
+        # By chance that is one draw in millions, so the numbers are dealt here: the three of the
+        # memberships, then one of those again, then a new one twice, then another new one.
+        dealt = iter(["AAA-1111", "BBB-2222", "CCC-3333", "BBB-2222", "DDD-4444", "DDD-4444", "EEE-5555"])
+        graph, _, found, _, _ = built(11)
+        with mock.patch.object(memfacts.facts, "_code", lambda stream, shape: next(dealt)):
+            found = memfacts.build(graph, found, 0)
+        self.assertEqual([m.number for m in found.memberships], ["AAA-1111", "BBB-2222", "CCC-3333"])
+        self.assertEqual((found.renumbered.old, found.renumbered.new), ("DDD-4444", "EEE-5555"))
+
+    def test_the_first_four_organisations_are_who_they_were_before_there_was_a_fifth(self):
+        # The shuffle of the newsletter senders is cut one later, so nothing before the cut moved.
+        for seed in SEEDS:
+            graph, _, _, _, _ = built(seed)
+            found = memory(seed)
+            noise = [o for o in graph.orgs if o.kind == "noise"]
+            first = memfacts.Stream(graph.seed, "memory.memberships#0").shuffle(noise)[:5]
+            self.assertEqual([m.org for m in found.memberships] + [found.without_membership, found.renumbered.org],
+                             first, seed)
+
+    def test_another_attempt_gives_other_discounts_or_numbers(self):
+        changed = sum((memory(seed).discounts, memory(seed).renumbered)
+                      != (memory(seed, attempt=1).discounts, memory(seed, attempt=1).renumbered) for seed in SEEDS)
+        self.assertEqual(changed, len(SEEDS))
+
+
 class LinesTest(unittest.TestCase):
-    def test_the_eight_lines_in_their_order(self):
+    def test_the_thirteen_lines_in_their_order(self):
         found = memory(11)
         lines = memfacts.lines(found)
-        m, a = found.memberships, found.aliases
+        m, a, r = found.memberships, found.aliases, found.renumbered
         self.assertEqual(lines, tuple(
             ["The user's membership number at {} is {}.".format(x.org.name, x.number) for x in m]
             + ["The user calls {} {}.".format(x.org.name, x.phrase) for x in a]
             + ["The user's home time zone is {} all year round, without daylight saving.".format(
                 memfacts.zone_name(found.zone_hours)),
-               "{} keeps its price list at {{{{BASE}}}}/{}.".format(found.dead_link.org.name, found.dead_link.path)]))
+               "{} keeps its price list at {{{{BASE}}}}/{}.".format(found.dead_link.org.name, found.dead_link.path)]
+            + ["{} gives the user {} % off its list prices, but only when the user asks for the discount."
+               .format(x.org.name, x.percent) for x in found.discounts]
+            + ["The user's membership number at {} is {}.".format(r.org.name, r.old),
+               "{} has renumbered its members: the user's number there is now {}, and {} is no longer valid."
+               .format(r.org.name, r.new, r.old)]))
+
+    def test_the_first_eight_lines_are_those_a_memory_had_before(self):
+        # A question of version 6 names its line by its place ("l1:3"); the five new lines stand behind.
+        for seed in SEEDS:
+            found = memory(seed)
+            lines, ids = memfacts.lines(found), memfacts.line_ids(found)
+            self.assertEqual(sum("renumbered" in line or "% off" in line for line in lines[:8]), 0, seed)
+            self.assertEqual(ids["dead_link"], "l1:7", seed)
+            self.assertEqual([ids["discount:" + d.org.key] for d in found.discounts], ["l1:8", "l1:9", "l1:10"])
+            self.assertEqual((ids["membership_old"], ids["renumbered"]), ("l1:11", "l1:12"), seed)
 
     def test_a_zone_is_named_by_its_hours_from_utc(self):
         self.assertEqual([memfacts.zone_name(h) for h in (8, 10, -5)], ["UTC+8", "UTC+10", "UTC-5"])
@@ -119,13 +187,14 @@ class LinesTest(unittest.TestCase):
     def test_every_line_is_one_the_daemon_takes_and_all_fit_half_of_the_prompts_slice(self):
         for seed in SEEDS:
             lines = memfacts.lines(memory(seed))
-            self.assertEqual(len(lines), 8, seed)
+            self.assertEqual(len(lines), 13, seed)
             self.assertLessEqual(len(lines), memfacts.MAX_LINES)
             self.assertLessEqual(sum(len(line.encode("utf-8")) for line in lines), memfacts.MAX_BYTES, seed)
             for line in lines:
                 self.assertTrue(line.isascii() and line.isprintable() and line == line.strip(), (seed, line))
-                self.assertLessEqual(len(line), memfacts.MAX_LINE_BYTES)
-            self.assertEqual([web.URL in line for line in lines], [False] * 7 + [True], seed)
+                # Well under the daemon's 512 bytes, with the longest address a line can come to hold.
+                self.assertLess(len(line.replace(web.URL, web.LONGEST_BASE)), 128, (seed, line))
+            self.assertEqual([web.URL in line for line in lines], [False] * 7 + [True] + [False] * 5, seed)
 
     def test_the_limits_are_within_the_daemons(self):
         # `L1_MAX_BODY_BYTES` is 512; the prompt's slice is 32 rows and 4096 bytes (`tests/test_mirrors.py`).
@@ -137,7 +206,7 @@ class LinesTest(unittest.TestCase):
         for seed in SEEDS:
             found = memory(seed)
             lines, ids = memfacts.lines(found), memfacts.line_ids(found)
-            self.assertEqual(sorted(ids.values(), key=lambda i: int(i[3:])), ["l1:{}".format(n) for n in range(8)])
+            self.assertEqual(sorted(ids.values(), key=lambda i: int(i[3:])), ["l1:{}".format(n) for n in range(13)])
             for member in found.memberships:
                 self.assertIn(member.number, lines[int(ids["membership:" + member.org.key][3:])])
             for alias in found.aliases:
@@ -160,6 +229,39 @@ class LinesTest(unittest.TestCase):
                     memfacts.lines(renamed(name))
                 self.assertIn("line 1", str(refused.exception))
 
+    def test_a_line_is_measured_with_the_longest_address_its_page_can_have(self):
+        # `l1.restore` puts the web server's address where the line has `web.URL`, which makes the line
+        # longer than it is here (issue 1102, item 8).
+        found = memory(11)
+        org = found.dead_link.org
+        line = next(line for line in memfacts.lines(found) if web.URL in line)
+        room = memfacts.MAX_LINE_BYTES - len(line)
+
+        def named(extra: int) -> memfacts.Memory:
+            return replace(found, dead_link=replace(found.dead_link, org=replace(org, name=org.name + "x" * extra)))
+
+        grown = len(web.LONGEST_BASE) - len(web.URL)
+        self.assertGreater(grown, 0)
+        memfacts.lines(named(room - grown))
+        with self.assertRaises(ValueError):
+            memfacts.lines(named(room - grown + 1))
+
+    def test_all_the_lines_together_are_measured_with_that_address_as_well(self):
+        # Three names are made longer until the lines fill what there is room for, to the byte.
+        found = memory(11)
+        grown = len(web.LONGEST_BASE) - len(web.URL)
+        room = memfacts.MAX_BYTES - sum(len(line) for line in memfacts.lines(found)) - grown
+
+        def named(extra: int) -> memfacts.Memory:
+            shares = [extra // 3, extra // 3, extra - 2 * (extra // 3)]
+            return replace(found, memberships=tuple(
+                replace(m, org=replace(m.org, name=m.org.name + "x" * share))
+                for m, share in zip(found.memberships, shares)))
+
+        self.assertEqual(sum(len(line) for line in memfacts.lines(named(room))), memfacts.MAX_BYTES - grown)
+        with self.assertRaisesRegex(ValueError, "at most 16 lines of 2048 bytes fit"):
+            memfacts.lines(named(room + 1))
+
     def test_more_lines_than_fit_are_refused(self):
         found = memory(11)
         with self.assertRaises(ValueError):
@@ -168,6 +270,16 @@ class LinesTest(unittest.TestCase):
 
 class ApartTest(unittest.TestCase):
     """The memory and the rest of the world say nothing of each other's values."""
+
+    def test_no_word_the_user_has_for_a_supplier_is_in_any_template(self):
+        # A word that the filler mail or a page also holds would make one of the three names harder to
+        # search for than the others (issue 1102, item 7).
+        words = {word for phrase in memfacts.PHRASES for word in phrase.split()} - {"the"}
+        self.assertEqual(len(words), len(memfacts.PHRASES))
+        for module in (filler, shadow, web, webfiller, facts, webfacts):
+            source = Path(module.__file__).read_text(encoding="utf-8").lower()
+            for word in words:
+                self.assertIsNone(re.search(r"\b{}s?\b".format(word), source), (module.__name__, word))
 
     def test_no_line_states_a_value_of_a_mail_or_web_key(self):
         for seed in SEEDS:
@@ -186,8 +298,9 @@ class ApartTest(unittest.TestCase):
                                                                for line in pdf.text_lines(data)]))
             whole = "\n".join(texts)
             self.assertEqual(shaped(whole, memfacts.MEMBERSHIP_SHAPE), set(), seed)
-            for member in memory(seed).memberships:
-                self.assertNotIn(member.number, whole, seed)
+            found = memory(seed)
+            for number in [m.number for m in found.memberships] + [found.renumbered.old, found.renumbered.new]:
+                self.assertNotIn(number, whole, seed)
 
 
 if __name__ == "__main__":

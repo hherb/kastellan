@@ -7,13 +7,14 @@ import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from kbench import __main__, bench, campaign, instance, lifecycle, runner, world
+from kbench import GENERATOR_VERSION, __main__, bench, campaign, instance, lifecycle, runner, world
 from kbench.asking import RunError
 
 from .test_bench import BenchCase
 
 REAL_RUN = __main__._run
-WORLDS = {seed: "s{}-20261222-m50-g6".format(seed) for seed in (5, 6, 7)}
+# Named as `world.key_name` names them, so that `bench` finds each made already.
+WORLDS = {seed: "s{}-20261222-m50-g{}".format(seed, GENERATOR_VERSION) for seed in (5, 6, 7)}
 
 
 class CampaignCase(BenchCase):

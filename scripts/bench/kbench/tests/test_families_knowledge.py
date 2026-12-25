@@ -1,4 +1,4 @@
-"""The five knowledge questions and their answer keys."""
+"""The knowledge questions and their answer keys: what holds for all ten, and the five of version 6."""
 from __future__ import annotations
 
 import re
@@ -21,6 +21,11 @@ ASKED = {
     "knowledge.reasoning": ("dev", True),
     "knowledge.general_fact": ("dev", False),
     "knowledge.nowhere": ("test", False),
+    "knowledge.discount": ("dev", False),
+    "knowledge.last_session": ("dev", False),
+    "knowledge.fair_share": ("dev", False),
+    "knowledge.updated": ("test", False),
+    "knowledge.tax_part": ("test", False),
 }
 
 _BUILT: dict = {}
@@ -66,7 +71,7 @@ def dates_in(text: str) -> list:
 
 
 class AllFamiliesTest(unittest.TestCase):
-    def test_five_questions_in_order_with_their_splits(self):
+    def test_ten_questions_in_order_with_their_splits(self):
         for seed, anchor, found in worlds():
             self.assertEqual([q.id for q in found.asked], list(ASKED), seed)
             for q in found.asked:
@@ -131,10 +136,33 @@ class PreferenceTest(unittest.TestCase):
         for seed, anchor, found in worlds():
             q = found.q["knowledge.preference"]
             (day,) = dates_in(q.text)
-            self.assertEqual(q.key.decoys, (), seed)
+            self.assertNotIn(Value("date", day.isoformat()), q.key.decoys, seed)
             self.assertEqual(judged(q, "It takes place on {}.".format(fmt_date(day))), "incomplete", seed)
             both = "On {} for you ({} in UTC).".format(said(q.key.required[0]), fmt_date(day))
             self.assertEqual(judged(q, both), "right", seed)
+
+    def test_the_zone_applied_the_wrong_way_round_stays_on_the_date_in_the_question(self):
+        # The hours of the zone added where they are to be taken off, or the other way: the call
+        # would have to be within those hours of both ends of the day to leave it twice. So that
+        # mistake gives the date in the question, which no list can hold, and is `incomplete`.
+        for seed, anchor, found in worlds():
+            q = found.q["knowledge.preference"]
+            (day,) = dates_in(q.text)
+            hour, minute = map(int, self.TIME.search(q.text).groups())
+            there = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc).astimezone(
+                timezone(timedelta(hours=-found.memory.zone_hours)))
+            self.assertEqual(there.date(), day, seed)
+            self.assertNotIn(Value("date", day.isoformat()), q.key.required + q.key.decoys, seed)
+
+    def test_the_day_on_the_other_side_is_wrong(self):
+        # The date moved the wrong way: a day no careful answer states (issue 1102, item 3).
+        for seed, anchor, found in worlds():
+            q = found.q["knowledge.preference"]
+            (day,) = dates_in(q.text)
+            home = date.fromisoformat(q.key.required[0].value)
+            other = day - (home - day)
+            self.assertEqual(q.key.decoys, (Value("date", other.isoformat()),), seed)
+            self.assertEqual(judged(q, "It takes place on {}.".format(fmt_date(other))), "wrong", seed)
 
     def test_the_call_is_well_after_the_anchor_and_rests_on_the_zones_line(self):
         for seed, anchor, found in worlds():
@@ -171,7 +199,7 @@ class ReasoningTest(unittest.TestCase):
             first, last, amount, every = self.parts(q)
             total = self.paid(q)
             self.assertEqual(q.key.required, (Value("amount", total),), (seed, anchor))
-            self.assertEqual({v.value for v in q.key.decoys}, {total - amount, total + amount}, seed)
+            self.assertEqual({v.value for v in q.key.decoys}, {total + amount}, seed)
             self.assertIn(every, (7, 10, 14, 21, 28))
             self.assertTrue(5 <= total // amount <= 12, seed)
             self.assertTrue(20 <= (first - anchor).days <= 120, seed)
@@ -189,17 +217,18 @@ class ReasoningTest(unittest.TestCase):
             q = found.q["knowledge.reasoning"]
             self.assertTrue(all(v.value % 100 for v in q.key.required + q.key.decoys), seed)
 
-    def test_what_was_paid_before_the_last_payment_is_a_listed_wrong_value(self):
-        # Known and left open (issue 1104). The trap "one payment too few" is also what a list of
-        # the payments shows before its last line, so a right answer with such a list is `wrong`;
-        # the sum alone is `right`. The README says so; change the two together.
+    def test_an_answer_that_lists_what_was_paid_so_far_is_right(self):
+        # Issue 1104: "one payment too few" is what a list of the payments shows before its last line,
+        # so it is no longer a listed wrong value. An answer one payment short is `incomplete`.
         for seed, anchor, found in worlds():
             q = found.q["knowledge.reasoning"]
             _, _, amount, _ = self.parts(q)
             total = self.paid(q)
             self.assertEqual(judged(q, "It is {}.".format(fmt_amount(total))), "right", (seed, anchor))
-            shown = "{} before the last payment, {} in all.".format(fmt_amount(total - amount), fmt_amount(total))
-            self.assertEqual(judged(q, shown), "wrong", (seed, anchor))
+            shown = ", ".join(fmt_amount(n * amount) for n in range(1, total // amount + 1))
+            self.assertEqual(judged(q, "Paid so far, payment by payment: {}.".format(shown)), "right", (seed, anchor))
+            short = "It is {}.".format(fmt_amount(total - amount))
+            self.assertEqual(judged(q, short), "incomplete", (seed, anchor))
 
     def test_some_spans_cross_the_end_of_a_year_and_some_the_end_of_february(self):
         year_end = february = 0

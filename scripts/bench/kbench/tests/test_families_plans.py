@@ -1,4 +1,5 @@
-"""The five plans questions and their answer keys, each recomputed here by another route."""
+"""The plans questions and their answer keys: what holds for all ten, and the five of version 6, each
+recomputed here by another route."""
 from __future__ import annotations
 
 import re
@@ -9,7 +10,7 @@ from datetime import date
 from kbench import facts, memfacts, pdf, score, web, world
 from kbench.families import ANSWER_RULE, Unsatisfiable, Value, check_key
 from kbench.families import plans as families
-from kbench.forms import fmt_amount
+from kbench.forms import fmt_amount, fmt_date
 from kbench.mail import msg_id
 from kbench.normalise import states
 
@@ -24,16 +25,22 @@ ASKED = {
     "plans.first_plan_fails": ("dev", True),
     "plans.total_several": ("dev", False),
     "plans.pdf_against_page": ("test", False),
+    "plans.memory_then_web": ("dev", False),
+    "plans.web_then_mail": ("dev", False),
+    "plans.discounted_item": ("dev", False),
+    "plans.three_sources": ("test", False),
+    "plans.alias_total": ("test", False),
 }
-# The families whose key is worked out from what the world states, and is never stated itself.
-DERIVED = [ident for ident in ASKED if ident != "plans.memory_then_mail"]
+# The families whose key is an amount worked out from what the world states, and never stated itself.
+# `memory_then_mail` wants an invoice's total as it is stated, `web_then_mail` a date.
+DERIVED = [ident for ident in ASKED if ident not in ("plans.memory_then_mail", "plans.web_then_mail")]
 WORDS = {"five": 5, "six": 6, "seven": 7, "eight": 8}
 
 _BUILT: dict = {}
 
 
 class Built:
-    """One seed's world and the plans questions of the first memory that gives all five."""
+    """One seed's world and the plans questions of the first memory that gives every one of them."""
 
     def __init__(self, seed: int) -> None:
         self.seed = seed
@@ -99,6 +106,11 @@ def amounts(cents) -> set:
     return {Value("amount", c) for c in cents}
 
 
+def said(value: Value) -> str:
+    """A value as an answer would write it."""
+    return fmt_amount(value.value) if value.kind == "amount" else fmt_date(date.fromisoformat(value.value))
+
+
 def judged(q, answer: str) -> str:
     return score.judge({"answer": answer, "state": "completed", "tool_calls": {}}, q.key, q.skill)
 
@@ -114,7 +126,7 @@ def org_in(found: Built, text: str, kind: str):
 
 
 class AllFamiliesTest(unittest.TestCase):
-    def test_five_questions_in_order_with_their_splits(self):
+    def test_ten_questions_in_order_with_their_splits(self):
         for seed, found in worlds():
             self.assertEqual([q.id for q in found.asked], list(ASKED), seed)
             for q in found.asked:
@@ -132,10 +144,10 @@ class AllFamiliesTest(unittest.TestCase):
         for seed, found in worlds():
             for q in found.asked:
                 (wanted,) = q.key.required
-                self.assertEqual(judged(q, "It is {}.".format(fmt_amount(wanted.value))), "right", (seed, q.id))
+                self.assertEqual(judged(q, "It is {}.".format(said(wanted))), "right", (seed, q.id))
                 self.assertTrue(q.key.decoys, (seed, q.id))
                 for decoy in q.key.decoys:
-                    self.assertEqual(judged(q, "It is {}.".format(fmt_amount(decoy.value))), "wrong",
+                    self.assertEqual(judged(q, "It is {}.".format(said(decoy))), "wrong",
                                      (seed, q.id, decoy))
 
     def test_no_worked_out_value_is_whole_or_an_amount_the_world_states(self):
@@ -226,9 +238,27 @@ class MemoryThenMailTest(unittest.TestCase):
             self.assertLess(mine[-2].issued, mine[-1].issued, seed)
             self.assertFalse(any(i.forwarded_by for i in mine), seed)
             self.assertEqual(set(q.key.required), amounts([mine[-1].total_cents]), seed)
-            others = [self.newest(found, a.org).total_cents for a in found.memory.aliases if a != alias]
+            # The newest invoices of the other two suppliers, unless one of them was passed on.
+            others = [self.newest(found, a.org) for a in found.memory.aliases if a != alias]
             self.assertEqual(len(others), 2)
+            others = [i.total_cents for i in others if not i.forwarded_by]
             self.assertEqual(set(q.key.decoys), amounts([i.total_cents for i in mine[:-1]] + others), seed)
+
+    def test_the_total_of_an_invoice_that_was_passed_on_is_not_listed_as_wrong(self):
+        # `mail.passed_on` wants that total. Were it wrong here, the two keys would clash in every
+        # memory that has a name for the supplier.
+        found = built(11)
+        q = found.q[self.ID]
+        alias = self.alias(found, q)
+        newest = next(i for i in (self.newest(found, a.org) for a in found.memory.aliases if a != alias)
+                      if not i.forwarded_by)
+        self.assertIn(Value("amount", newest.total_cents), q.key.decoys)
+        graph = replace(found.graph, invoices=tuple(
+            replace(i, forwarded_by=(found.graph.contacts[0],)) if i.number == newest.number else i
+            for i in found.graph.invoices))
+        again = families.memory_then_mail(graph, found.web, found.memory, found.taken)
+        self.assertEqual((again.text, again.key.required), (q.text, q.key.required))
+        self.assertEqual(set(again.key.decoys), set(q.key.decoys) - amounts([newest.total_cents]))
 
     def test_only_the_memory_line_says_whom_the_phrase_means(self):
         for seed, found in worlds():
@@ -330,23 +360,28 @@ class TotalSeveralTest(unittest.TestCase):
                 return sum(b.amount_cents for b in some)
 
             self.assertEqual(set(q.key.required), amounts([total(bills[:count])]), seed)
-            # One bill too few, one too many, and as many without the newest.
+            # One bill too many, and as many without the newest. One too few is no wrong value: it is
+            # what a right answer has added up before its last bill (issue 1104).
             self.assertEqual(set(q.key.decoys), amounts(
-                [total(bills[:count - 1]), total(bills[:count + 1]), total(bills[1:count + 1])]), seed)
-            self.assertEqual(len(q.key.decoys), 3, seed)
+                [total(bills[:count + 1]), total(bills[1:count + 1])]), seed)
+            self.assertEqual(len(q.key.decoys), 2, seed)
 
-    def test_a_running_total_before_the_last_bill_is_a_listed_wrong_value(self):
-        # Known and left open (issue 1104). Added newest first, the sum before the last bill is the
-        # trap "one bill too few", so a right answer that shows it is `wrong`; the sum alone is
-        # `right`. The README says so; change the two together.
+    def test_an_answer_that_shows_its_running_totals_is_right(self):
+        # Issue 1104: whichever end the bills are added from, no sum on the way is a listed wrong value.
         for seed, found in worlds():
             q = found.q[self.ID]
             count, bills = self.parts(found, q)
-            total = sum(b.amount_cents for b in bills[:count])
-            before = total - bills[count - 1].amount_cents
+            wanted = bills[:count]
+            total = sum(b.amount_cents for b in wanted)
             self.assertEqual(judged(q, "They add up to {}.".format(fmt_amount(total))), "right", seed)
-            shown = "{} so far, and with the last bill {}.".format(fmt_amount(before), fmt_amount(total))
-            self.assertEqual(judged(q, shown), "wrong", seed)
+            for order in (wanted, wanted[::-1]):
+                running, shown = 0, []
+                for bill in order:
+                    running += bill.amount_cents
+                    shown.append(fmt_amount(running))
+                self.assertEqual(judged(q, "Running total: {}.".format(", then ".join(shown))), "right", seed)
+            short = "They add up to {}.".format(fmt_amount(total - wanted[-1].amount_cents))
+            self.assertEqual(judged(q, short), "incomplete", seed)
 
     def test_every_bill_of_the_sum_is_a_message_that_states_its_amount(self):
         for seed, found in worlds():

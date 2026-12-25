@@ -1,4 +1,6 @@
-"""The eight mail questions and their answer keys, each checked against the trap it must avoid."""
+"""The first eight mail questions and their answer keys, each checked against the trap it must avoid.
+
+The two that generator version 7 added are in `test_families_mail_more.py`."""
 from __future__ import annotations
 
 import re
@@ -6,7 +8,7 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 
-from kbench import facts, mail
+from kbench import facts, mail, score
 from kbench.families import ANSWER_RULE, ANY_REFERENCE, Key, Question, Unsatisfiable, Value, check_key
 from kbench.families import mail as families
 
@@ -16,7 +18,7 @@ MS = mail.render_world(G, 600)
 QS = {q.id: q for q in families.instantiate(G, MS)}
 
 IDS = ["mail.one_fact", "mail.newest_of_kind", "mail.list_since", "mail.read_pdf", "mail.newest_bookings",
-       "mail.currently_due", "mail.final_destination", "mail.no_answer"]
+       "mail.currently_due", "mail.final_destination", "mail.no_answer", "mail.paid", "mail.passed_on"]
 
 
 def by_number(graph, number):
@@ -67,6 +69,14 @@ def ask(graph, family):
     return next(q for q in questions if q.id == family)
 
 
+def starting_on(graph, day):
+    """The graph with its first booking's first leg moved onto this day."""
+    booking = graph.bookings[0]
+    leg = booking.legs[0]
+    moved = replace(leg, depart=leg.depart.replace(year=day.year, month=day.month, day=day.day))
+    return replace(graph, bookings=(replace(booking, legs=(moved,) + booking.legs[1:]),) + graph.bookings[1:])
+
+
 def with_invoices(graph, change):
     """The graph with every invoice passed through `change`."""
     return replace(graph, invoices=tuple(change(i) for i in graph.invoices))
@@ -83,7 +93,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual({q.id for q in QS.values() if q.quick},
                          {"mail.one_fact", "mail.newest_of_kind", "mail.currently_due"})
         self.assertEqual({q.id for q in QS.values() if q.split == "test"},
-                         {"mail.read_pdf", "mail.newest_bookings"})
+                         {"mail.read_pdf", "mail.newest_bookings", "mail.passed_on"})
         self.assertEqual({q.split for q in QS.values()}, {"dev", "test"})
 
     def test_every_question_is_its_sentence_and_then_the_answer_rule(self):
@@ -100,6 +110,8 @@ class ShapeTest(unittest.TestCase):
                                   r"and not paid yet\?",
             "mail.final_destination": r"Where does the trip booked under [A-Z]{2}\d-[A-Z]{3} end\?",
             "mail.no_answer": r"What is the booking reference for my trip to [^?]+\?",
+            "mail.paid": r"List the invoice numbers of the invoices I received that have since been paid\.",
+            "mail.passed_on": r"[A-Z][a-z]+ [A-Z][a-z]+ passed an invoice on to me\. What is its total\?",
         }
         self.assertEqual(list(sentences), IDS)
         for q in QS.values():
@@ -259,12 +271,38 @@ class KeyTest(unittest.TestCase):
         self.assertEqual(q.key.required, (Value("name", booking.legs[-1].dest),))
         on_trip = {p for leg in booking.legs for p in (leg.origin, leg.dest)}
         others = {b.legs[-1].dest for b in G.bookings if b != booking} - on_trip
-        # Where the first leg ends is what the subject says: the answer the question is there to provoke.
-        first = booking.legs[0].dest
-        self.assertIn(Value("name", first), q.key.decoys)
-        self.assertNotIn(Value("name", booking.legs[0].origin), q.key.decoys)
-        self.assertEqual(q.key.decoys, tuple(Value("name", p) for p in sorted(others | {first})))
+        # No stop of the trip itself is wrong: not where it began, and not where its first leg ends,
+        # though the subject says that and the question is there to provoke it.
+        self.assertFalse({Value("name", p) for p in on_trip} & set(q.key.decoys))
+        self.assertEqual(q.key.decoys, tuple(Value("name", p) for p in sorted(others)))
         self.assertEqual(q.evidence, (mail.msg_id("booking", booking.ref),))
+
+    def test_final_destination_takes_an_answer_that_names_the_last_leg_or_every_leg(self):
+        # A real run answered "... ends at Amberly Downs (Leg 2: Pennyquay to Amberly Downs, departing
+        # 7 January 2026 at 17:55)" (seed 11, 2026-12-24) and was `wrong` for the stop before the end.
+        asked_of = 0
+        for seed in range(1, 26):
+            graph = facts.build_graph(seed, ANCHOR)
+            try:
+                q = families.final_destination(graph)
+            except Unsatisfiable:
+                continue
+            asked_of += 1
+            booking = next(b for b in graph.bookings if b.ref == ref_in(q.text))
+            last, end = booking.legs[-1], booking.legs[-1].dest
+
+            def judged(answer):
+                return score.judge({"answer": answer, "state": "completed", "tool_calls": {}}, q.key, "mail")
+
+            self.assertEqual(judged("The trip booked under {} ends at {} (Leg {}: {} to {}, departing {}).".format(
+                booking.ref, end, len(booking.legs), last.origin, last.dest, mail.fmt_date(last.depart.date()))),
+                "right", seed)
+            every = ", then ".join("{} to {}".format(leg.origin, leg.dest) for leg in booking.legs)
+            self.assertEqual(judged("{}: it ends at {}.".format(every, end)), "right", seed)
+            # Where the first leg ends is no answer, and where another trip ends is a wrong one.
+            self.assertEqual(judged(booking.legs[0].dest + "."), "incomplete", seed)
+            self.assertEqual(judged(q.key.decoys[0].value + "."), "wrong", seed)
+        self.assertGreater(asked_of, 20)
 
     def test_final_destination_is_not_in_the_booking_subject(self):
         q = QS["mail.final_destination"]
@@ -280,7 +318,8 @@ class KeyTest(unittest.TestCase):
 
     def test_the_keys_made_of_identifiers_name_their_shapes(self):
         shapes = {"mail.list_since": (facts.INVOICE_SHAPE,), "mail.newest_bookings": (facts.BOOKING_SHAPE,),
-                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE, ANY_REFERENCE)}
+                  "mail.no_answer": (facts.BOOKING_SHAPE, facts.INVOICE_SHAPE, ANY_REFERENCE),
+                  "mail.paid": (facts.INVOICE_SHAPE,)}
         for q in QS.values():
             self.assertEqual(q.key.shapes, shapes.get(q.id, ()), q.id)
             if any(v.kind == "id" for v in q.key.required + q.key.items):
@@ -357,6 +396,36 @@ class UnsatisfiableTest(unittest.TestCase):
         for collides in (target.due, target.issued):
             with self.assertRaisesRegex(Unsatisfiable, "one_fact: no unpaid invoice"):
                 families.one_fact(graph(collides))
+
+    def test_one_fact_asks_about_another_invoice_when_a_booking_starts_on_a_day_of_its_key(self):
+        # `plans.web_then_mail` wants the day a booking starts and lists other such days as wrong.
+        # This question is fixed before that one is chosen, and with one operator to ask about no
+        # other choice there would mend a shared day: the world of that seed would not exist.
+        q = QS["mail.one_fact"]
+        for value in q.key.required + q.key.decoys:
+            graph = starting_on(G, date.fromisoformat(value.value))
+            again = families.one_fact(graph)
+            self.assertNotEqual(number_in(again.text), number_in(q.text), value)
+            starts = {b.starts.isoformat() for b in graph.bookings}
+            self.assertFalse(starts & set(values(again.key.required + again.key.decoys)), value)
+
+    def test_one_fact_stays_what_it_was_when_no_booking_starts_on_a_day_of_its_key(self):
+        # It is drawn as it was before it kept off these days, and drawn again only if need be: a
+        # booking that starts on another invoice's due day changes nothing.
+        q = QS["mail.one_fact"]
+        mine = set(values(q.key.required + q.key.decoys))
+        self.assertFalse({b.starts.isoformat() for b in G.bookings} & mine)
+        elsewhere = next(i.due for i in received(G) if i.due.isoformat() not in mine)
+        self.assertEqual(families.one_fact(starting_on(G, elsewhere)), q)
+
+    def test_one_fact_is_refused_when_a_booking_starts_on_a_day_of_every_key(self):
+        # One unpaid invoice and one other from its organisation; all else is paid.
+        target, other = next((a, b) for a in received(G) for b in received(G) if a.org == b.org and a != b)
+        graph = with_invoices(G, lambda inv: replace(inv, paid_on=None if inv.number == target.number else ANCHOR))
+        self.assertEqual(number_in(families.one_fact(graph).text), target.number)
+        for day in (target.due, other.due):
+            with self.assertRaisesRegex(Unsatisfiable, "one_fact: a booking starts on a day of every"):
+                families.one_fact(starting_on(graph, day))
 
     def test_a_tie_between_the_fifth_and_sixth_newest_booking(self):
         by_day = sorted(G.bookings, key=lambda b: b.booked_on)

@@ -112,6 +112,37 @@ class CheckTest(unittest.TestCase):
             leak.check([self.prompts], self.world)
 
 
+class ExamplesTest(unittest.TestCase):
+    """What the daemon's own prompts say that a world may say too, by chance (`leak.EXAMPLES`)."""
+
+    def setUp(self):
+        key = Key(required=(Value("date", "2026-11-01"),), decoys=(), items=())
+        self.found = leak.gather([Question("plans.one", "plans", "plans.f", "dev", False, SENTENCE, key, ())], [], {})
+        (self.example,) = leak.EXAMPLES
+
+    def test_the_planners_example_of_now_is_no_string_of_a_world(self):
+        # A booking of about one world in forty departs on the day of that example.
+        text = CLEAN + '\n    "now":          ' + self.example + "\n" + CLEAN
+        self.assertEqual(leak.kinds(text, self.found), [])
+
+    def test_the_same_day_anywhere_else_in_the_file_is_one(self):
+        for text in ("The trip starts on 1 November 2026.", '"now": "Sunday, 1 November 2026, 14:06 (AEDT, UTC+11:00)"',
+                     self.example + " and again on 2026-11-01"):
+            self.assertEqual(leak.kinds(CLEAN + "\n" + text, self.found), [VALUE], text)
+
+    def test_taking_the_example_out_joins_no_words_into_a_phrase(self):
+        found = leak.gather([Question("q", "mail", "f", "dev", True, "alpha beta gamma delta epsilon zeta?",
+                                      Key((), (), ()), ())], [], {})
+        self.assertEqual(leak.kinds("alpha beta gamma " + self.example + " delta epsilon zeta", found), [])
+        self.assertEqual(leak.kinds("alpha beta gamma delta epsilon zeta " + self.example, found), [WORDS])
+
+    def test_each_example_is_what_a_prompt_of_the_repository_says_once(self):
+        # An example that no prompt holds any more excuses nothing and is to be taken out of the list.
+        texts = [path.read_text() for path in sorted((lifecycle.REPO / "prompts").rglob("*")) if path.is_file()]
+        for example in leak.EXAMPLES:
+            self.assertEqual(sum(text.count(example) for text in texts), 1, example)
+
+
 class RepositoryTest(unittest.TestCase):
     def test_the_prompts_and_seeds_of_the_repository_hold_no_string_of_the_worlds_the_tests_build(self):
         """If this fails, the hit is a finding: look at the file before `leak.WORDS` or a prompt is changed."""

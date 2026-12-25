@@ -13,6 +13,8 @@ first question every file of the prompts and of the seeds is held against three 
 
 The mail and the pages are not compared: the model is meant to read those. What is found is given
 as a file and a kind, never as the string, since a refusal is printed and kept in logs.
+
+One thing a prompt says is no string of a world though a world may say it too: `EXAMPLES`.
 """
 from __future__ import annotations
 
@@ -29,6 +31,17 @@ WORDS = 6
 # What a file can hold of a world, in the order `kinds` names them.
 KINDS = ("words of a question or a memory line", "a value of an answer key", "a name of the world")
 _WORD = re.compile(r"[a-z0-9]+")
+# What the daemon's own prompts say that a world may come to say by chance. Each is taken out of a
+# file before the file is compared, as the exact text it is here: the same value anywhere else in
+# the file, or written in any other way, is found as before.
+#
+# - The planner prompt shows the `now` it is given with a day as an example. That day lies in the
+#   months a world's bookings and invoices fall in, so about one world in thirty has a key with it
+#   (a booking departs then), and its run would be refused with nothing to take out of the prompt.
+#
+# `tests/test_leak.py` holds each against the prompts of the repository: one that no prompt says any
+# more excuses nothing, and is to be taken out of this list.
+EXAMPLES = ('"Sunday, 1 November 2026, 14:05 (AEDT, UTC+11:00)"',)
 
 
 class Strings(NamedTuple):
@@ -75,11 +88,27 @@ def strings(world_dir: Path) -> Strings:
     return gather(world.load_questions(world_dir), world.load_memory(world_dir), facts)
 
 
+def _around_examples(text: str) -> list:
+    """The pieces of the text that are left when every one of `EXAMPLES` is taken out.
+
+    Pieces, and not one text with a gap: what stood on the two sides of an example was never side by
+    side, so no words in a row and no value may be read across the place it was taken from.
+    """
+    pieces = [text]
+    for example in EXAMPLES:
+        pieces = [part for piece in pieces for part in piece.split(example)]
+    return pieces
+
+
 def kinds(text: str, found: Strings) -> list:
-    """Which kinds of string of the world the text holds: of `KINDS`, each at most once, in that order."""
-    held = [bool(found.phrases.intersection(_runs(text))),
-            any(states(text, value) for value in found.values),
-            any(has_name(text, name) for name in found.names)]
+    """Which kinds of string of the world the text holds: of `KINDS`, each at most once, in that order.
+
+    What a prompt says as an example (`EXAMPLES`) does not count.
+    """
+    pieces = _around_examples(text)
+    held = [any(found.phrases.intersection(_runs(piece)) for piece in pieces),
+            any(states(piece, value) for piece in pieces for value in found.values),
+            any(has_name(piece, name) for piece in pieces for name in found.names)]
     return [kind for kind, has in zip(KINDS, held) if has]
 
 

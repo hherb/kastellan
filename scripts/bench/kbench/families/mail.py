@@ -1,8 +1,12 @@
-"""The eight mail question families and their answer keys.
+"""The ten mail question families and their answer keys.
 
 Every key is computed from the fact graph. Where a family has a choice (which
 invoice, which date), it draws it from a stream of its own, so the choice in one
-family never moves another's.
+family never moves another's. The last two were added with generator version 7,
+behind the eight there were, so those keep their place and their bytes, but for
+two things: `one_fact`, in about six worlds of a hundred, asks about another
+invoice than it did, and `final_destination` lists one wrong value fewer (see
+there).
 """
 from __future__ import annotations
 
@@ -51,7 +55,15 @@ def _invoice_ids(invoices: list) -> list:
 
 
 def one_fact(graph: Graph) -> Question:
-    """The due date of one unpaid invoice whose organisation issued another."""
+    """The due date of one unpaid invoice whose organisation issued another.
+
+    No day of the key is a day a booking starts on. `plans.web_then_mail` wants such a day and lists
+    others as wrong; this question is fixed before that one is chosen, and where one operator alone
+    has two bookings no other choice there could mend a shared day: the seed would have no world.
+    So it is this question that keeps off those days. It is drawn as it was before it did, and drawn
+    again, among the invoices clear of them, only if the first draw is not: most worlds ask what they
+    asked in generator version 6.
+    """
     family = "mail.one_fact"
     received = _received(graph)
     choices = []
@@ -62,7 +74,14 @@ def one_fact(graph: Graph) -> Question:
             choices.append((inv, others))
     if not choices:
         raise _refuse(family, "no unpaid invoice with another from the same organisation and other dates")
-    inv, others = _stream(graph, family).pick(choices)
+    stream = _stream(graph, family)
+    inv, others = stream.pick(choices)
+    starts = {booking.starts for booking in graph.bookings}
+    if starts & (others | {inv.due}):
+        choices = [(i, days) for i, days in choices if not starts & (days | {i.due})]
+        if not choices:
+            raise _refuse(family, "a booking starts on a day of every key there could be")
+        inv, others = stream.pick(choices)
     return _question(
         family, "When is invoice {} from {} due?".format(inv.number, inv.org.name), _invoice_ids([inv]),
         required=(Value("date", inv.due.isoformat()),),
@@ -173,8 +192,11 @@ def currently_due(graph: Graph) -> Question:
 def final_destination(graph: Graph) -> Question:
     """Where a trip of several legs ends, which the booking's subject does not say.
 
-    The subject names where the first leg ends, so that is a decoy. Where the trip began is not: an
-    answer may well say it.
+    The subject names where the first leg ends, and the question is there to provoke that answer.
+    It is still no listed wrong value, and neither is any other stop of the trip: a right answer
+    that names the last leg, or every leg, states where a leg starts (a real run did, and was
+    `wrong` for it until generator version 7). Given alone, such a stop is `incomplete`. Wrong is
+    where another trip ends.
     """
     family = "mail.final_destination"
     choices = [b for b in graph.bookings
@@ -189,7 +211,7 @@ def final_destination(graph: Graph) -> Question:
     return _question(
         family, "Where does the trip booked under {} end?".format(booking.ref),
         [msg_id("booking", booking.ref)], required=(Value("name", booking.legs[-1].dest),),
-        decoys=[Value("name", place) for place in elsewhere | {booking.legs[0].dest}])
+        decoys=[Value("name", place) for place in elsewhere])
 
 
 def no_answer(graph: Graph) -> Question:
@@ -201,9 +223,50 @@ def no_answer(graph: Graph) -> Question:
         shapes=(BOOKING_SHAPE, INVOICE_SHAPE, ANY_REFERENCE))
 
 
-# The order of the questions.
+def paid(graph: Graph) -> Question:
+    """The received invoices for which a receipt came, one of them only after a reminder.
+
+    Wrong is every other invoice of the world: those still owed, and those the user sent, which are
+    never "received" however they were settled.
+    """
+    family = "mail.paid"
+    settled = [i for i in _received(graph) if i.paid_on is not None]
+    if not settled:
+        raise _refuse(family, "no received invoice has been paid")
+    return _question(
+        family, "List the invoice numbers of the invoices I received that have since been paid.",
+        [msg_id("invoice_receipt", i.number) for i in settled],
+        items=[Value("id", i.number) for i in settled],
+        decoys=[Value("id", i.number) for i in graph.invoices if i not in settled], shapes=(INVOICE_SHAPE,))
+
+
+def passed_on(graph: Graph) -> Question:
+    """The total of the invoice that a contact passed on, which only its PDF states.
+
+    The question names the contact and neither the invoice nor its sender, so the way in is the
+    person, who also writes about other things. Wrong are the totals of the sender's other invoices.
+    """
+    family = "mail.passed_on"
+    received = _received(graph)
+    choices = []
+    for inv in received:
+        others = {o.total_cents for o in received if o.org == inv.org and o.number != inv.number}
+        if inv.total_cents in others:
+            continue  # two invoices of one sender with one total: the key could not tell them apart
+        choices += [(inv, place, others) for place in range(len(inv.forwarded_by))]
+    if not choices:
+        raise _refuse(family, "no invoice was passed on whose total its sender's other invoices do not share")
+    inv, place, others = _stream(graph, family).pick(choices)
+    return _question(
+        family, "{} passed an invoice on to me. What is its total?".format(inv.forwarded_by[place].name),
+        [msg_id("invoice_fwd", inv.number, place)],
+        required=(Value("amount", inv.total_cents),), decoys=[Value("amount", cents) for cents in others],
+        split="test")
+
+
+# The order of the questions. A new family goes at the end: the ones before it keep their place.
 _FAMILIES = (one_fact, newest_of_kind, list_since, read_pdf, newest_bookings, currently_due,
-             final_destination, no_answer)
+             final_destination, no_answer, paid, passed_on)
 
 
 def instantiate(graph: Graph, messages: list) -> list:

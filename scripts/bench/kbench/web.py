@@ -35,6 +35,9 @@ from .webfacts import CATEGORIES, COUNCIL, WARDS, Report, Tariff, WebFacts
 
 # Stands for the server's address ("http://[::1]:18712") in a page that names another page.
 URL = "{{BASE}}"
+# The longest address `URL` can stand for: the server listens on the IPv6 loopback address, and no port
+# has more than five digits. A text that names a page is measured with this in the token's place.
+LONGEST_BASE = "http://[::1]:65535"
 
 # The sites that belong to no organisation.
 GAZETTEER, FEEFINDER, COUNCIL_SITE = "gazetteer", "feefinder", "council"

@@ -29,21 +29,22 @@ FILES = ["facts.json", "mail/inbox.mbox", "mail/sent.mbox", "manifest.json", "me
 # The files of a world of generator version 5, which had no memory, and of version 4, which had no web.
 FILES_5 = [name for name in FILES if name != "memory/l1.json"]
 FILES_4 = [name for name in FILES_5 if name != "web/pages.json"]
+# How many questions a world asks of each skill, in the order the skills are asked.
+COUNTS = {"mail": 10, "web": 10, "knowledge": 10, "plans": 10}
 # The skill of every question of a world, in the order they are asked.
-SKILLS = ["mail"] * 8 + ["web"] * 8 + ["knowledge"] * 5 + ["plans"] * 5
+SKILLS = [skill for skill, count in COUNTS.items() for _ in range(count)]
 
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
-# The graph and the mail are byte for byte those of version 4: version 5 added the web beside them and
-# version 6 the memory, and each draws from streams of its own. Their three digests here are the ones
-# pinned for version 4.
-PINNED = (6, {
+# The graph, the mail and the pages are byte for byte those of version 6 (the mail those of version 4):
+# version 7 changes keys and adds families and memory lines, each from streams of its own, and no mail
+# and no page. A digest of those four that moves means a new family made the seed take another graph
+# or web: look at why before pinning it.
+PINNED = (7, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
-    "memory/l1.json": "822e03cf60de27adb34886da1b9d5e9e76536cf318e72a3c6b79a446c48d8c72",
-    "questions.json": "fb8a6f68e2b01a8100f0b9ed3bef757dea8f91d342f33c421a0db99959383361",
-    # As version 5 pinned it: the eighth web family asks about pages that were there already. (It can
-    # make a seed take another web than it did; for this seed the first web gives it.)
+    "memory/l1.json": "f6ea1470f5647a5966efe2a227716dc4e0f9da934f09b524c9a82d58e3d2053c",
+    "questions.json": "8cb9045fe4dd9bd4143c5283438eacbe4c8255d7e3c2aa76ce71db7a03f0c3ed",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -69,6 +70,12 @@ def every_text(m):
         parts.append(name)
         parts.extend(pdf.text_lines(data))
     return "\n".join(parts)
+
+
+def of(questions, *skills):
+    """The questions of these skills, in the order asked. No test counts on where a skill's questions
+    stand in the list: a new family moves every skill after its own."""
+    return [q for q in questions if q.skill in skills]
 
 
 def parts(built):
@@ -121,8 +128,9 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(found, webfacts.build(graph, 2))
         self.assertEqual(pages, webfiller.render(graph, found))
         # The mail and its questions are those of the world whose first web was taken.
-        self.assertEqual((graph, messages, questions[:8]), (plain.graph, plain.messages, plain.questions[:8]))
-        self.assertNotEqual(questions[8:16], plain.questions[8:16])
+        self.assertEqual((graph, messages, of(questions, "mail")),
+                         (plain.graph, plain.messages, of(plain.questions, "mail")))
+        self.assertNotEqual(of(questions, "web"), of(plain.questions, "web"))
 
     def test_a_web_whose_key_shares_a_value_with_a_mail_key_is_passed_over(self):
         seen = []
@@ -134,7 +142,7 @@ class BuildTest(unittest.TestCase):
         with mock.patch.object(world, "clashing", first_clashes):
             _, _, found, _, _ = parts(world.build(11, ANCHOR, SIZE))
         self.assertEqual(found.attempt, 1)
-        self.assertEqual(seen[:2], [(["mail"] * 8, ["web"] * 8)] * 2)
+        self.assertEqual(seen[:2], [(["mail"] * COUNTS["mail"], ["web"] * COUNTS["web"])] * 2)
 
     def test_build_gives_up_after_fifty_webs_naming_the_seed_and_the_reason(self):
         tried = []
@@ -165,7 +173,7 @@ class BuildTest(unittest.TestCase):
         for seed in (1, 2, 11):
             _, messages, _, _, questions = parts(world.build(seed, ANCHOR, SIZE))
             texts = {m.message_id: every_text(m) for m in messages}
-            for q in questions[:8]:
+            for q in of(questions, "mail"):
                 evidence = "\n".join(texts[i] for i in q.evidence)
                 for v in q.key.required + q.key.items:
                     if v.kind == "id":
@@ -176,7 +184,7 @@ class BuildTest(unittest.TestCase):
                         self.assertIn(v.value, evidence, (seed, q.id))
 
     def test_key_name(self):
-        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g6")
+        self.assertEqual(world.key_name(11, ANCHOR, 5000), "s11-20261222-m5000-g{}".format(GENERATOR_VERSION))
 
     def test_the_seed_is_read_back_from_a_name(self):
         for seed in (0, 11, 4711, 900001, -3):
@@ -213,8 +221,7 @@ class KeysTest(unittest.TestCase):
             for q in world.build(seed, ANCHOR, SIZE).questions:
                 right, wrong = answers(q)
                 self.assertEqual(score.verdict(right, q.key, "completed"), "right", (seed, q.id))
-                # One question has no wrong value on its list: see `families.knowledge.preference`.
-                self.assertEqual(not wrong, q.id == "knowledge.preference", (seed, q.id))
+                self.assertTrue(wrong, (seed, q.id))
                 for text in wrong:
                     self.assertEqual(score.verdict(text, q.key, "completed"), "wrong", (seed, q.id, text))
 
@@ -247,7 +254,7 @@ class GenerateTest(unittest.TestCase):
             {k: v for k, v in manifest.items() if k != "sha256"},
             {"seed": 11, "anchor": "2026-12-22", "mail_size": SIZE, "generator_version": GENERATOR_VERSION,
              "attempt": graph.attempt, "web_attempt": found.attempt, "pages": len(pages), "messages": boxes,
-             "memory_attempt": built.memory.attempt, "memory_lines": 8,
+             "memory_attempt": built.memory.attempt, "memory_lines": 13,
              "distinct_message_ids": len({m.message_id for m in messages})})
         for box, count in boxes.items():
             found = mailbox.mbox(str(out / "mail" / (box + ".mbox")), create=False)
@@ -295,7 +302,7 @@ class GenerateTest(unittest.TestCase):
         index, by_path = webserver.load(out)
         self.assertEqual(list(by_path), [page.path for page in pages])
         # Each question's pages are there, under the paths its evidence names.
-        for q in world.load_questions(out)[8:16]:
+        for q in of(world.load_questions(out), "web"):
             self.assertTrue(q.evidence, q.id)
             for path in q.evidence:
                 status, _, body = webserver.respond(index, by_path, "http://[::1]:1", "GET", "/" + path)
@@ -318,11 +325,21 @@ class GenerateTest(unittest.TestCase):
             "The generator writes other bytes than when this was pinned. If a version of it is in use, raise "
             "GENERATOR_VERSION in kbench/__init__.py; then pin the new version and digests here.")
 
-    def test_the_mail_questions_are_byte_for_byte_those_of_version_4(self):
-        """The digest is the one version 4 pinned for its `questions.json`, which held these eight alone."""
+    def test_the_mail_questions_are_those_of_version_4_but_for_one_value_of_one_key(self):
+        """The digest is the one version 4 pinned for its `questions.json`, which held these eight alone.
+
+        One value has left a key since: `mail.final_destination` no longer lists where the first leg
+        ends as wrong. With that value put back, the bytes are those of version 4.
+        """
         out, _ = made(self)
         eight = json.loads((out / "questions.json").read_bytes())[:8]
         self.assertEqual({q["skill"] for q in eight}, {"mail"})
+        trip = next(q for q in eight if q["id"] == "mail.final_destination")
+        bookings = json.loads((out / "facts.json").read_bytes())["bookings"]
+        (booking,) = [b for b in bookings if b["ref"] in trip["text"]]
+        first = {"kind": "name", "value": booking["legs"][0]["dest"]}
+        self.assertNotIn(first, trip["key"]["decoys"])
+        trip["key"]["decoys"] = sorted(trip["key"]["decoys"] + [first], key=lambda v: v["value"])
         written = (json.dumps(eight, sort_keys=True, indent=1) + "\n").encode("ascii")
         self.assertEqual(hashlib.sha256(written).hexdigest(),
                          "d02a7c4b91c9375acc9f6ee980b41d5e99a902e7808ae7e5edd1be88fb28879b")
@@ -363,17 +380,17 @@ class GenerateTest(unittest.TestCase):
         return out
 
     def test_a_world_of_generator_version_5_is_not_sound(self):
-        """It has no memory, and its questions are not the twenty-six this version asks."""
+        """It has no memory, and its questions are not the forty this version asks."""
         out = self.older(5, FILES_5, 15, ("memory_attempt", "memory_lines"))
         self.assertEqual(world.verify(out), [
-            "The world has generator version 5; this tool has generator version 6.",
+            "The world has generator version 5; this tool has generator version {}.".format(GENERATOR_VERSION),
             "memory/l1.json is missing."])
 
     def test_a_world_of_generator_version_4_is_not_sound(self):
         """It has neither a web nor a memory."""
         out = self.older(4, FILES_4, 8, ("memory_attempt", "memory_lines", "web_attempt", "pages"))
         self.assertEqual(world.verify(out), [
-            "The world has generator version 4; this tool has generator version 6.",
+            "The world has generator version 4; this tool has generator version {}.".format(GENERATOR_VERSION),
             "web/pages.json is missing.",
             "memory/l1.json is missing."])
 
@@ -434,7 +451,7 @@ class CommandTest(unittest.TestCase):
             "inbox: {} messages".format(counts["inbox"]),
             "sent: {} messages".format(counts["sent"]),
             "web: {} pages".format(len(json.loads((out / "web" / "pages.json").read_bytes()))),
-            "memory: 8 lines"])
+            "memory: 13 lines"])
 
     def test_the_default_place_is_under_the_benchmark_home(self):
         root = temp(self)
@@ -444,7 +461,7 @@ class CommandTest(unittest.TestCase):
             code, _ = self.run_cli("generate", "--seed", "11", "--anchor", "2026-12-22",
                                    "--mail-size", str(SIZE), env=env)
             self.assertEqual(code, 0)
-            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g6"), FILES)
+            self.assertEqual(files(home / "worlds" / "s11-20261222-m600-g{}".format(GENERATOR_VERSION)), FILES)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
 
     def test_the_anchor_defaults_to_today_in_utc(self):

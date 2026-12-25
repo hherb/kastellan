@@ -156,18 +156,27 @@ def _ticket_pdf(booking: Booking, traveller: str) -> tuple:
     return "ticket-{}.pdf".format(booking.ref), pdf.write(lines + _legs(booking))
 
 
+def booking_days(booking: Booking) -> list:
+    """The day of every message about a booking: its confirmation, each further copy, each reminder.
+
+    `_booking` dates its messages by this list, and a question that must know which days a booking's
+    own mail carries reads the same list (`families.plans.web_then_mail`), so the two cannot differ.
+    """
+    return [booking.booked_on + timedelta(days=n) for n in range(booking.copies)] + list(booking.reminders)
+
+
 def _booking(signal: _Signal, booking: Booking, ticket: tuple) -> None:
     org, ref = booking.org, booking.ref
+    days = booking_days(booking)
     # Only the first destination: the later ones are found by reading.
     subject = "Your booking to {}".format(booking.legs[0].dest)
     body = _text("Hello,", "Booking reference {}. Your tickets are attached.".format(ref),
                  "\n".join(_legs(booking)), "Safe travels,\n" + org.name)
-    signal.add("booking", ref, booking.booked_on, org, subject + " is confirmed", body, (ticket,))
-    for n in range(booking.copies - 1):
-        signal.add("booking_copy", ref, booking.booked_on + timedelta(days=n + 1), org,
-                   subject + ": another copy", body, (ticket,), n=n)
+    signal.add("booking", ref, days[0], org, subject + " is confirmed", body, (ticket,))
+    for n, day in enumerate(days[1:booking.copies]):
+        signal.add("booking_copy", ref, day, org, subject + ": another copy", body, (ticket,), n=n)
     # A reminder may come long after the trip, so it must not speak of it as ahead.
-    for n, day in enumerate(booking.reminders):
+    for n, day in enumerate(days[booking.copies:]):
         signal.add("booking_reminder", ref, day, org, "About your booking {}".format(ref),
                    _text("Hello,", "Your booking {} is on file. Please check your details are up to date."
                          .format(ref), org.name), n=n)
