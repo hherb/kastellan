@@ -156,6 +156,7 @@ class BenchTest(BenchCase):
 
     def test_the_real_check_reads_the_world(self):
         self.patch(runner, "check_ready", REAL_CHECK)
+        (self.p.worlds / WORLD / "manifest.json").write_text('{"seed": 5}')  # the gates hold it against the name
         (self.p.worlds / WORLD / "questions.json").write_text("[]")
         self.assertEqual(self.run_bench(), 2)
         self.assertEqual(self.steps, [])

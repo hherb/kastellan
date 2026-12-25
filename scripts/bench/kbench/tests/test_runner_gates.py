@@ -177,6 +177,36 @@ class GatesTest(RunCase):
         self.move_world("some-world")
         self.refused("cannot tell the seed", purpose="p")
 
+    def test_a_world_renamed_to_a_development_seed_is_refused_by_its_manifest(self):
+        """The gates go by the seed, and the name alone gave it (issue 1106): a world of seed 4242 in a
+        directory named for seed 5 passed them all and left no line in the ledger."""
+        self.write_manifest(self.digest, seed=4242)
+        self.git_status = ""
+        self.refused("named for seed 5, but its manifest says seed 4242", purpose="p")
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_world_whose_manifest_states_no_seed_or_cannot_be_read_is_refused(self):
+        self.write_manifest(self.digest, seed=None)
+        self.refused("named for seed 5, but its manifest states no seed")
+        # True is equal to 1 in Python, and a seed is a whole number, never a truth value.
+        self.move_world("s1-20261222-m50-g1")
+        self.write_manifest(self.digest, seed=True)
+        self.refused("named for seed 1, but its manifest states no seed")
+        (self.world / "manifest.json").write_text("{")
+        self.refused("named for seed 1, but its manifest states no seed")
+        (self.world / "manifest.json").unlink()
+        self.refused("named for seed 1, but its manifest states no seed")
+
+    def test_untracked_files_count_whatever_the_users_git_is_set_to_show(self):
+        """`status.showUntrackedFiles=no` in a user's configuration hides them from a plain `git status`,
+        and with them a new file of the tool that no commit holds (issue 1106)."""
+        self.real()
+        self.go(purpose="p")
+        status = [argv for argv in self.git_calls if "status" in argv]
+        self.assertTrue(status)
+        for argv in status:
+            self.assertEqual(argv[argv.index("status"):][:3], ["status", "--porcelain", "--untracked-files=normal"])
+
 
 
 class LeakGateTest(RunCase):

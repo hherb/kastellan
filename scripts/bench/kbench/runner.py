@@ -67,6 +67,11 @@ def _git(call, env: Mapping[str, str], *args: str) -> Optional[str]:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+# Untracked files are asked for by name: a user's `status.showUntrackedFiles=no` hides them from a
+# plain `git status`, and with them a new file of the tool that no commit holds.
+_STATUS = ("status", "--porcelain", "--untracked-files=normal")
+
+
 def _changes(call, env: Mapping[str, str]) -> Optional[str]:
     """What `git status` lists as changed or untracked in the repository; None if that cannot be told.
 
@@ -76,8 +81,8 @@ def _changes(call, env: Mapping[str, str]) -> Optional[str]:
     try:
         own = ledger.path(env).resolve().relative_to(lifecycle.REPO)
     except ValueError:  # a ledger outside the repository changes nothing in it
-        return _git(call, env, "status", "--porcelain")
-    return _git(call, env, "status", "--porcelain", "--", ".", ":(exclude)" + own.as_posix())
+        return _git(call, env, *_STATUS)
+    return _git(call, env, *_STATUS, "--", ".", ":(exclude)" + own.as_posix())
 
 
 _PURPOSE_MAX = 200
@@ -86,7 +91,9 @@ _PURPOSE_MAX = 200
 def gates(world_dir: Path, split: str, purpose: Optional[str], env: Mapping[str, str], call) -> None:
     """Refuse a run that would be a result and could not stand as one. A development seed passes untouched.
 
-    A run on any other seed spends that seed, so it must be worth it and must be on record:
+    The seed is the one the world's directory is named for, and the world's manifest must state the
+    same: a world of another seed in a renamed directory would pass as a development seed's and
+    leave no line in the ledger. A run on any other seed spends that seed, so it must be worth it and must be on record:
     it says what it is for; the ledger can be read and written; a run that confirms does not use a
     seed that tuning has seen (`ledger.refusal`); and the tree has no uncommitted change, since the
     commit in `run.json` would otherwise not name what ran.
@@ -94,6 +101,12 @@ def gates(world_dir: Path, split: str, purpose: Optional[str], env: Mapping[str,
     seed = world.seed_of(world_dir.name)
     if seed is None:
         raise lifecycle.Refused("cannot tell the seed of the world {} from its name".format(world_dir.name))
+    stated = world.stated_seed(world_dir)
+    if stated != seed:
+        raise lifecycle.Refused("the world {} is named for seed {}, but its manifest {}; `kbench generate` makes "
+                                "the world of a seed, and its directory is not renamed".format(
+                                    world_dir.name, seed,
+                                    "states no seed" if stated is None else "says seed {}".format(stated)))
     if world.is_development_seed(seed):
         return
     if not (purpose or "").strip():

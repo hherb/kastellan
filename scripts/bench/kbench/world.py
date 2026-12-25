@@ -67,6 +67,20 @@ def seed_of(name: str) -> Optional[int]:
     return int(found.group(1)) if found else None
 
 
+def stated_seed(world_dir: Path) -> Optional[int]:
+    """The seed that a world's own manifest states; None if the manifest cannot be read or states none.
+
+    A world's directory is named for its seed (`key_name`), and a directory can be renamed. What the
+    world was made from is in its manifest, which `write` puts there last.
+    """
+    try:
+        seed = json.loads((Path(world_dir) / MANIFEST).read_bytes()).get("seed")
+    except (OSError, ValueError, AttributeError):
+        return None
+    # `True` is an `int` in Python and equal to 1: a seed is a whole number and nothing else.
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
 def is_development_seed(seed: int) -> bool:
     """Whether values of this seed's world may be public, so that a score on it says nothing about a model."""
     return seed < _TEST_SEEDS_BELOW or seed == _RECORDED_SEED
