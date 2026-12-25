@@ -7,7 +7,8 @@
 //!   done: a 1–2 line note, the facts found (each naming its source), and
 //!   the new progress summary; with a `call` for the same step it is
 //!   progress and the step stays open;
-//! * `steps` — a step list: required on the first turn, a replan after;
+//! * `steps` — a step list: required with the first `call`, a replan after
+//!   (a first reply that ends the task needs none);
 //! * exactly one of `call` (the next tool call), `answer` (the final answer,
 //!   written from the findings) or `infeasible` (why the task cannot be
 //!   done).
@@ -16,8 +17,8 @@
 //! the loop treats that exactly like a reply that is not JSON: one re-ask
 //! (#945), then the task fails in words. Two slips are mended instead of
 //! refused, before the check: a replan that leaves out the step it calls
-//! ([`keep_called_step`]) and an answer's tick on a step its own reply lists
-//! ([`drop_tick_on_own_step`]).
+//! ([`keep_called_step`]) and a tick the notebook cannot place, in a reply
+//! that ends the task ([`drop_unlisted_closing_tick`]).
 //!
 //! Every `call` becomes a one-step [`Plan`] ([`call_plan`]) and goes through
 //! the same review and dispatch as a classic plan. An `answer` becomes a
@@ -258,10 +259,13 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
     if ends.iter().filter(|e| **e).count() != 1 {
         return Err("a reply must hold exactly one of `call`, `answer` or `infeasible`".into());
     }
-    if state.steps.is_empty() && reply.steps.is_none() {
-        // Name both faults of a reply that has two (issue 1105): there is one
-        // re-ask, and a model told only of the `steps` adds them, keeps its
-        // tick, and is refused again for the tick.
+    // Only a call needs a step list (issue 1105): a first reply that ends
+    // the task, with an `answer` or `infeasible`, has no step to run, and
+    // refusing it for its missing list failed tasks whose reply was right.
+    if state.steps.is_empty() && reply.steps.is_none() && reply.call.is_some() {
+        // Name both faults of a reply that has two: there is one re-ask, and
+        // a model told only of the `steps` adds them, keeps its tick, and is
+        // refused again for the tick.
         let tick = if reply.tick.is_some() { FIRST_REPLY_TICK } else { "" };
         return Err(format!("the first reply must list the `steps`{tick}"));
     }
@@ -451,7 +455,7 @@ pub(crate) fn answer_ceiling(floor: DataClass, touched: &[DataClass], declared: 
 }
 
 mod mend;
-pub(crate) use mend::{drop_tick_on_own_step, keep_called_step};
+pub(crate) use mend::{drop_unlisted_closing_tick, keep_called_step};
 
 #[cfg(test)]
 mod tests;

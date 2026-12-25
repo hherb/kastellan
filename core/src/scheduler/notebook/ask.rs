@@ -4,7 +4,7 @@ use kastellan_llm_router::{messages::is_blank, ThinkingPolicy};
 use sqlx::PgPool;
 
 use super::formulator::NotebookFormulator;
-use super::reply::{drop_tick_on_own_step, keep_called_step, parse_reply, require_answer, validate, NotebookReply, MUST_ANSWER};
+use super::reply::{drop_unlisted_closing_tick, keep_called_step, parse_reply, require_answer, validate, NotebookReply, MUST_ANSWER};
 use super::sift;
 use super::state::NotebookState;
 use super::thinking::{self, TurnKind};
@@ -62,8 +62,8 @@ pub(super) async fn ask(
                     r.steps = None;
                 }
                 keep_called_step(&mut r, state);
-                // An answer given at once ticks the one step it lists (issue 1105).
-                drop_tick_on_own_step(&mut r, state);
+                // An answer given at once ticks a step nothing listed before (issue 1105).
+                drop_unlisted_closing_tick(&mut r, state);
                 r
             })
             // An answer turn's call is refused first, as that, even if it would

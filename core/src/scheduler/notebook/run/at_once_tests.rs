@@ -1,56 +1,65 @@
 //! A task the model answers at once, with no tool call (issue 1105): the
-//! three replies the DGX saw fail such a task now end it with the answer.
+//! replies that failed such a task on the DGX now end it with the answer.
 //! The rules themselves are pinned in `reply/tests/at_once.rs`; these legs
-//! pin that the loop's one re-ask reaches them and that the notebook holds
-//! what was taken. Each runs on the cluster
-//! `super::tests::the_notebook_loop` brings up.
+//! pin that the loop reaches them and that the notebook holds what was
+//! taken. Each runs on the cluster `super::tests::the_notebook_loop` brings
+//! up.
 
 use serde_json::json;
 
 use super::*;
 use crate::scheduler::notebook::test_harness::*;
 
-/// The reply every re-ask got back on the DGX: the steps it was asked for,
-/// the answer, and a tick on the step the same reply lists.
-fn steps_tick_and_answer(body: &str) -> serde_json::Value {
-    json!({"steps": steps(&[1]), "tick": tick(1, "it is in the user profile"), "answer": {"body": body}})
+/// A first reply that is the answer and nothing else, or the answer with a
+/// tick on a step nobody listed, is taken as it is: no failed call, no
+/// re-ask, and the notebook holds the answer alone.
+pub(super) async fn an_answer_given_at_once_is_taken(pool: &sqlx::PgPool) {
+    let ticked = json!({"tick": tick(1, "it is in the user profile"), "answer": {"body": "A-1042"}});
+    for (first, want) in [(json!({"answer": {"body": "6 April 2027"}}), "6 April 2027"), (ticked, "A-1042")] {
+        let script = Script::new(&[first]);
+        let r = run(pool, &script, new_task(pool, 5).await).await;
+        assert_eq!(r.result.outcome.final_state(), Some("completed"), "{:?}", r.result.outcome);
+        assert_eq!(body(&r.result), want);
+        assert_eq!(r.result.failed_llm_calls, 0, "the reply was usable as it came");
+        assert_eq!(r.result.dispatch_count, 0, "nothing was called");
+        assert!(script.reasks.lock().unwrap().is_empty(), "no re-ask");
+        use EntryKind::*;
+        assert_eq!(kinds(pool, r.task_id).await, vec![Answer], "no step list, and the dropped tick is not written");
+        let formulated = rows(pool, r.task_id, "agent", "plan.formulate").await;
+        assert_eq!(formulated.len(), 1, "{formulated:#?}");
+        assert_eq!(formulated[0]["decision_kind"], "task_complete");
+    }
 }
 
-/// A first reply that is the answer and nothing else is refused for its
-/// missing steps, and the re-asked reply, which adds a tick of its own
-/// accord, is taken: the task completes with one failed call, not two.
-pub(super) async fn an_answer_alone_completes_after_the_one_re_ask(pool: &sqlx::PgPool) {
-    let script = Script::new(&[json!({"answer": {"body": "6 April 2027"}}), steps_tick_and_answer("6 April 2027")]);
+/// The one re-ask may come back in either of the shapes the DGX saw, and
+/// both end the task: the answer alone (after a first reply that ended
+/// nothing), and the steps with a tick on the step they list.
+pub(super) async fn a_re_asked_reply_that_answers_at_once_is_taken(pool: &sqlx::PgPool) {
+    // DGX run 20261225T074022, `knowledge.last_session`.
+    let ends_nothing = json!({"tick": null, "steps": steps(&[1]), "call": null});
+    let script = Script::new(&[ends_nothing, json!({"answer": {"body": "21 April 2027"}})]);
     let r = run(pool, &script, new_task(pool, 5).await).await;
     assert_eq!(r.result.outcome.final_state(), Some("completed"), "{:?}", r.result.outcome);
-    assert_eq!(body(&r.result), "6 April 2027");
+    assert_eq!(body(&r.result), "21 April 2027");
     assert_eq!(r.result.failed_llm_calls, 1, "only the first reply was unusable");
-    assert_eq!(r.result.dispatch_count, 0, "nothing was called");
-    let reasks = script.reasks.lock().unwrap().clone();
-    assert_eq!(reasks.len(), 1, "one re-ask: {reasks:?}");
-    assert!(reasks[0].contains("must list the `steps`"), "{reasks:?}");
-    assert!(!reasks[0].contains("tick"), "the first reply held no tick: {reasks:?}");
+    assert!(script.reasks.lock().unwrap()[0].contains("exactly one"), "{:?}", script.reasks);
     use EntryKind::*;
-    assert_eq!(kinds(pool, r.task_id).await, vec![Steps, Answer], "the dropped tick is not written");
-}
+    assert_eq!(kinds(pool, r.task_id).await, vec![Answer], "the refused reply's steps were never written");
 
-/// A first reply that ticks and answers without steps has two faults, and
-/// the one re-ask names both; the re-asked reply that mends only the first
-/// (it keeps its tick) is taken all the same.
-pub(super) async fn a_tick_and_an_answer_complete_after_the_one_re_ask(pool: &sqlx::PgPool) {
-    let first = json!({"tick": tick(1, "it is in the user profile"), "answer": {"body": "A-1042"}});
-    let script = Script::new(&[first, steps_tick_and_answer("A-1042")]);
+    // A first call with two faults is told both; the re-asked reply lists a
+    // step, ticks it and answers.
+    let two_faults = json!({"tick": tick(1, "x"), "call": call(1, "a")});
+    let mended = json!({"steps": steps(&[1]), "tick": tick(1, "it is in the user profile"), "answer": {"body": "A-1042"}});
+    let script = Script::new(&[two_faults, mended]);
     let r = run(pool, &script, new_task(pool, 5).await).await;
     assert_eq!(r.result.outcome.final_state(), Some("completed"), "{:?}", r.result.outcome);
     assert_eq!(body(&r.result), "A-1042");
-    assert_eq!(r.result.failed_llm_calls, 1, "only the first reply was unusable");
+    assert_eq!(r.result.failed_llm_calls, 1);
+    assert_eq!(r.result.dispatch_count, 0, "the refused call never ran");
     let reasks = script.reasks.lock().unwrap().clone();
-    assert_eq!(reasks.len(), 1, "one re-ask: {reasks:?}");
     assert!(reasks[0].contains("must list the `steps`") && reasks[0].contains("leave out the `tick`"), "{reasks:?}");
-    use EntryKind::*;
     assert_eq!(kinds(pool, r.task_id).await, vec![Steps, Answer], "the dropped tick is not written");
-    // The answer's row is the re-asked turn's, and says so.
     let formulated = rows(pool, r.task_id, "agent", "plan.formulate").await;
     assert_eq!(formulated.len(), 1, "{formulated:#?}");
-    assert_eq!(formulated[0]["retry_count"], 1);
+    assert_eq!(formulated[0]["retry_count"], 1, "the answer's row is the re-asked turn's");
 }
