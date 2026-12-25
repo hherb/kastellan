@@ -11,7 +11,7 @@
    },
    {
     "role": "user",
-    "content": "{\"keep_if\":\"an invoice from a business vendor (not a utility bill) that has not already been paid\",\"fields\":[\"vendor\",\"invoice_number\",\"amount\",\"due_date\",\"status\"],\"now\":\"Tuesday, 22 December 2026, 18:35 (AEDT, UTC+11:00)\",\"item\":[{\"account\":{\"id\":\"1\",\"name\":null},\"attachments\":[],\"date\":\"2026-06-21T12:27:00+00:00\",\"from\":{\"address\":\"accounts@dovetail.example.net\",\"name\":\"Dovetail Carpentry\"},\"has_attachments\":false,\"message_id\":\"3158\",\"snippet\":\"Subject: Receipt for invoice YC-12654 | From: Dovetail Carpentry <accounts@dovetail.example.net> | To: linnea.stoneleigh…\",\"subject\":\"Receipt for invoice YC-12654\"}]}"
+    "content": "{\"keep_if\":\"an actual invoice received from a business (not a guide, survey, blank template or fraud notice, and not a utility bill) that is not marked paid\",\"fields\":[\"invoice_number\",\"from_business\",\"amount_due\",\"due_date\",\"status\"],\"now\":\"Friday, 25 December 2026, 09:31 (UTC, UTC+00:00)\",\"item\":[{\"account\":{\"id\":\"1\",\"name\":null},\"attachments\":[],\"date\":\"2025-08-15T12:41:00+00:00\",\"from\":{\"address\":\"news@amberleaf.example.com\",\"name\":\"Amberleaf Books\"},\"has_attachments\":false,\"message_id\":\"459\",\"snippet\":\"Subject: Amberleaf Books guide: invoice templates for small clubs, the rainy months edition | From: Amberleaf Books <new…\",\"subject\":\"Amberleaf Books guide: invoice templates for small clubs, the rainy months edition\"}]}"
    }
   ],
   "max_tokens": 4096,

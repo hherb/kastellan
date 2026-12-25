@@ -544,3 +544,6 @@ fn call_fields_are_every_call_spec_field() {
     fields.sort();
     assert_eq!(keys, fields);
 }
+
+/// A reply that answers at once (issue 1105); its own file for the size cap.
+mod at_once;

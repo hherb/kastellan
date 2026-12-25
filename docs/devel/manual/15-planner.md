@@ -143,7 +143,12 @@ growing prompt with external working memory:
 - **A reply** is one JSON object: optional `tick` (note, findings with their
   source, new summary) and `steps` (a replan), plus exactly one of `call`,
   `answer` or `infeasible`. A tick and the next call share one reply, so a
-  step costs one LLM call.
+  step costs one LLM call. The step list is required with the first `call`;
+  a first reply that ends the task (an answer from what the prompt already
+  holds, or `infeasible`) needs none, and such a task's notebook holds one
+  `answer` entry. Two slips are mended before the reply is checked
+  (`reply/mend.rs`); every other broken rule is refused with a reason and
+  re-asked once.
 - **Every `call` becomes a one-step `Plan`** and goes through
   `execute::review_and_dispatch` (above) — no review is skipped. A
   refused or failed call becomes a `failed_step` entry and the next turn

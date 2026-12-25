@@ -73,9 +73,18 @@ async fn rows(pool: &sqlx::PgPool, task: i64, sift: i32) -> Vec<scrapbook::Row> 
     scrapbook::rows(pool, task, sift).await.unwrap()
 }
 
+/// Every leg below runs on one cluster, on a thread with a big stack: this
+/// test needed 1.75 to 1.9 MiB of a test thread's 2 MiB when it moved, a
+/// few legs short of the overflow `the_notebook_loop` met (see
+/// `test_harness::big_stack`).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_sift_loop() {
+#[test]
+fn the_sift_loop() {
+    block_on_big_stack("the_sift_loop", the_sift_loop_legs);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn the_sift_loop_legs() {
     if kastellan_tests_common::skip_if_no_supervisor() {
         return;
     }

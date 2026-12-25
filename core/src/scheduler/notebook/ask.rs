@@ -4,7 +4,7 @@ use kastellan_llm_router::{messages::is_blank, ThinkingPolicy};
 use sqlx::PgPool;
 
 use super::formulator::NotebookFormulator;
-use super::reply::{keep_called_step, parse_reply, require_answer, validate, NotebookReply, MUST_ANSWER};
+use super::reply::{drop_unlisted_closing_tick, keep_called_step, parse_reply, require_answer, validate, NotebookReply, MUST_ANSWER};
 use super::sift;
 use super::state::NotebookState;
 use super::thinking::{self, TurnKind};
@@ -36,9 +36,10 @@ pub(super) struct TurnGuard {
 /// that said nothing because it thought until `max_tokens` (#1047) — if that
 /// re-ask fails too, the turn is out of room as the first call was; a reply
 /// that does not parse or breaks a rule is shown back once with the reason
-/// (#945); an answer with no table after a sift that kept rows (#960), or
-/// whose table names no scrapbook ref (#973), is shown back once and kept if
-/// that fails; every failed call is counted and audited once.
+/// (#945), but first the two slips that `reply::mend` mends are mended; an
+/// answer with no table after a sift that kept rows (#960), or whose table
+/// names no scrapbook ref (#973), is shown back once and kept if that fails;
+/// every failed call is counted and audited once.
 pub(super) async fn ask(
     pool: &PgPool,
     nb: &dyn NotebookFormulator,
@@ -61,6 +62,8 @@ pub(super) async fn ask(
                     r.steps = None;
                 }
                 keep_called_step(&mut r, state);
+                // An answer given at once ticks a step nothing listed before (issue 1105).
+                drop_unlisted_closing_tick(&mut r, state);
                 r
             })
             // An answer turn's call is refused first, as that, even if it would
