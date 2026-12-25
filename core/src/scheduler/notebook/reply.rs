@@ -14,7 +14,10 @@
 //!
 //! A reply that breaks a rule is refused by [`validate`] with a reason, and
 //! the loop treats that exactly like a reply that is not JSON: one re-ask
-//! (#945), then the task fails in words.
+//! (#945), then the task fails in words. Two slips are mended instead of
+//! refused, before the check: a replan that leaves out the step it calls
+//! ([`keep_called_step`]) and an answer's tick on a step its own reply lists
+//! ([`drop_tick_on_own_step`]).
 //!
 //! Every `call` becomes a one-step [`Plan`] ([`call_plan`]) and goes through
 //! the same review and dispatch as a classic plan. An `answer` becomes a
@@ -244,19 +247,9 @@ pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
     Ok(reply)
 }
 
-/// A replan that leaves out the pending step the same reply calls keeps it,
-/// first: the model meant "these come after the one I am on" (DGX task 292
-/// listed only the new steps while calling the current one). Applied before
-/// [`validate`], so the step list written is the one checked.
-pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState) {
-    let (Some(call), Some(steps)) = (&reply.call, &mut reply.steps) else { return };
-    if steps.iter().any(|s| s.id == call.step) {
-        return;
-    }
-    if let Some(kept) = state.steps.iter().find(|s| s.spec.id == call.step && s.status == StepStatus::Pending) {
-        steps.insert(0, kept.spec.clone());
-    }
-}
+/// What [`validate`] adds to "the first reply must list the `steps`" when
+/// that reply also ticks: no step was listed yet, so no tick can stand.
+const FIRST_REPLY_TICK: &str = ", and it must leave out the `tick`: a `tick` names only a step an earlier reply listed";
 
 /// Check `reply` against the notebook it answers. `Ok` means every entry it
 /// becomes will fold, and its call (if any) names a step that is pending.
@@ -266,7 +259,11 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
         return Err("a reply must hold exactly one of `call`, `answer` or `infeasible`".into());
     }
     if state.steps.is_empty() && reply.steps.is_none() {
-        return Err("the first reply must list the `steps`".into());
+        // Name both faults of a reply that has two (issue 1105): there is one
+        // re-ask, and a model told only of the `steps` adds them, keeps its
+        // tick, and is refused again for the tick.
+        let tick = if reply.tick.is_some() { FIRST_REPLY_TICK } else { "" };
+        return Err(format!("the first reply must list the `steps`{tick}"));
     }
     // Apply the reply to a copy, in the order the loop writes it: tick, then
     // steps. The classification is the loop's, not the model's; any value
@@ -452,6 +449,9 @@ pub(crate) fn answer_plan(body: &str, ceiling: DataClass, refused: Option<Refuse
 pub(crate) fn answer_ceiling(floor: DataClass, touched: &[DataClass], declared: Option<DataClass>) -> DataClass {
     touched.iter().copied().chain(declared).fold(floor, DataClass::max)
 }
+
+mod mend;
+pub(crate) use mend::{drop_tick_on_own_step, keep_called_step};
 
 #[cfg(test)]
 mod tests;

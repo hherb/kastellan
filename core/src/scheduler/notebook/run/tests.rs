@@ -45,9 +45,17 @@ fn only_an_ending_outcome_writes_a_terminal_entry() {
     }
 }
 
+/// Every leg below runs on one cluster. The legs run on a thread with a big
+/// stack: awaited from the test thread itself, they overflow it (see
+/// `test_harness::big_stack`).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_notebook_loop() {
+#[test]
+fn the_notebook_loop() {
+    block_on_big_stack("the_notebook_loop", the_notebook_loop_legs);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn the_notebook_loop_legs() {
     if kastellan_tests_common::skip_if_no_supervisor() {
         return;
     }
@@ -90,6 +98,8 @@ async fn the_notebook_loop() {
     a_cancelled_task_ends_cancelled_and_closes_its_notebook(&pool).await;
     a_cancel_during_a_turn_ends_the_task_at_the_next_turn(&pool).await;
     an_empty_completion_is_asked_again_once(&pool).await;
+    super::at_once_tests::an_answer_alone_completes_after_the_one_re_ask(&pool).await;
+    super::at_once_tests::a_tick_and_an_answer_complete_after_the_one_re_ask(&pool).await;
     super::refusal_tests::a_refused_answer_ends_the_task_refused(&pool).await;
     super::refusal_tests::a_reviewer_constitutional_block_wins_over_a_refusal(&pool).await;
     super::refusal_tests::a_block_on_a_refused_answer_does_not_loop(&pool).await;

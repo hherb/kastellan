@@ -489,4 +489,7 @@ mod partial_tests;
 #[cfg(test)]
 mod runaway_tests;
 
+#[cfg(test)]
+mod at_once_tests;
+
 mod again;
