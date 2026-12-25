@@ -221,6 +221,20 @@ class SeveralWorldsTest(CampaignCase):
         self.assertEqual(self.run_bench(), 0)
         self.assertEqual(self.asked, [(7, False)])
 
+    def test_going_on_with_a_new_world_first_still_knows_how_long_a_world_took(self):
+        """The hours stopped the campaign after one slow world. The next is quick, and must not be
+        taken for the pace of the one after it."""
+        self.world_seconds = 0.7 * 3600
+        self.run_bench("--hours", "1")
+        directory = self.the_campaign()
+        self.assertEqual(campaign.read(directory)["not_run"], {"6": "time", "7": "time"})
+        self.world_seconds = 0.1 * 3600
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live", "--hours", "0.5"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual(self.asked, [(6, False)])
+        self.assertEqual(campaign.read(directory)["not_run"], {"7": "time"})
+
     def test_a_campaign_from_before_the_times_were_kept_goes_on_as_it_did(self):
         self.outcomes[6] = RunError("the instance failed")
         self.run_bench()
@@ -258,6 +272,40 @@ class SeveralWorldsTest(CampaignCase):
         (directory / campaign.FILE).write_text("{}")
         self.assertEqual(self.run_bench(), 2)
         self.assertIn("does not say what was to be asked", self.err.getvalue())
+
+    def test_the_pace_is_that_of_the_slowest_world_and_not_of_the_last(self):
+        times = {5: 0.9 * 3600, 6: 0.1 * 3600, 7: 0.1 * 3600}
+
+        def run(args):
+            self.world_seconds = times[args.seed]
+            return self.fake_run(args)
+
+        self.patch(__main__, "_run", run)
+        self.assertEqual(self.run_bench("--hours", "1.85"), 0)
+        # Before the third: one hour used, and a world may take 0.9 hours as the first did.
+        self.assertEqual([seed for seed, _ in self.asked], [5, 6])
+        self.assertEqual(campaign.read(self.the_campaign())["not_run"], {"7": "time"})
+
+    def test_going_on_keeps_the_hours_the_campaign_was_begun_with(self):
+        self.world_seconds = 0.7 * 3600
+        self.run_bench("--hours", "1")
+        directory = self.the_campaign()
+        self.asked.clear()
+        self.argv = ["bench", "--campaign", str(directory), "--beside-live"]
+        self.assertEqual(self.run_bench(), 0)
+        self.assertEqual([seed for seed, _ in self.asked], [6])
+        self.assertEqual(campaign.read(directory)["not_run"], {"7": "time"})
+
+    def test_a_campaign_outside_the_results_directory_is_refused(self):
+        """Its runs are named in its file and looked for beside it."""
+        self.run_bench()
+        elsewhere = self.runs.parent / "elsewhere" / self.the_campaign().name
+        elsewhere.mkdir(parents=True)
+        campaign.write(elsewhere, campaign.read(self.the_campaign()))
+        self.argv = ["bench", "--campaign", str(elsewhere), "--beside-live"]
+        self.assertEqual(self.run_bench(), 2)
+        self.assertEqual(self.steps, [])
+        self.assertIn("is not in the results directory", self.err.getvalue())
 
     def test_the_full_size_is_given_eight_hours_and_any_other_none(self):
         self.argv[self.argv.index("quick")] = "full"

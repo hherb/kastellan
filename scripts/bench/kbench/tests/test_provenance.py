@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from kbench import provenance
 
@@ -107,6 +108,43 @@ class ModelDigestTest(unittest.TestCase):
         for url in (None, "", "http://user:secret@127.0.0.1:11434/v1", "not an address", "ftp://127.0.0.1/v1"):
             self.assertIsNone(self.ask(url), url)
             self.assertEqual(self.asked, [], url)
+
+    def test_an_answer_that_is_no_200_is_no_list_though_it_is_json(self):
+        """An error page of a server may be JSON too, and may even have a list of `models`."""
+        class Answer:
+            def __init__(self, status):
+                self.status = status
+
+            def read(self, most):
+                return json.dumps(TAGS).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                return False
+
+        class Connection:
+            status = 200
+
+            def __init__(self, host, port, timeout):
+                self.asked = (host, port)
+
+            def request(self, method, path, headers):
+                self.path = path
+
+            def getresponse(self):
+                return Answer(Connection.status)
+
+            def close(self):
+                pass
+
+        with mock.patch.object(provenance.http.client, "HTTPConnection", Connection):
+            self.assertEqual(provenance.http_get("http://127.0.0.1:11434/api/tags"), TAGS)
+            for status in (404, 500, 204, 301):
+                Connection.status = status
+                with self.assertRaisesRegex(ValueError, "answered {}".format(status)):
+                    provenance.http_get("http://127.0.0.1:11434/api/tags")
 
     def test_the_answer_is_read_as_json_and_only_so_much_of_it(self):
         self.assertEqual(provenance._parsed(json.dumps(TAGS).encode()), TAGS)

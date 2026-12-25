@@ -161,6 +161,24 @@ class GatesTest(RunCase):
         self.git_status = None  # `git` failed
         self.refused("cannot be told", purpose="p")
 
+    def test_a_purpose_of_two_hundred_characters_is_taken_and_one_more_is_not(self):
+        self.real()
+        self.refused("at most 200 characters", purpose="p" * 201)
+        self.assertEqual(self.go(purpose="p" * 200), 0)
+
+    def test_a_tree_whose_commit_cannot_be_told_is_refused_though_it_has_no_change(self):
+        """`run.json` names the commit; a status that could be read is not enough for that."""
+        self.real()
+
+        def call(argv, **kwargs):
+            done = self.call(argv, **kwargs)
+            if argv[0] == "git" and "rev-parse" in argv:
+                done.returncode, done.stdout = 128, ""
+            return done
+
+        with self.assertRaisesRegex(lifecycle.Refused, "cannot be told"):
+            runner.check_ready(self.p, self.world, "quick", "dev", self.env, ["mail"], purpose="p", call=call)
+
     def test_the_ledgers_own_line_is_no_change_to_the_tree(self):
         """A run appends to a file of the repository; the next world of the same night must still start."""
         self.real()

@@ -5,7 +5,7 @@ import io
 import json
 import os
 import signal
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from kbench import __main__, asking, guard, lifecycle, realism
@@ -97,7 +97,7 @@ class QuestionsTest(RealismCase):
 
     def test_a_file_that_others_can_read_is_refused(self):
         """The questions are about the operator's own mail."""
-        for mode in (0o640, 0o604, 0o660):
+        for mode in (0o640, 0o604, 0o660, 0o610, 0o601, 0o620, 0o602):
             self.file.chmod(mode)
             with self.assertRaisesRegex(lifecycle.Refused, "chmod 600"):
                 realism.questions(self.file)
@@ -263,11 +263,54 @@ class RunTest(RealismCase):
         self.assertEqual((code, len(self.children)), (1, 2))
         self.assertIn("  `tasks cancel 41` failed: OSError", self.said)
 
+    def test_a_cancel_that_ends_with_an_error_is_said_by_its_exit_status_alone(self):
+        def call(argv, **kwargs):
+            done = self.call(argv, **kwargs)
+            if argv[0] != "systemctl":
+                done.returncode, done.stderr = 1, "tasks cancel: no such task: the plumber\n"
+            return done
+
+        self.ends = [None, 0]
+        realism.run(self.p, QUESTIONS, self.out, env=self.env, call=call, popen=self.child(), now=self.clock.now,
+                    sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+        self.assertIn("  `tasks cancel 41` ended with exit status 1", self.said)
+        self.assertNotIn("plumber", "\n".join(self.said))
+
     def test_an_ask_that_submitted_no_task_has_none_to_cancel(self):
         self.ends = [None]
         self.patch(realism, "_TASK_ID", __import__("re").compile("never"))
         self.go(QUESTIONS[:1])
         self.assertEqual(self.cli_calls, [])
+
+    def test_a_directory_of_answers_that_is_there_already_is_never_written_into(self):
+        """Its name holds the second it began in; one that exists is another check's, with its answers."""
+        self.out.mkdir(parents=True)
+        with self.assertRaises(FileExistsError):
+            self.go()
+        self.assertEqual(self.children, [])
+
+    def test_a_signal_while_it_asks_is_held_as_an_interrupt(self):
+        """`guard.interrupts` turns a SIGTERM into the interrupt that ends the `ask` and keeps the files."""
+        inside, asked_inside = [], []
+
+        @contextmanager
+        def interrupts():
+            inside.append(True)
+            try:
+                yield
+            finally:
+                inside.pop()
+
+        child = self.child()
+
+        def asked(*args, **kwargs):
+            asked_inside.append(bool(inside))
+            return child(*args, **kwargs)
+
+        self.patch(guard, "interrupts", interrupts)
+        realism.run(self.p, QUESTIONS, self.out, env=self.env, call=self.call, popen=asked, now=self.clock.now,
+                    sleep=self.clock.sleep, clock=lambda: 0, say=self.said.append)
+        self.assertEqual(asked_inside, [True, True])
 
     def test_an_ask_that_failed_is_recorded_and_makes_the_exit_status_1(self):
         self.ends = [0, 1]

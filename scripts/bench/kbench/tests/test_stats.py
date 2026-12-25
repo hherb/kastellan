@@ -104,6 +104,13 @@ class DifferenceTest(unittest.TestCase):
         self.assertLessEqual(low, difference)
         self.assertLessEqual(difference, high)
 
+    def test_not_paired_another_name_draws_other_resamples(self):
+        """The draws are named, so that two comparisons are not the same sample of resamples twice."""
+        ours, theirs = [[1, 0, 0.5, -0.5, 1, 0, 1]], [[0, 1, 0, 0, 1, -0.5]]
+        first = stats.difference(ours, theirs, False, "a", 200)
+        self.assertEqual(first, stats.difference(ours, theirs, False, "a", 200))
+        self.assertNotEqual(first[1:], stats.difference(ours, theirs, False, "b", 200)[1:])
+
     def test_without_points_on_a_side_there_is_no_difference(self):
         self.assertIsNone(stats.difference([[1]], [[]], False, "a"))
         self.assertIsNone(stats.difference([], [], True, "a"))

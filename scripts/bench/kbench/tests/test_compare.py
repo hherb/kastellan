@@ -60,6 +60,17 @@ class CompareTest(CompareCase):
         found = self.compared(theirs, ours)
         self.assertEqual((found["skills"]["mail"]["difference"], found["skills"]["mail"]["verdict"]), (-1.0, "second"))
 
+    def test_the_order_of_a_reports_lines_does_not_change_which_questions_are_paired(self):
+        """A question is paired with itself by its world and its name, in whatever order a report lists
+        its lines: the same answers in another order still differ by nothing."""
+        ours = self.campaign_of("a", answers=(RIGHT, WRONG, WRONG))
+        theirs = self.campaign_of("b", answers=(RIGHT, WRONG, WRONG))
+        self.rewrite(theirs, lambda made: made["questions"].reverse())
+        found = self.compared(ours, theirs)
+        self.assertIs(found["paired"], True)
+        self.assertEqual((found["skills"]["mail"]["difference"], found["skills"]["mail"]["interval"]),
+                         (0.0, [0.0, 0.0]))
+
     def test_the_paired_difference_is_taken_question_by_question(self):
         """Each side wrong on another question: unpaired the means are equal; paired the spread shows."""
         ours = self.campaign_of("a", answers=(RIGHT, WRONG, RIGHT))

@@ -306,6 +306,11 @@ class ReportTest(Case):
         (self.runs / "20261222T020000-all-c2").mkdir()
         (self.runs / "20261222T020000-all-c2" / campaign.FILE).write_text("{")
         self.assertIn("# kbench campaign " + self.dir.name, score())
+        # Of two campaigns that name the run (one gone on with under a copy, say), the newer is meant.
+        older = self.runs / "20261221T010000-all-c2"
+        older.mkdir()
+        campaign.write(older, campaign.read(self.dir))
+        self.assertIn("# kbench campaign " + self.dir.name, score())
         alone = self.run_of(303)  # newer than both, and in no campaign's file
         self.assertIn("# kbench run " + alone.name, score())
 
