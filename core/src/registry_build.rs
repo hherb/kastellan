@@ -22,6 +22,7 @@ mod spawn_screen;
 use advertise::{advertisement_warnings, withhold_kind_mismatches, Advertisement};
 pub use loaded::{
     build_registry_loaded_payload, sha256_argv0_list, LoadedToolRecord, NetGrant,
+    NET_LISTS_DROPPED_KEY,
 };
 
 /// Every worker the daemon may register. Adding a worker = add its
@@ -76,7 +77,7 @@ fn entry_is_vm(_entry: &crate::scheduler::tool_dispatch::ToolEntry) -> bool {
 /// Build the registry of tools the scheduler may dispatch by resolving every
 /// [`WORKER_MANIFESTS`] entry against the host environment. Pre-fetches each
 /// manifest's argv allowlist from the `tool_allowlists` DB table (the only
-/// async step), then delegates to the pure [`assemble_registry`].
+/// async step), then delegates to the pure [`assemble_registry_checking_env`].
 ///
 /// `exe_dir` (the directory of the running `kastellan` binary, from
 /// `current_exe()`) seeds the exe-relative sibling discovery default; pass
@@ -141,8 +142,11 @@ pub async fn build_tool_registry(
 /// [`ResolveCtx`] and produce the registry + the per-tool records for the
 /// `registry.loaded` audit row. No async, no DB — unit-testable with fakes.
 ///
-/// `Register` ⇒ insert + record + INFO log; `Disabled` ⇒ INFO log only;
-/// `Misconfigured` ⇒ ERROR log only (the daemon still starts — fail-soft).
+/// `Register` ⇒ insert + record + INFO log, unless a screen refuses the tool
+/// (`registry_build/spawn_screen.rs`: ERROR log only); `Disabled` ⇒ INFO log
+/// only; `Misconfigured` ⇒ ERROR log only. No refusal here stops the daemon
+/// (fail-soft), but a refused tool's methods are not advertised, and the daemon
+/// does stop when `KASTELLAN_SIFT_READ_METHODS` lists one of those.
 ///
 /// This is [`assemble_registry_checking_env`] with an environment in which
 /// every value is text: what a test with a fake environment wants.
@@ -181,9 +185,11 @@ pub fn assemble_registry_checking_env(
             continue;
         }
         let name = m.name();
+        let stored_rows = ctx.allowlist;
         // This tool's own view of the environment: the same values, with every
         // key it reads written down, so that a value that is not text (which
-        // it is given as "unset") can be held against it below.
+        // it is given as "unset") can be held against it below. It takes the
+        // name `ctx`, so that no read in this loop can go round the recorder.
         let recorder = env_text::Recorder::new(ctx.get_env);
         let recording_get_env = |key: &str| recorder.get(key);
         let ctx = &ResolveCtx { get_env: &recording_get_env, ..*ctx };
@@ -192,12 +198,13 @@ pub fn assemble_registry_checking_env(
         // and what those screens learned about its network entries
         // (`spawn_screen::screen`, which logs its own refusals). Run here, and
         // not in the `Register` arm, because the screens read the environment
-        // too and the check below must come after the last read.
+        // too and the check below must come after the last read: it consumes
+        // the recorder, so a later use of `ctx` does not compile.
         let screened = match &resolution {
             Resolution::Register(entry) => spawn_screen::screen(name, entry, ctx),
             _ => None,
         };
-        if let Some(detail) = env_text::refusal(name, &recorder.not_text(env_is_not_text)) {
+        if let Some(detail) = env_text::refusal(name, &recorder.into_not_text(env_is_not_text)) {
             tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
             continue;
         }
@@ -219,7 +226,7 @@ pub fn assemble_registry_checking_env(
                 // fix.
                 let declaration = m.allowlist();
                 let al_key = declaration.map(|d| d.tool).unwrap_or(name);
-                let rows = (ctx.allowlist)(al_key);
+                let rows = stored_rows(al_key);
                 // The ENFORCEMENT view: every stored row, kind-blind, exactly as
                 // the worker itself receives it. The audit record describes this
                 // set, not the advertised one, so `allowlist_len` keeps meaning
@@ -272,8 +279,8 @@ pub fn assemble_registry_checking_env(
                     // are kind-blindly enforced, so those calls succeed. The
                     // planner would abandon a working tool, re-inventing #533's
                     // failure from the opposite side. `partition_dead_rows` guards
-                    // the same inversion for its own filter (`live.is_empty() &&
-                    // !rows.is_empty()`) and cannot guard this one, because by
+                    // the same inversion for its own filter (every row dead and no
+                    // net entry live) and cannot guard this one, because by
                     // the time it runs the mismatched rows are already gone and
                     // an all-mismatch is indistinguishable from an empty table.
                     if of_declared_kind.is_empty() && !rows.is_empty() {

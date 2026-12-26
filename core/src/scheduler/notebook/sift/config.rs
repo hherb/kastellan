@@ -64,7 +64,11 @@ pub fn sift_config(
                     return Err(format!("KASTELLAN_SIFT_READ_METHODS: `{m}` can never be a sift's read (a sift or a skill)"));
                 }
                 if !known(m) {
-                    return Err(format!("KASTELLAN_SIFT_READ_METHODS: `{m}` is not an advertised method"));
+                    return Err(format!(
+                        "KASTELLAN_SIFT_READ_METHODS: `{m}` is not an advertised method (misspelled, or \
+                         its tool is not registered: look for `worker disabled; skipping` or `worker \
+                         misconfigured; skipping` earlier in this log)"
+                    ));
                 }
             }
             listed

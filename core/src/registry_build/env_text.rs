@@ -11,8 +11,8 @@
 //!
 //! "Unset" is rarely harmless. A tool falls back to a default binary the
 //! operator overrode, a feature the operator switched on stays off, and
-//! `KASTELLAN_EGRESS_FORCE_ROUTING` reads as off. A malformed value of the
-//! same key is refused in words; a value that could not even be read was not.
+//! `KASTELLAN_EGRESS_FORCE_ROUTING` reads as off, all without a word about the
+//! value that was there.
 //!
 //! # Who can meet it
 //!
@@ -21,16 +21,16 @@
 //! operator overlay) whole (measured, systemd 255, 2026-12-26); the launchd
 //! backend reads the files as text when it installs, and fails. A daemon
 //! started any other way inherits its parent's environment as bytes: by hand
-//! from a shell, by a script, by another service manager. The rest of the
-//! daemon's settings have the same fault and no fix yet (issue 1126).
+//! from a shell, by a script, by another service manager. Most of the daemon's
+//! other settings have the same fault and no fix yet (issue 1126).
 //!
 //! # The fix
 //!
 //! The registry cannot change what a manifest was told (the type is
-//! `Option<String>`, in 34 places). It can know **which keys the registration
+//! `Option<String>` everywhere). It can know **which keys the registration
 //! of one tool read**, by handing that tool a `get_env` that writes each key
-//! down ([`Recorder`]), and it can ask afterwards whether any of them holds a
-//! value that is not text ([`is_not_text`], through the caller). If one does,
+//! down ([`Recorder`]), and it can ask after the last read whether any of them
+//! holds a value that is not text ([`is_not_text`], through the caller). If one does,
 //! the tool decided what it is from a setting it could not read, and it is
 //! not registered ([`refusal`]). A tool that never read the key is untouched.
 
@@ -71,9 +71,11 @@ impl<'a> Recorder<'a> {
         (self.read)(key)
     }
 
-    /// The keys read so far whose value `is_not_text`, in alphabetical order.
-    pub(super) fn not_text(&self, is_not_text: &dyn Fn(&str) -> bool) -> Vec<String> {
-        self.asked.borrow().iter().filter(|key| is_not_text(key)).cloned().collect()
+    /// The keys that were read and whose value `is_not_text`, in alphabetical
+    /// order. Consumes the recorder: a key read after this answer would be a
+    /// key nobody checked, and so the compiler refuses such a read.
+    pub(super) fn into_not_text(self, is_not_text: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.asked.into_inner().into_iter().filter(|key| is_not_text(key)).collect()
     }
 }
 
@@ -115,18 +117,20 @@ mod tests {
     #[test]
     fn the_recorder_reads_through_and_lists_what_was_read() {
         let env = |k: &str| (k == "KASTELLAN_B").then(|| "b".to_string());
-        let recorder = Recorder::new(&env);
-
-        assert_eq!(recorder.get("KASTELLAN_B"), Some("b".to_string()), "the value is passed on");
-        assert_eq!(recorder.get("KASTELLAN_A"), None);
-        assert_eq!(recorder.get("KASTELLAN_B"), Some("b".to_string()), "read twice");
+        let after_three_reads = || {
+            let recorder = Recorder::new(&env);
+            assert_eq!(recorder.get("KASTELLAN_B"), Some("b".to_string()), "the value is passed on");
+            assert_eq!(recorder.get("KASTELLAN_A"), None);
+            assert_eq!(recorder.get("KASTELLAN_B"), Some("b".to_string()), "read twice");
+            recorder
+        };
 
         // Asked which of the keys it read are not text: sorted, each once, and
         // never a key it was not asked for.
         let every_key = |_k: &str| true;
-        assert_eq!(recorder.not_text(&every_key), ["KASTELLAN_A", "KASTELLAN_B"]);
+        assert_eq!(after_three_reads().into_not_text(&every_key), ["KASTELLAN_A", "KASTELLAN_B"]);
         let only_c = |k: &str| k == "KASTELLAN_C";
-        assert!(recorder.not_text(&only_c).is_empty(), "KASTELLAN_C was never read");
+        assert!(after_three_reads().into_not_text(&only_c).is_empty(), "KASTELLAN_C was never read");
     }
 
     #[test]

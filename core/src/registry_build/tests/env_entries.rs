@@ -271,6 +271,109 @@ fn a_value_that_is_not_text_under_a_key_no_tool_read_refuses_nothing() {
     assert!(reg.lookup("reads-good").is_some());
 }
 
+/// Reading a key is what makes a tool answerable for its value, so WHEN the
+/// extra-CA screen reads its key is behaviour: only for a tool with a net
+/// allowlist, and only when force-routing is on. Read any earlier, a value
+/// that is not text would cost the operator every tool, `shell-exec` too.
+#[test]
+fn the_extra_ca_key_is_read_only_for_a_tool_it_could_concern() {
+    let allowlist = |_t: &str| Vec::new();
+    let forced = |k: &str| (k == "KASTELLAN_EGRESS_FORCE_ROUTING").then(|| "1".to_string());
+    let not_forced = |_k: &str| None;
+    let not_text = |k: &str| k == EXTRA_CA_ENV;
+    let dials = || FakeOutcome::RegisterWithNet(vec!["example.org:443".to_string()]);
+    type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+    let cases: [(&str, FakeOutcome, Env, bool); 3] = [
+        ("force-routed, dials a host", dials(), &forced, false),
+        ("force-routing on, dials nothing", FakeOutcome::Register, &forced, true),
+        ("dials a host, force-routing off", dials(), &not_forced, true),
+    ];
+    for (what, outcome, env, registers) in cases {
+        let m = FakeManifest { name: "t", outcome, allowlist: None, advertise_doc: true };
+        let ctx = ctx_with_env(env, &allowlist);
+        let (reg, _loaded, _docs) = assemble_registry_checking_env(&[&m], &ctx, &not_text);
+        assert_eq!(reg.lookup("t").is_some(), registers, "{what}");
+    }
+}
+
+/// Everything `f` logs, as text. Scoped to this thread, so tests running
+/// beside it are not caught in it.
+fn logged(f: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("sink mutex").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    let bytes = sink.0.lock().expect("sink mutex").clone();
+    String::from_utf8(bytes).expect("the log is text")
+}
+
+/// A refusal is worth what the operator reads of it. The words are tested
+/// beside the functions that write them; this is that the assembly hands those
+/// functions the tool's own endpoints and logs their answer.
+#[test]
+fn the_extra_ca_refusal_reaches_the_log_with_the_endpoint_at_fault() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let env = |k: &str| match k {
+        "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+        EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
+        _ => None,
+    };
+    let log = logged(|| {
+        assemble_registry(&[&fetchy(ONE_LOCAL)], &ctx_with_env(&env, &allowlist));
+    });
+
+    for needle in ["ERROR", "worker misconfigured; skipping", "fetchy", LOCAL_ENDPOINTS_ENV, "[::1]:<port>"] {
+        assert!(log.contains(needle), "{needle:?} missing from: {log}");
+    }
+}
+
+/// The value that is not text is what the operator must hear about, whatever
+/// the manifest answered: "disabled" may be the wrong reading of that very key.
+#[test]
+fn a_tool_that_answers_disabled_after_reading_a_value_that_is_not_text_is_an_error() {
+    let allowlist = |_t: &str| Vec::new();
+    let ctx = test_ctx(&allowlist);
+    let not_text = |k: &str| k == "KASTELLAN_FAKE_SWITCH";
+    let m = SwitchedOff { key: "KASTELLAN_FAKE_SWITCH" };
+    let log = logged(|| {
+        assemble_registry_checking_env(&[&m], &ctx, &not_text);
+    });
+
+    assert!(log.contains("ERROR") && log.contains("KASTELLAN_FAKE_SWITCH"), "{log}");
+    assert!(!log.contains("worker disabled"), "that answer came from the wrong reading: {log}");
+}
+
+/// A tool that is off unless its key is set.
+struct SwitchedOff {
+    key: &'static str,
+}
+impl WorkerManifest for SwitchedOff {
+    fn name(&self) -> &'static str {
+        "switched-off"
+    }
+    fn tool_doc(&self) -> Option<crate::worker_manifest::ToolDoc> {
+        None
+    }
+    fn resolve(&self, ctx: &ResolveCtx<'_>) -> Resolution {
+        assert_eq!((ctx.get_env)(self.key), None, "a value that is not text reads as unset");
+        Resolution::Disabled { detail: "its switch is not set".into() }
+    }
+}
+
 // ---- issue 1124, item 7: what the `registry.loaded` row says a tool may dial ----
 
 /// A row and a declared local endpoint: the record names every entry the

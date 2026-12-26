@@ -86,8 +86,10 @@ pub struct ForceRoutingConfig {
     pub(crate) cert_pins: Option<CertPinMap>,
     /// Operator upstream extra-CA config (#492). `Some` ⇒ non-empty (an
     /// empty/`{}` config normalizes to `None` in [`from_env`]). Selected per
-    /// worker in [`ForceRoutingConfig::upstream_ca_for`] and handed to the
-    /// sidecar via `upstream_extra_ca`. `None` (the default, and the only value
+    /// worker, for a tool in [`sidecar_posture`] and for the email channel in
+    /// [`ForceRoutingConfig::upstream_ca_for`] (both by
+    /// [`select_ca_for_allowlist`]), and handed to the sidecar via
+    /// `upstream_extra_ca`. `None` (the default, and the only value
     /// any test or e2e constructs) keeps the webpki-only upstream path
     /// byte-identical.
     pub(crate) upstream_cas: Option<UpstreamCaMap>,
@@ -129,7 +131,8 @@ impl ForceRoutingConfig {
     }
 
     /// The upstream extra CA to hand a force-routed worker's sidecar, given the
-    /// worker's allowlist (#492).
+    /// worker's allowlist (#492). For the email channel, which builds its own
+    /// sidecar; a tool's spawn asks [`sidecar_posture`].
     ///
     /// `Ok(None)` — no config, or none of this worker's allowlisted hosts has a
     /// CA configured (→ byte-identical webpki-only upstream). `Ok(Some(path))` —

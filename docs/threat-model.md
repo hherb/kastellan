@@ -265,7 +265,8 @@ proxy's webpki-only upstream leg until the operator sets
 trust-scope rule is **enforced, not documented**: an anchor is handed to a
 sidecar only when that worker's allowlist resolves to a **single private
 origin written as an IP literal** (privateness decided by the same
-`is_denied_range`), and a refusal **fails the spawn**; PEMs are read at daemon
+`is_denied_range`), and a refusal **fails the spawn** (a tool whose every spawn
+it would fail is not registered at boot, with the reason in the log); PEMs are read at daemon
 startup, fail-closed. Known limitation: keying is per-**host**, not
 per-`host:port`, so two private services sharing one address share an anchor —
 give co-located private services distinct addresses.

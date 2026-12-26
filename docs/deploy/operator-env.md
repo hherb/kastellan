@@ -80,8 +80,8 @@ the same subset, so one overlay behaves identically on both platforms:
 >
 > A daemon started by hand inherits whatever its shell holds. There, a tool
 > that reads such a setting is refused when the tool registry is built
-> (`worker misconfigured; skipping`, naming the key), and any other setting
-> with such a value is read as if the key were not set ([#1126]).
+> (`worker misconfigured; skipping`, naming the key), and most other settings
+> with such a value are read as if the key were not set ([#1126]).
 
 [#552]: https://github.com/hherb/kastellan/issues/552
 [#1126]: https://github.com/hherb/kastellan/issues/1126
@@ -124,7 +124,9 @@ scrapbook, and lets the answer show them as a table built by code. Two knobs:
   list the daemon runs with, as the `sift` entry's `allowed` line in its
   `<tools>`.
 
-A bad value of either stops the daemon at boot, naming the key. A key set to
+A bad value of either stops the daemon at boot, naming the key. If a method you
+listed is spelled right, its tool was not registered: an earlier `worker
+disabled; skipping` or `worker misconfigured; skipping` line says why. A key set to
 the empty string (`KASTELLAN_SIFT_MAX_READS=`) is a bad value, not unset.
 
 ## Model sampling lives on the backend
@@ -190,11 +192,14 @@ not declare a SearXNG that searches the public web: its results could then send
 
 **Beside an extra CA.** `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` is keyed by
 address, whatever the port. A local endpoint on an address that holds an extra
-CA (a localmail's certificate on `127.0.0.1`, say) makes `web.fetch` and
-`web.research` tools that could never start, because both also reach other
-hosts. The daemon does not register them: it logs `worker misconfigured;
-skipping`, naming both keys. Declare the endpoint on the other loopback address
-(`[::1]:<port>`).
+CA (a localmail's certificate on `127.0.0.1`, say) keeps a web tool that also
+reaches any other host from ever starting. The daemon does not register such a
+tool: it logs `worker misconfigured; skipping`, naming both keys. Serve and
+declare the endpoint on the other loopback address (`[::1]:<port>`), and move
+`KASTELLAN_WEB_RESEARCH_ENDPOINT` with it if that names the same service.
+
+A tool that is not registered has no advertised methods, so a
+`KASTELLAN_SIFT_READ_METHODS` that lists one of them stops the daemon at boot.
 
 Declare only read-only services, never one with authority such as Postgres or
 the guard. The other cautions are in the user manual,

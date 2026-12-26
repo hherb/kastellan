@@ -6,17 +6,26 @@
 //!
 //! # What the row is for, and what must not happen to it
 //!
-//! The daemon writes one `registry.loaded` row at every start. It has two
-//! readers. An auditor reads what the daemon let each tool do. And
-//! `kastellan-cli memory l3 approve` reads the **names** of the registered
-//! tools out of the newest row: no names, no approval
-//! (`memory::l3_approval::extract_tool_names`, fail-closed).
+//! The daemon writes one `registry.loaded` row at every start. An auditor
+//! reads in it what the daemon let each tool do. Programs read the **names** of
+//! the registered tools out of it: `kastellan-cli memory l3 approve` and
+//! `memory l3 pin` from the newest row (no names, no approval:
+//! `memory::l3_approval::extract_tool_names`, fail-closed), and kbench from the
+//! audit files.
 //!
 //! The audit layer replaces any payload over 4096 bytes by a fingerprint
-//! (`kastellan_db::audit::truncate_payload`), names and all. So nothing added
-//! to this row may be able to push it over that size: the lists added for
-//! issue 1124's item 7 are left out again, with a flag, when the row would not
-//! fit with them ([`build_registry_loaded_payload`]).
+//! (`kastellan_db::audit::truncate_payload`), names and all. So what is added
+//! to this row must not cost it its names: the network records of issue 1124's
+//! item 7 are left out again, step by step and with a flag, when the row would
+//! not fit with them ([`build_registry_loaded_payload`]).
+//!
+//! # Who enforces the entries
+//!
+//! The recorded list is the tool's `Net::Allowlist`. The sandbox does not read
+//! its entries: the egress proxy enforces them, and only a force-routed worker
+//! has one. With force-routing off a worker shares the host's network and only
+//! its own check holds it to the list; the `egress.force_routing_disabled` row
+//! of the same start says when that is so.
 
 use kastellan_sandbox::Net;
 
@@ -30,32 +39,33 @@ pub struct LoadedToolRecord {
     /// (lexicographically sorted, trailing newline after the last entry;
     /// empty list → SHA-256 of the empty string).
     pub allowlist_sha256: String,
-    /// What the sandbox lets this tool dial. `None`, and then absent from the
-    /// row, for a tool that dials nothing itself: the record of such a tool is
-    /// the four keys above, as it always was.
+    /// The hosts this tool is allowed to dial. `None`, and then absent from the
+    /// row, for a tool that has no net allowlist: the record of such a tool is
+    /// the four keys above, as it always was. Also absent when even the counts
+    /// would not fit; the row then says `"net_lists_dropped": true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub net: Option<NetGrant>,
 }
 
-/// The network entries a registered tool's sandbox enforces (issue 1124,
-/// item 7).
+/// A registered tool's net allowlist (issue 1124, item 7). Who enforces it is
+/// in the module comment.
 ///
 /// `allowlist_len` and `allowlist_sha256` describe the `tool_allowlists`
 /// rows. They never said what the daemon's **environment** added to them: a
 /// declared local endpoint (`KASTELLAN_WEB_LOCAL_ENDPOINTS`), a search or
-/// embed endpoint. Those reach the sandbox's allowlist without any row, so
-/// the audit log did not say what the registry had allowed. This is the
-/// enforced list itself, whoever granted each entry.
+/// embed endpoint. Those reach the tool's net allowlist without any row, so
+/// the audit log did not say what the registry had allowed. This is that list
+/// itself, whoever granted each entry.
 #[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct NetGrant {
-    /// How many entries the sandbox enforces.
+    /// How many entries the list holds.
     pub len: usize,
     /// SHA-256 of the entries in the canonical form of [`sha256_argv0_list`]
     /// (sorted, a newline after each). Always present, so that a row whose
     /// lists were left out can still be held against a list an auditor
     /// rebuilds.
     pub sha256: String,
-    /// The entries (`host:port`), in the order the sandbox was given them.
+    /// The entries (`host:port`), in the order of the tool's policy.
     /// `None`, and then absent from the row, when the row would not have fit
     /// under the audit cap with the lists in it (the row then says
     /// `"net_lists_dropped": true`).
@@ -69,11 +79,12 @@ pub struct NetGrant {
 }
 
 impl NetGrant {
-    /// The record of `net`, or `None` for a policy that lets the tool dial
-    /// nothing itself (`Net::Deny`, the proxy's own policy, or an empty
-    /// allowlist, which is how a tool that reaches the world only through a
-    /// broker is spawned). `local_endpoints` are the tool's declared local
-    /// endpoints, from its own policy env. Pure.
+    /// The record of `net`, or `None` for a policy without an entry to record:
+    /// `Net::Deny`, or an empty allowlist, which is how a tool that reaches the
+    /// world only through a broker is spawned. (`Net::ProxyEgress` is the
+    /// egress proxy's own policy, open outbound; no tool has it.)
+    /// `local_endpoints` are the tool's declared local endpoints, from its own
+    /// policy env. Pure.
     pub fn of(net: &Net, local_endpoints: &[String]) -> Option<Self> {
         let Net::Allowlist(entries) = net else { return None };
         if entries.is_empty() {
@@ -100,14 +111,14 @@ impl NetGrant {
 }
 
 impl LoadedToolRecord {
-    /// The same record with its network lists left out.
-    fn without_net_lists(&self) -> Self {
+    /// The same record with `net` in place of its own network record.
+    fn with_net(&self, net: Option<NetGrant>) -> Self {
         Self {
             name: self.name.clone(),
             binary: self.binary.clone(),
             allowlist_len: self.allowlist_len,
             allowlist_sha256: self.allowlist_sha256.clone(),
-            net: self.net.as_ref().map(NetGrant::without_lists),
+            net,
         }
     }
 }
@@ -147,23 +158,32 @@ pub const NET_LISTS_DROPPED_KEY: &str = "net_lists_dropped";
 /// would store that whole. If it would not (see the module comment for what
 /// is lost then), the lists are left out of every tool and the payload says
 /// so under [`NET_LISTS_DROPPED_KEY`]; each tool keeps its count and its hash.
-/// The lists are all or nothing: a row that named the entries of some tools
-/// and not of others would read as if the others had none.
+/// If that does not fit either, the whole network record is left out of every
+/// tool, under the same flag. Each step is all or nothing: a row that named the
+/// entries of some tools and not of others would read as if the others had
+/// none.
 ///
 /// "Would store whole" is asked of the audit layer itself
 /// ([`kastellan_db::audit::truncate_payload`]), not of a copy of its limit.
 ///
-/// A payload that is over the cap even without the lists is returned as it
-/// is: the tool names and binary paths alone are too long, which was so
-/// before this function knew of any list, and is not this function's to hide.
+/// A payload that is over the cap even then is returned all the same: the tool
+/// names and binary paths alone (and the flag's few bytes) are too long, and
+/// that is not this function's to hide.
 pub fn build_registry_loaded_payload(tools: &[LoadedToolRecord]) -> serde_json::Value {
     let full = serde_json::json!({ "tools": tools });
     if stored_whole(&full) {
         return full;
     }
-    let lean: Vec<LoadedToolRecord> =
-        tools.iter().map(LoadedToolRecord::without_net_lists).collect();
-    serde_json::json!({ "tools": lean, NET_LISTS_DROPPED_KEY: true })
+    let flagged = |net: fn(&NetGrant) -> Option<NetGrant>| {
+        let tools: Vec<LoadedToolRecord> =
+            tools.iter().map(|t| t.with_net(t.net.as_ref().and_then(net))).collect();
+        serde_json::json!({ "tools": tools, NET_LISTS_DROPPED_KEY: true })
+    };
+    let counts_only = flagged(|net| Some(net.without_lists()));
+    if stored_whole(&counts_only) {
+        return counts_only;
+    }
+    flagged(|_net| None)
 }
 
 /// True iff the audit layer would store `payload` as it is, and not replace it
@@ -253,6 +273,35 @@ mod tests {
             }
         }
         assert!(flipped_at.is_some_and(|n| n > 50), "the cap was crossed in range: {flipped_at:?}");
+    }
+
+    #[test]
+    fn a_row_that_fitted_before_the_net_records_keeps_its_names() {
+        // Grow the binary paths until even the names and paths alone are over
+        // the cap. As long as those fit (with the flag), what this payload
+        // adds must not cost the row its names, the counts and hashes included.
+        let mut left_out_whole = false;
+        for pad in 0..PAYLOAD_MAX_BYTES {
+            let mut tools = [tool("web-fetch", 2), tool("web-research", 2), tool("mail", 2)];
+            for t in &mut tools {
+                t.binary = format!("/{}", "p".repeat(pad));
+            }
+            let mut bare = serde_json::json!({ "tools": tools, NET_LISTS_DROPPED_KEY: true });
+            for t in bare["tools"].as_array_mut().expect("an array") {
+                t.as_object_mut().expect("an object").remove("net");
+            }
+            if size(&bare) > PAYLOAD_MAX_BYTES {
+                break;
+            }
+            let payload = build_registry_loaded_payload(&tools);
+            assert!(stored_whole(&payload), "{pad}: {} bytes", size(&payload));
+            assert_eq!(crate::memory::l3_approval::extract_tool_names(&payload).len(), 3);
+            if payload["tools"][0].get("net").is_none() {
+                assert_eq!(payload[NET_LISTS_DROPPED_KEY], true, "and it says so");
+                left_out_whole = true;
+            }
+        }
+        assert!(left_out_whole, "the walk reached the size where the counts do not fit");
     }
 
     #[test]

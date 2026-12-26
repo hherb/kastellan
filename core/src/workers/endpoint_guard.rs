@@ -276,8 +276,11 @@ fn dead_entry_detail(
 /// `net_entries` (issue 1124, item 5: it used to be passed in, and the caller
 /// counted declared local endpoints only):
 ///
-/// * **Some entry is live.** That entry cannot come from a row, because every
-///   row is dead and an entry is dead or live by its host alone. It comes from
+/// * **Some entry is live.** That entry cannot come from a row. Every row given
+///   here is dead, and an entry is dead or live by its host alone. A row of
+///   another kind, which the caller has already taken out but which is in the
+///   net list all the same, is dead too: the table's CHECK (migration `0021`)
+///   makes an `argv0` row start with `/`, and no host does. So it comes from
 ///   the daemon's environment: a search endpoint, an embed endpoint, a declared
 ///   local endpoint. The tool works through it, and every row is still dead, so
 ///   every row is withheld and `live` is empty. A [`NetScreen::Warn`] is always

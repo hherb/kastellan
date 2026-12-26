@@ -47,8 +47,8 @@ use crate::worker_lifecycle::force_route::{
 
 /// What the screens of [`screen`] learned about a tool they let through.
 pub(super) struct Screened {
-    /// Every `host:port` the sandbox lets the tool dial; empty for a tool
-    /// whose network policy is not an allowlist.
+    /// Every `host:port` of the tool's net allowlist; empty for a tool whose
+    /// network policy is not an allowlist.
     pub(super) net_entries: Vec<String>,
     /// The entries of `net_entries` proved undialable (a `localhost` name
     /// under force-routing, a malformed host). The advertisement must not tell
@@ -105,12 +105,12 @@ pub(super) fn screen(
         ctx.get_env,
     );
     // Net entries this screen proved statically undialable. Captured
-    // rather than only logged because the advertisement below must
-    // not tell the planner such a host is reachable.
+    // rather than only logged because the advertisement (written by the
+    // caller, in `registry_build.rs`) must not tell the planner such a
+    // host is reachable.
     let mut dead_net_entries: Vec<String> = Vec::new();
-    // Every host:port the sandbox lets this tool dial, kept (the
-    // entry itself moves into the registry below) so that the
-    // advertisement can tell "every row is dead, but an entry from
+    // Every host:port of the tool's net allowlist, handed back so that
+    // the advertisement can tell "every row is dead, but an entry from
     // the environment is live" from "nothing here is live".
     let net_entries: Vec<String> = match &entry.policy.net {
         kastellan_sandbox::Net::Allowlist(entries) => entries.clone(),
@@ -206,37 +206,73 @@ fn extra_ca_refusal(
     Some(format!(
         "every spawn of {tool} would be refused ({refusal}), so the tool is not registered: \
          the planner would be shown a tool whose every call fails. {remedy}",
-        remedy = remedy(&map, local_endpoints),
+        remedy = remedy(tool, &map, net_entries, local_endpoints),
     ))
 }
 
-/// What the operator can change. When one of the tool's declared local
-/// endpoints sits on an address an anchor is keyed on, that is the cause worth
-/// naming, with the way out; otherwise the general way out.
-fn remedy(map: &UpstreamCaMap, local_endpoints: &[String]) -> String {
-    let shared: Vec<&str> = local_endpoints
-        .iter()
-        .filter(|endpoint| is_on_an_anchors_address(map, endpoint))
-        .map(String::as_str)
-        .collect();
-    if shared.is_empty() {
+/// What the operator can change, so that the tool registers at the next start
+/// and is not refused a second time for the next reason. Three cases:
+///
+/// * a tool whose sidecar tunnels can use no anchor at all, so its own entry on
+///   the anchor's address has to go, whatever its other hosts are;
+/// * a declared local endpoint sits on an anchor's address: that is the cause
+///   worth naming, and it moves, together with everything else of this tool on
+///   that address (a search endpoint is often the same service);
+/// * otherwise the general way out.
+fn remedy(
+    tool: &str,
+    map: &UpstreamCaMap,
+    net_entries: &[String],
+    local_endpoints: &[String],
+) -> String {
+    let on_an_anchor = |entries: &[String]| -> Vec<String> {
+        entries.iter().filter(|e| is_on_an_anchors_address(map, e)).cloned().collect()
+    };
+    let at_fault = on_an_anchor(net_entries);
+    if force_route::disable_mitm_for(tool) {
         return format!(
-            "Remove the {ENV_UPSTREAM_EXTRA_CA} entry for that origin, or take the other hosts \
-             out of this tool's allowlist."
+            "The sidecar of {tool} never uses an anchor, so take {at_fault:?} out of {tool}'s \
+             allowlist, or remove the {ENV_UPSTREAM_EXTRA_CA} entry for that address."
         );
     }
+    let shared = on_an_anchor(local_endpoints);
+    if shared.is_empty() {
+        return format!(
+            "{at_fault:?} is on an address {ENV_UPSTREAM_EXTRA_CA} holds an anchor for (an \
+             allowlist row, or an endpoint setting of this tool). Remove the \
+             {ENV_UPSTREAM_EXTRA_CA} entry for that origin, or take the other hosts out of this \
+             tool's allowlist."
+        );
+    }
+    let example = match free_loopback_address(map) {
+        Some(host) => format!(" (for example `{host}:<port>`)"),
+        None => String::new(),
+    };
+    let others: Vec<&String> = at_fault.iter().filter(|e| !shared.contains(e)).collect();
+    let others = if others.is_empty() { String::new() } else { format!(", here {others:?}") };
     format!(
         "{LOCAL_ENDPOINTS_ENV} declares {shared:?} on an address that {ENV_UPSTREAM_EXTRA_CA} \
-         holds an anchor for, and an anchor is keyed by address whatever the port. Declare the \
-         local endpoint on another loopback address (for example `[::1]:<port>` in place of \
-         `127.0.0.1:<port>`), or remove the {ENV_UPSTREAM_EXTRA_CA} entry for that address."
+         holds an anchor for, and an anchor is keyed by address whatever the port. Serve and \
+         declare the local endpoint on another loopback address{example}, and with it whatever \
+         else this tool reaches on that address (a search or embedding endpoint{others}); or \
+         remove the {ENV_UPSTREAM_EXTRA_CA} entry for that address."
     )
 }
 
-/// True iff `endpoint` (`ip:port`, the form `LocalEndpoints::net_entries`
-/// gives) is on an address `map` holds an anchor for. The map's keys are
-/// addresses in their canonical form, which is what `IpAddr`'s `Display`
-/// gives too. Anything that is not `ip:port` is on no address.
+/// A loopback address that holds no anchor, as it is written before a port, to
+/// propose to the operator. `[::1]` first: it needs no alias on macOS.
+fn free_loopback_address(map: &UpstreamCaMap) -> Option<&'static str> {
+    [("::1", "[::1]"), ("127.0.0.2", "127.0.0.2")]
+        .into_iter()
+        .find(|(ip, _)| !map.entries().any(|(host, _path)| host == *ip))
+        .map(|(_, written)| written)
+}
+
+/// True iff `endpoint` (`ip:port`, the form `LocalEndpoints::net_entries` and
+/// a literal address in a net allowlist have) is on an address `map` holds an
+/// anchor for. The map's keys are addresses in their canonical form, which is
+/// what `IpAddr`'s `Display` gives too. Anything that is not `ip:port` is on no
+/// address.
 fn is_on_an_anchors_address(map: &UpstreamCaMap, endpoint: &str) -> bool {
     let Ok(addr) = endpoint.parse::<SocketAddr>() else { return false };
     let ip = addr.ip().to_string();
@@ -336,6 +372,65 @@ mod tests {
         .expect("a tunnelling worker is refused an anchor");
 
         assert!(detail.contains("transparent-tunnel"), "{detail}");
+    }
+
+    #[test]
+    fn a_tunnelling_worker_is_told_to_drop_the_row_and_not_the_other_hosts() {
+        // A tunnelling worker can never use an anchor, so "take the other
+        // hosts out" would lead from one refusal to the next: what has to go
+        // is its own entry on the anchor's address (or the anchor).
+        for entries in [&["127.0.0.1:8443"][..], &["example.org:443", "127.0.0.1:8443"][..]] {
+            let detail =
+                extra_ca_refusal("browser-driver", &allowlist(entries), &[], &forced(CA_ON_V4))
+                    .expect("refused, alone or mixed");
+            assert!(!detail.contains("take the other hosts out"), "{detail}");
+            assert!(
+                detail.contains(r#"take ["127.0.0.1:8443"] out of browser-driver's allowlist"#),
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_address_the_remedy_proposes_holds_no_anchor_itself() {
+        // The anchor is on `::1` here, so proposing `[::1]` would send the
+        // operator back to the address at fault.
+        let on_v6 = r#"{"::1":"/etc/kastellan/localmail-ca.pem"}"#;
+        let refuse = |extra_ca: &'static str| {
+            extra_ca_refusal(
+                "web-fetch",
+                &allowlist(&["example.org:443", "[::1]:18712"]),
+                &strings(&["[::1]:18712"]),
+                &forced(extra_ca),
+            )
+            .expect("a mixed allowlist is refused")
+        };
+        let detail = refuse(on_v6);
+        assert!(detail.contains(r#"["[::1]:18712"]"#), "the endpoint at fault: {detail}");
+        assert!(!detail.contains("[::1]:<port>"), "{detail}");
+        assert!(detail.contains("127.0.0.2:<port>"), "{detail}");
+
+        // Every address it could propose holds an anchor: it proposes none.
+        let detail = refuse(r#"{"::1":"/a.pem","127.0.0.2":"/b.pem"}"#);
+        assert!(!detail.contains(":<port>"), "{detail}");
+        assert!(detail.contains("another loopback address"), "{detail}");
+    }
+
+    #[test]
+    fn the_remedy_names_what_else_is_on_the_anchors_address() {
+        // web-research with its search endpoint on the same address: moving
+        // the local endpoint alone would only be refused again.
+        let detail = extra_ca_refusal(
+            "web-research",
+            &allowlist(&["example.org:443", "127.0.0.1:8888", "127.0.0.1:18711"]),
+            &strings(&["127.0.0.1:18711"]),
+            &forced(CA_ON_V4),
+        )
+        .expect("a mixed allowlist is refused");
+
+        assert!(detail.contains(r#"declares ["127.0.0.1:18711"]"#), "{detail}");
+        assert!(detail.contains(r#"["127.0.0.1:8888"]"#), "{detail}");
+        assert!(detail.contains("search or embedding endpoint"), "{detail}");
     }
 
     #[test]

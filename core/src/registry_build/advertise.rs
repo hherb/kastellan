@@ -4,7 +4,8 @@
 //!
 //! Moved out of `registry_build.rs` unchanged but for visibility (a
 //! movement-only commit): the four items below were private to that file and
-//! are `pub(super)` now, because `assemble_registry` still calls them.
+//! are `pub(super)` now, for the assembly in `registry_build.rs` and for
+//! `spawn_screen::screen`.
 
 use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
 

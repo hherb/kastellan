@@ -669,8 +669,8 @@ search that is not a declared local endpoint`, and does not contact the address.
   another address that it contacts itself. With forced egress routing (the
   default), that tool could never start, so the daemon does not register it: at
   start it logs `worker misconfigured; skipping` with the reason, and the agent
-  is not offered the tool. Use a different loopback address or remove one of the
-  two. `[::1]` works on both systems; so does `127.0.0.2` on Linux, and on macOS
+  is not offered the tool. Use a different loopback address (for the search
+  address too, if it is the same service) or remove one of the two. `[::1]` works on both systems; so does `127.0.0.2` on Linux, and on macOS
   after a loopback alias (`sudo ifconfig lo0 alias 127.0.0.2`).
 - If the web tools run in micro-VMs, rebuild their images first
   (`bash scripts/build-release.sh`, then

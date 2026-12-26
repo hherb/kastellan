@@ -28,6 +28,9 @@ fn a_bad_max_reads_names_its_key() {
 fn an_unknown_read_method_names_its_key() {
     let e = sift_config(None, Some("mail.nope"), &advertised()).unwrap_err();
     assert!(e.contains("KASTELLAN_SIFT_READ_METHODS") && e.contains("mail.nope"), "{e}");
+    // The method may be spelled right and its tool refused at boot: this error
+    // is the last line the daemon logs, so it points at the one with the cause.
+    assert!(e.contains("worker misconfigured; skipping"), "{e}");
 }
 
 #[test]
