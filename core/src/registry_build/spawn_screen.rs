@@ -176,9 +176,10 @@ pub(super) fn screen(
 /// it is not this screen's to report.)
 ///
 /// A value of `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` that does not parse also
-/// refuses. The daemon never gets here with one (it stops at boot, see
-/// [`force_route::from_env`]); `kastellan-cli` builds a registry too, without
-/// that check, and must not register from a setting no daemon would run with.
+/// refuses. The daemon never gets here with one: [`force_route::from_env`]
+/// runs first and stops it at boot. The arm is here so that this function has
+/// no branch that reads an unreadable value as "no value", for whoever builds
+/// a registry without that check in front of it.
 fn extra_ca_refusal(
     tool: &str,
     net: &Net,

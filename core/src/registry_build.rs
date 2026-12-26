@@ -1,14 +1,13 @@
 //! Shared construction of the scheduler's [`ToolRegistry`] — the host-side
 //! allowlist of *which* tools the daemon may dispatch.
 //!
-//! Factored out of the daemon binary (`main.rs`) so the operator CLI can
-//! rebuild an identical registry in-process (e.g. `memory l3 run`, which
-//! re-validates an approved skill's tools against the registry *as it is
-//! now* — the live TOCTOU close). The builder here has **no audit side
-//! effect**: it returns the per-tool records and the caller decides whether
-//! to write the `registry.loaded` row. The daemon writes it; the CLI must
-//! NOT (writing a spurious row would corrupt the snapshot the approval gate
-//! reads).
+//! Factored out of the daemon binary (`main.rs`) when the operator CLI rebuilt
+//! an identical registry in-process for `memory l3 run`. It no longer does:
+//! since #179 that command submits a task to the daemon, and **the daemon is
+//! the only caller of [`build_tool_registry`]**. The split it left is kept.
+//! The builder has **no audit side effect**: it returns the per-tool records
+//! and the caller decides whether to write the `registry.loaded` row. The
+//! daemon writes it, once, at every start.
 
 use crate::prompt_assembly::AdvertisedTool;
 use crate::scheduler::tool_dispatch::HANDOFF_TOOL;

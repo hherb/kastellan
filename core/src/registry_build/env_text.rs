@@ -14,6 +14,16 @@
 //! `KASTELLAN_EGRESS_FORCE_ROUTING` reads as off. A malformed value of the
 //! same key is refused in words; a value that could not even be read was not.
 //!
+//! # Who can meet it
+//!
+//! Not a daemon our supervisor started. systemd refuses to start a unit whose
+//! `EnvironmentFile=` holds such a value, and drops an optional one (the
+//! operator overlay) whole (measured, systemd 255, 2026-12-26); the launchd
+//! backend reads the files as text when it installs, and fails. A daemon
+//! started any other way inherits its parent's environment as bytes: by hand
+//! from a shell, by a script, by another service manager. The rest of the
+//! daemon's settings have the same fault and no fix yet (issue 1126).
+//!
 //! # The fix
 //!
 //! The registry cannot change what a manifest was told (the type is

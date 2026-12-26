@@ -68,7 +68,23 @@ the same subset, so one overlay behaves identically on both platforms:
 > a normal space prints as a space, a non-breaking one as `M-BM-`. Retype the
 > line rather than re-pasting it.
 
+> ⚠️ **Save the file as UTF-8.** A value that is not valid UTF-8 (a path with an
+> accented letter, in a file saved as Latin-1) does not reach a supervised
+> daemon at all. systemd will not start a unit whose `kastellan.env` holds one
+> (`Failed to load environment files: Invalid argument` in the journal), and it
+> drops a `kastellan.env.local` that holds one **whole**, every key of it: the
+> daemon starts on the generated file alone and logs
+> `operator overlay: … UNREADABLE`. On macOS `kastellan-cli install` stops on
+> such a file. `file kastellan.env.local` answers `ASCII text` or `UTF-8 text`
+> for a file that is safe.
+>
+> A daemon started by hand inherits whatever its shell holds. There, a tool
+> that reads such a setting is refused when the tool registry is built
+> (`worker misconfigured; skipping`, naming the key), and any other setting
+> with such a value is read as if the key were not set ([#1126]).
+
 [#552]: https://github.com/hherb/kastellan/issues/552
+[#1126]: https://github.com/hherb/kastellan/issues/1126
 
 Backslash line-continuations and C-style escapes inside quotes are *not*
 supported; a value needing either is out of contract on both platforms.
@@ -171,6 +187,14 @@ through the search-broker (`KASTELLAN_WEB_RESEARCH_USE_SEARCH_BROKER=1`) counts
 as public. Declaring a search endpoint says that its results are local, so do
 not declare a SearXNG that searches the public web: its results could then send
 `web.research` to any path on every declared endpoint.
+
+**Beside an extra CA.** `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` is keyed by
+address, whatever the port. A local endpoint on an address that holds an extra
+CA (a localmail's certificate on `127.0.0.1`, say) makes `web.fetch` and
+`web.research` tools that could never start, because both also reach other
+hosts. The daemon does not register them: it logs `worker misconfigured;
+skipping`, naming both keys. Declare the endpoint on the other loopback address
+(`[::1]:<port>`).
 
 Declare only read-only services, never one with authority such as Postgres or
 the guard. The other cautions are in the user manual,
