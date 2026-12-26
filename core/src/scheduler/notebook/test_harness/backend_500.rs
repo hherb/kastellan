@@ -44,7 +44,10 @@ pub(crate) async fn real_http_500(body: &str) -> AgentError {
             request.extend_from_slice(&chunk[..n]);
         }
         sock.write_all(response.as_bytes()).await.expect("write the response");
-        sock.shutdown().await.expect("close");
+        // A close that fails is not the fixture's to judge: the client may
+        // have read the whole response and closed first (`ENOTCONN` on
+        // macOS). What arrived is checked on the client's side, below.
+        let _ = sock.shutdown().await;
     });
     let router = Router::new(RouterConfig { local_url: url, timeout: std::time::Duration::from_secs(10), ..Default::default() })
         .expect("router");
