@@ -21,6 +21,8 @@ mod earlier_turn_findings;
 use earlier_turn_findings::*;
 mod loop_cases;
 use loop_cases::*;
+mod unread_reply_findings;
+use unread_reply_findings::*;
 
 fn search(step: u32, hits: Value) -> Value {
     json!({"step": step, "tool": "mail", "method": "mail.search", "parameters": {"hits": hits},
@@ -162,4 +164,8 @@ async fn the_sift_loop_legs() {
     a_failed_cancel_check_fails_the_task_with_its_error(&pool, &cluster.conn_spec).await;
     a_sift_whose_turn_cannot_be_recorded_is_refused(&pool, &cluster.conn_spec).await;
     sift_finished_counts_why_each_item_was_undecided(&pool).await;
+    a_sorter_call_the_backend_could_not_read_is_asked_again(&pool).await;
+    any_other_sorter_5xx_stops_the_sift_at_once(&pool).await;
+    a_second_unread_sorter_reply_stops_the_sift_and_its_item_is_next(&pool).await;
+    an_unread_sorter_reply_past_the_deadline_is_not_asked_again(&pool).await;
 }

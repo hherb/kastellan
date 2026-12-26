@@ -19,6 +19,10 @@
 //! 5xx still fails the task at once**: a backend that is down must not cost
 //! every task a second call.
 //!
+//! A sift's sorter call meets the same 5xx (DGX task 558) and follows the
+//! same rule: that item's call is made again once, and any other failure
+//! stops the sift (issue 1117, `notebook/sift/run/sort_call.rs`).
+//!
 //! No backend says "I could not parse the model's output" in those words,
 //! and each model's parser has its own message. So [`says_reply_unread`]
 //! looks for the few phrases those messages share ([`UNREAD_MARKERS`]). A

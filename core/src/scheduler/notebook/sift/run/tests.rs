@@ -47,3 +47,13 @@ fn a_cancel_during_the_reads_is_named_a_cancel() {
     assert_eq!(not_run_stop(&Executed::Again), Stop::ReadsNotRun);
     assert_eq!(not_run_stop(&finished(Outcome::Failed("blocked".into()))), Stop::ReadsNotRun);
 }
+
+/// The three errors a sift's rows hold are cut alike, by characters: a cut
+/// by bytes could split one.
+#[test]
+fn an_error_in_a_sift_row_is_cut_to_the_rows_cap() {
+    use crate::scheduler::inner_loop::llm_failure::FAILED_ROW_ERROR_CHARS;
+    let long = "é".repeat(FAILED_ROW_ERROR_CHARS + 100);
+    assert_eq!(rows::row_error(&long).chars().count(), FAILED_ROW_ERROR_CHARS);
+    assert_eq!(rows::row_error(&"the sorter is gone"), "the sorter is gone", "a short one is kept whole");
+}
