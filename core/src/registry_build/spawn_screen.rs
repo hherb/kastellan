@@ -258,6 +258,9 @@ mod tests {
         }
     }
 
+    /// A daemon env as the screen reads it, by reference.
+    type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
     fn allowlist(entries: &[&str]) -> Net {
         Net::Allowlist(entries.iter().map(|e| e.to_string()).collect())
     }
@@ -342,7 +345,7 @@ mod tests {
         let off = |k: &str| {
             (k == "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA").then(|| CA_ON_V4.to_string())
         };
-        let cases: [(&str, &Net, &dyn Fn(&str) -> Option<String>); 6] = [
+        let cases: [(&str, &Net, Env); 6] = [
             ("no anchor configured, not forced", &mixed, &unset),
             ("an anchor, but force-routing is off", &mixed, &off),
             ("forced, an empty map", &mixed, &forced("{}")),
