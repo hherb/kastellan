@@ -18,6 +18,14 @@ use crate::scheduler::audit::SCHEDULER_AUDIT_ACTOR;
 use crate::scheduler::inner_loop::llm_failure::FAILED_ROW_ERROR_CHARS;
 use crate::scheduler::inner_loop::{notebook_block_audit_payload, InnerLoopError, SinkBlock, TaskContext};
 
+/// An error as a sift's audit row holds it (`sorter_error`,
+/// `sorter_retry_error`, an error stop's `error`): its text, cut to
+/// [`FAILED_ROW_ERROR_CHARS`] characters. A router error can embed up to
+/// 1 KiB of a backend's response; the row needs the kind of failure. Pure.
+pub(super) fn row_error(e: &dyn std::fmt::Display) -> String {
+    e.to_string().chars().take(FAILED_ROW_ERROR_CHARS).collect()
+}
+
 /// The `sift.started` row; `reads` is the plan's count. When no reads plan
 /// runs (`costed`: none planned, or the reply was late) there is no
 /// `plan.formulate` row for this turn, so this one carries the turn's model cost.
@@ -59,7 +67,7 @@ pub(super) async fn error_stop(
     rows_unwritten: usize,
     e: InnerLoopError,
 ) -> InnerLoopError {
-    let error: String = e.to_string().chars().take(FAILED_ROW_ERROR_CHARS).collect();
+    let error = row_error(&e);
     tracing::warn!(task_id = ctx.task_id, error = %error, rows_unwritten, "sift: an error ended the sift");
     for (k, v) in [
         ("stopped", json!(Stop::Error.as_str())),

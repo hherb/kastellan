@@ -184,7 +184,7 @@ retry of any kind per turn**, and a retry's own failure is never retried:
 | A reply that **does not parse** or breaks a rule (#945) | Shown back once with the reason, thinking suppressed. A syntax error's re-ask quotes the line it is on (`line_at_error`, #1024). |
 | A **refusal** or a **`tool_calls`** in the text's place (issue 1076) | Not asked again. The task fails with `no_text_failure_detail` ("The language model refused to answer…"). |
 | An answer with **no table** after a sift kept rows, or a table naming no scrapbook ref (#960/#973) | Shown back once; if that fails, the answer is kept as it was. (A forced answer is not shown back: code attaches the table.) |
-| An **HTTP 5xx whose body says the backend could not read what the model wrote** (issue 1113: a malformed native tool call, which Ollama parses even when the request sent no `tools`) | Asked again once, the same turn, **thinking suppressed**; nothing is shown back, because no reply arrived. A second one fails the task in words (`unread_reply_failure_detail`), after gathering too: the forced-answer turn is not spent. The rule is a list of four phrases (`llm_failure/unread_reply.rs`, `UNREAD_MARKERS`), not a parse. |
+| An **HTTP 5xx whose body says the backend could not read what the model wrote** (issue 1113: a malformed native tool call, which Ollama parses even when the request sent no `tools`) | Asked again once, the same turn, **thinking suppressed**; nothing is shown back, because no reply arrived. A second one fails the task in words (`unread_reply_failure_detail`), after gathering too: the forced-answer turn is not spent. The rule is a list of four phrases (`llm_failure/unread_reply.rs`, `UNREAD_MARKERS`), not a parse. A sift's sorter call follows the same rule (issue 1117, below). |
 | Any other router error (any other HTTP status, a refused connection, a missing prompt) | `llm: <error>`, no retry. |
 
 If the **forced-answer turn itself** fails and something was found, code
@@ -266,6 +266,16 @@ What binds when you change it:
   (`summary::Stop`: `time`, `cancelled`, `sorter_failed`, `reads_failed`,
   `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
   the same.
+- **A failed sorter call stops the sift** (`sorter_failed`; its item is not
+  counted, so `next_from` is where it is): a sorter that cannot be reached
+  will not be reached for the next item either. One exception (issue 1117):
+  an HTTP 5xx whose body says the backend could not read what the model
+  wrote is one bad sample, so that item's call is made again once
+  (`sift/run/sort_call.rs`, by the rule of `llm_failure/unread_reply.rs`),
+  never past the deadline. `sift.finished` counts every call in
+  `sorter_calls` and the ones made again in `sorter_retries`, keeps what the
+  backend said of the newest of those in `sorter_retry_error`, and keeps the
+  error that stopped the sift in `sorter_error`.
 - **A refused sift is not a reviewer block**: it records `SIFT_REFUSED`
   (`sift.refused` row), a rejected skill invoke `INVOKE_REJECTED`, a reviewer
   block `BLOCKED` — the planner sees the reason, never the code.

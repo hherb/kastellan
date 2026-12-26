@@ -14,8 +14,9 @@
 //! 3. Show each item (its hit, then its reads, each through the summary's own
 //!    screen) to the sorter. An item the screen blocks is withheld and never
 //!    sorted (K4). Stop early at the fast lane's deadline, at an operator's
-//!    cancel, or when the sorter fails; the item it failed on is not counted,
-//!    so `next_from` starts there. When every read failed, nothing is sorted:
+//!    cancel, or when the sorter fails (a call the backend could not read is
+//!    made again once first, `run/sort_call.rs`); the item it failed on is not
+//!    counted, so `next_from` starts there. When every read failed, nothing is sorted:
 //!    an item decided on its hit alone would read as a real answer (#956).
 //! 4. Write the kept and withheld items to the scrapbook (K6), and record the
 //!    sift as one step whose result is a summary of counts and a sample (K9):
@@ -38,7 +39,6 @@ use super::template::{scrap_parts, unread_why};
 use super::item_views::ReadsMade;
 use super::{SIFT_METHOD, SIFT_READS_DECISION, SIFT_TOOL};
 use crate::cassandra::review::ChainReviewStage;
-use crate::scheduler::inner_loop::llm_failure::FAILED_ROW_ERROR_CHARS;
 use crate::cassandra::types::{DataClass, Plan, PlannedStep};
 use crate::scheduler::agent::FormulationMeta;
 use crate::scheduler::inner_loop::execute::{self, ExecState, Executed, StepPolicy};
@@ -51,7 +51,9 @@ use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
 mod check;
 use check::check;
 mod rows;
-use rows::{audit, audit_blocks, error_stop, started_payload};
+use rows::{audit, audit_blocks, error_stop, row_error, started_payload};
+mod sort_call;
+use sort_call::sort_item;
 
 /// Audit actions (K12), actor `scheduler`.
 pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";
@@ -155,8 +157,12 @@ pub(crate) async fn run_sift(
 
     // The sorter, one item at a time.
     let (mut counts, mut rows, mut stopped, mut sorter_calls) = (Counts::default(), Vec::new(), None, 0u32);
+    // Sorter calls made a second time because the backend could not read the
+    // first one's reply (issue 1117); they are in `sorter_calls` too. What
+    // the backend said of the newest one is kept, capped like `sorter_error`.
+    let (mut sorter_retries, mut sorter_retry_error) = (0u32, None::<String>);
     let mut unread = 0usize;
-    // Why the sorter failed, for `sift.finished` (#956), capped like a `plan.formulate_failed` row's.
+    // Why the sorter failed, for `sift.finished` (#956), capped like a `plan.formulate_failed` row's (`row_error`).
     let mut sorter_error: Option<String> = None;
     // Each failed read's code, counted for the items looked at — or, on a
     // `ReadsFailed` stop, for every read made (#956).
@@ -214,8 +220,15 @@ pub(crate) async fn run_sift(
             rows.push(row(RowKind::Withheld, json!({})));
             continue;
         }
-        sorter_calls += 1;
-        let raw = match sorter.sort(ctx, sorter_message(&p.keep_if, &p.fields, r.now, &v.views)).await {
+        // One call, or two when the backend could not read the first reply.
+        let sorted = sort_item(sorter, ctx, sorter_message(&p.keep_if, &p.fields, r.now, &v.views)).await;
+        sorter_calls += sorted.calls();
+        *failed_llm_calls = failed_llm_calls.saturating_add(sorted.failed());
+        if let Some(e) = &sorted.unread {
+            sorter_retries += 1;
+            sorter_retry_error = Some(row_error(e));
+        }
+        let raw = match sorted.reply {
             Ok(raw) => raw,
             // A sorter that cannot be reached will not be reached for the
             // next item either: stop, rather than spend the deadline on it.
@@ -223,11 +236,10 @@ pub(crate) async fn run_sift(
             // The call's timeout is cut to the time left, so a failure past
             // the deadline is the deadline's stop (PR #1036 review).
             Err(e) => {
-                *failed_llm_calls = failed_llm_calls.saturating_add(1);
                 tracing::warn!(task_id = ctx.task_id, error = %e, "sift: the sorter failed; stopping the sift");
                 let late = ctx.deadline.is_some_and(|d| Instant::now() >= d);
                 stopped = Some(if late { Stop::Time } else { Stop::SorterFailed });
-                sorter_error = Some(e.to_string().chars().take(FAILED_ROW_ERROR_CHARS).collect());
+                sorter_error = Some(row_error(&e));
                 break;
             }
         };
@@ -293,6 +305,7 @@ pub(crate) async fn run_sift(
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
         "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
+        "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,
         "over_older": over_older, "ms": started.elapsed().as_millis() as u64,
     });
     audit(r.pool, ACTION_SIFT_FINISHED, finished).await;

@@ -32,7 +32,8 @@ pub(crate) const REFUSED: &str = "<refused>";
 /// A scripted reply that is a real request timeout ([`real_request_timeout`]).
 pub(crate) const TIMEOUT: &str = "<timeout>";
 /// A scripted reply beginning with this is the backend answering HTTP 500
-/// ([`real_http_500`]); the rest is the response's body (issue 1113).
+/// ([`real_http_500`]); the rest is the response's body (issue 1113). The
+/// scripted sorter reads it the same way (issue 1117).
 pub(crate) const BACKEND_500: &str = "<http 500>";
 /// A scripted sorter reply that is a response with no choice in it.
 pub(crate) const SORT_NO_CHOICE: &str = "<no choice>";
@@ -244,6 +245,10 @@ impl Sorter for Script {
         }
         self.sorted.lock().unwrap().push(user_msg);
         let raw = self.sorter_replies.lock().unwrap().pop_front().ok_or_else(|| AgentError::PromptMissing("out of script".into()))?;
+        // `BACKEND_500`: the backend answered this sorter call with HTTP 500 (issue 1117).
+        if let Some(body) = raw.strip_prefix(BACKEND_500) {
+            return Err(real_http_500(body).await);
+        }
         Ok(match raw.strip_prefix(SORT_CUT_OFF) {
             Some(text) => sorter_reply(Some((text, Some("length")))),
             None if raw == SORT_NO_CHOICE => sorter_reply(None),
