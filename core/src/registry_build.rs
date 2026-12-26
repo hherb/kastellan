@@ -21,7 +21,9 @@ mod loaded;
 mod spawn_screen;
 
 use advertise::{advertisement_warnings, withhold_kind_mismatches, Advertisement};
-pub use loaded::{build_registry_loaded_payload, sha256_argv0_list, LoadedToolRecord};
+pub use loaded::{
+    build_registry_loaded_payload, sha256_argv0_list, LoadedToolRecord, NetGrant,
+};
 
 /// Every worker the daemon may register. Adding a worker = add its
 /// `WorkerManifest` impl + one line here. Order is irrelevant (the registry
@@ -243,6 +245,7 @@ pub fn assemble_registry_checking_env(
                     binary: entry.binary.display().to_string(),
                     allowlist_len: allowlist.len(),
                     allowlist_sha256: sha256_argv0_list(&allowlist),
+                    net: NetGrant::of(&entry.policy.net, &local_endpoints),
                 });
                 reg.insert(name, entry);
                 // Advertise the operator allowlist when the worker declares one.

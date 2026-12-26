@@ -373,6 +373,7 @@ fn build_registry_loaded_payload_wraps_tools_array() {
         binary: "/x".into(),
         allowlist_len: 1,
         allowlist_sha256: "deadbeef".into(),
+        net: None,
     }];
     let v = build_registry_loaded_payload(&recs);
     assert_eq!(v["tools"][0]["name"], "shell-exec");

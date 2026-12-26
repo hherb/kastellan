@@ -270,3 +270,94 @@ fn a_value_that_is_not_text_under_a_key_no_tool_read_refuses_nothing() {
     let (reg, _loaded, _docs) = assemble_registry(&[&m], &ctx);
     assert!(reg.lookup("reads-good").is_some());
 }
+
+// ---- issue 1124, item 7: what the `registry.loaded` row says a tool may dial ----
+
+/// A row and a declared local endpoint: the record names every entry the
+/// sandbox enforces, in the order it enforces them, and says which of them are
+/// local endpoints (reached over plain http). Before, the row gave the hash of
+/// the `tool_allowlists` rows and nothing of what the environment added.
+#[test]
+fn the_loaded_record_names_the_enforced_entries_and_the_local_endpoints() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let ctx = test_ctx(&allowlist);
+    let (_reg, loaded, _docs) = assemble_registry(&[&fetchy(ONE_LOCAL)], &ctx);
+
+    let net = loaded[0].net.as_ref().expect("an allowlist tool records its net");
+    let enforced = vec!["example.org:443".to_string(), "127.0.0.1:18711".to_string()];
+    assert_eq!(net.entries.as_ref(), Some(&enforced));
+    assert_eq!(net.local_endpoints, ["127.0.0.1:18711"]);
+    assert_eq!(net.len, 2);
+    assert_eq!(net.sha256, sha256_argv0_list(&enforced), "the hash is of the enforced list");
+
+    // And the row itself carries it, where an auditor reads it.
+    let payload = build_registry_loaded_payload(&loaded);
+    assert_eq!(
+        payload["tools"][0]["net"],
+        serde_json::json!({
+            "len": 2,
+            "sha256": sha256_argv0_list(&enforced),
+            "entries": ["example.org:443", "127.0.0.1:18711"],
+            "local_endpoints": ["127.0.0.1:18711"],
+        })
+    );
+    assert!(payload.get("net_lists_dropped").is_none(), "nothing was dropped: {payload}");
+}
+
+/// An endpoint that comes from the environment and is no local endpoint (a
+/// search endpoint) is among the entries too: the record is of what is
+/// enforced, whoever granted it.
+#[test]
+fn the_loaded_record_names_an_entry_the_environment_added() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let ctx = test_ctx(&allowlist);
+    let m = FakeManifest {
+        name: "researchy",
+        outcome: FakeOutcome::RegisterWithNet(vec![
+            "10.0.0.5:8888".to_string(),
+            "example.org:443".to_string(),
+        ]),
+        allowlist: Some(AllowlistDecl { tool: "researchy", kind: EntryKind::Domain }),
+        advertise_doc: true,
+    };
+    let (_reg, loaded, _docs) = assemble_registry(&[&m], &ctx);
+
+    let net = loaded[0].net.as_ref().expect("an allowlist tool records its net");
+    assert_eq!(
+        net.entries.as_deref(),
+        Some(&["10.0.0.5:8888".to_string(), "example.org:443".to_string()][..])
+    );
+    assert!(net.local_endpoints.is_empty());
+    assert_eq!(loaded[0].allowlist_len, 1, "the rows are counted as before");
+}
+
+/// A tool that dials nothing itself records what it recorded before, key for
+/// key: the row of a host that declares nothing does not change.
+#[test]
+fn a_tool_without_network_entries_records_the_four_keys_it_always_did() {
+    let allowlist = |_t: &str| argv0_rows(&["ls"]);
+    let ctx = test_ctx(&allowlist);
+    let m = FakeManifest {
+        name: "plain",
+        outcome: FakeOutcome::Register,
+        allowlist: None,
+        advertise_doc: true,
+    };
+    let (_reg, loaded, _docs) = assemble_registry(&[&m], &ctx);
+    assert!(loaded[0].net.is_none());
+
+    let payload = build_registry_loaded_payload(&loaded);
+    let keys: Vec<&str> =
+        payload["tools"][0].as_object().expect("an object").keys().map(String::as_str).collect();
+    assert_eq!(keys, ["allowlist_len", "allowlist_sha256", "binary", "name"]);
+    // An empty allowlist (a tool that reaches the world through a broker only)
+    // is the same: no entry, nothing to say.
+    let broker_only = FakeManifest {
+        name: "brokered",
+        outcome: FakeOutcome::RegisterWithNet(Vec::new()),
+        allowlist: None,
+        advertise_doc: true,
+    };
+    let (_reg, loaded, _docs) = assemble_registry(&[&broker_only], &ctx);
+    assert!(loaded[0].net.is_none());
+}
