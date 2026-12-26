@@ -31,6 +31,9 @@ pub(crate) const RUNAWAY: &str = "<runaway>";
 pub(crate) const REFUSED: &str = "<refused>";
 /// A scripted reply that is a real request timeout ([`real_request_timeout`]).
 pub(crate) const TIMEOUT: &str = "<timeout>";
+/// A scripted reply beginning with this is the backend answering HTTP 500
+/// ([`real_http_500`]); the rest is the response's body (issue 1113).
+pub(crate) const BACKEND_500: &str = "<http 500>";
 /// A scripted sorter reply that is a response with no choice in it.
 pub(crate) const SORT_NO_CHOICE: &str = "<no choice>";
 /// A scripted sorter reply beginning with this was cut off at `max_tokens`;
@@ -190,6 +193,9 @@ impl NotebookFormulator for Script {
         if reply == TIMEOUT {
             return Err(real_request_timeout().await);
         }
+        if let Some(body) = reply.strip_prefix(BACKEND_500) {
+            return Err(real_http_500(body).await);
+        }
         // `REFUSED` stands for a reply with no text and a `refusal` in its place.
         if reply == REFUSED {
             let detail = crate::scheduler::agent::no_text_detail("refusal", "I can't help with that");
@@ -275,6 +281,9 @@ pub(crate) use tools::*;
 
 mod big_stack;
 pub(crate) use big_stack::*;
+
+mod backend_500;
+pub(crate) use backend_500::real_http_500;
 
 // ── reply builders ──────────────────────────────────────────────────────
 
