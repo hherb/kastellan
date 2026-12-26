@@ -384,6 +384,29 @@ where
     rows.iter().map(decode_audit_row).collect()
 }
 
+/// Fetch the rows whose id is in `ids`, ordered by `id`. An id with no row
+/// gives no row and is no error.
+///
+/// The mirror task asks this for the ids it passed over (issue 1096). A row
+/// takes its id when it is inserted and shows when its transaction commits,
+/// so id 7 can turn up after id 8 was read; and an id whose transaction
+/// rolled back never turns up at all. `fetch_since` cannot find the first
+/// kind, because it only looks above the highest id seen.
+pub async fn fetch_by_ids<'e, E>(executor: E, ids: &[i64]) -> Result<Vec<AuditRow>, DbError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query(
+        "SELECT id, ts, actor, action, payload \
+         FROM audit_log WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(ids)
+    .fetch_all(executor)
+    .await
+    .map_err(|e| DbError::Query(format!("audit_log fetch_by_ids({} ids): {e}", ids.len())))?;
+    rows.iter().map(decode_audit_row).collect()
+}
+
 /// Is there an `actor`/`action` row written within the last `window` whose
 /// payload contains `payload` (JSONB `@>`), with no `actor`/`reset_action`
 /// row written after it?

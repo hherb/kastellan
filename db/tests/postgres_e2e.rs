@@ -659,6 +659,38 @@ fn audit_helpers_pool_and_notify_round_trip() {
             .expect("fetch_since after the refused insert");
         assert!(after.is_empty(), "the refused row is not in the table: {after:?}");
 
+        // ---------- fetch_by_ids: the named rows that exist, by id ----------
+        // Issue 1096: the audit mirror asks by name for the ids it passed
+        // over, because a row can commit after a row with a higher id. An id
+        // with no row (its transaction rolled back, or has not committed
+        // yet) is no error: it gives no row.
+        let first = kastellan_db::audit::insert(&pool, "core", "by_ids.first", serde_json::json!({}))
+            .await
+            .expect("insert the first named row");
+        // A row between the two that are asked for: it must not come back.
+        let between = kastellan_db::audit::insert(&pool, "core", "by_ids.between", serde_json::json!({}))
+            .await
+            .expect("insert the row that is not asked for");
+        let last = kastellan_db::audit::insert(&pool, "core", "by_ids.last", serde_json::json!({}))
+            .await
+            .expect("insert the last named row");
+        assert!(first < between && between < last, "{first} {between} {last}");
+        let absent = last + 1_000_000;
+        let named = kastellan_db::audit::fetch_by_ids(&pool, &[last, absent, first])
+            .await
+            .expect("fetch_by_ids under the runtime-role pool");
+        let got: Vec<(i64, &str)> = named.iter().map(|r| (r.id, r.action.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![(first, "by_ids.first"), (last, "by_ids.last")],
+            "the two rows asked for, lowest id first; not the row between them, \
+             and nothing for the absent id"
+        );
+        let none = kastellan_db::audit::fetch_by_ids(&pool, &[])
+            .await
+            .expect("fetch_by_ids with no id");
+        assert!(none.is_empty(), "no id asked for, no row: {none:?}");
+
         // Drop the listener before pool.close() — PgListener holds a
         // checked-out PoolConnection; pool.close() blocks until every
         // permit is released, so listeners still in scope at close-time
