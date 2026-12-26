@@ -19,9 +19,7 @@ mod advertise;
 mod loaded;
 mod spawn_screen;
 
-use advertise::{
-    advertisement_warnings, entry_local_endpoints, withhold_kind_mismatches, Advertisement,
-};
+use advertise::{advertisement_warnings, withhold_kind_mismatches, Advertisement};
 pub use loaded::{build_registry_loaded_payload, sha256_argv0_list, LoadedToolRecord};
 
 /// Every worker the daemon may register. Adding a worker = add its
@@ -161,90 +159,14 @@ pub fn assemble_registry(
         match m.resolve(ctx) {
             Resolution::Register(entry) => {
                 let name = m.name();
-                // #459 residual: a broker-declaring worker whose broker binary
-                // is not discoverable would register, be advertised to the
-                // planner, and then fail fail-closed on its first dispatch at
-                // the spawn chokepoint ("no matching broker config"). Refuse it
-                // here instead — the same drift-proof discovery the daemon runs
-                // at startup (`BrokerConfigs::from_env`), keyed off this ctx
-                // (main.rs feeds both the identical `exe_dir`). Unconditional: a
-                // missing broker binary is dead in every mode, force-routed or not.
-                if let Some(spec) = &entry.broker {
-                    if !crate::broker::config::broker_bin_present(spec.kind, ctx) {
-                        tracing::error!(
-                            tool = name,
-                            kind = ?spec.kind,
-                            "worker declares a broker but its binary is not \
-                             discoverable; skipping — it would register but every \
-                             dispatch fails fail-closed at the spawn chokepoint"
-                        );
-                        continue;
-                    }
-                }
-                // #459 generic guard: a force-routed worker whose
-                // Net::Allowlist carries `localhost` NAMES is statically dead
-                // for those hosts (proxy resolves the name → loopback →
-                // range-denied). All entries dead ⇒ refuse exactly like
-                // Misconfigured; a subset ⇒ warn and register. Per-manifest
-                // guards (#452/#457) still fire first inside resolve() with
-                // their more precise remedies; this screen is the generic
-                // backstop covering every current and future manifest.
-                let force_routed = crate::workers::endpoint_guard::egress_will_force_route(
-                    entry_is_vm(&entry),
-                    ctx.get_env,
-                );
-                // Net entries this screen proved statically undialable. Captured
-                // rather than only logged because the advertisement below must
-                // not tell the planner such a host is reachable.
-                let mut dead_net_entries: Vec<String> = Vec::new();
-                // Every host:port the sandbox lets this tool dial, kept (the
-                // entry itself moves into the registry below) so that the
-                // advertisement can tell "every row is dead, but an entry from
-                // the environment is live" from "nothing here is live".
-                let net_entries: Vec<String> = match &entry.policy.net {
-                    kastellan_sandbox::Net::Allowlist(entries) => entries.clone(),
-                    _ => Vec::new(),
-                };
-                if let kastellan_sandbox::Net::Allowlist(net_entries) = &entry.policy.net {
-                    use crate::workers::endpoint_guard::{screen_net_allowlist, NetScreen};
-                    match screen_net_allowlist(name, net_entries, force_routed) {
-                        NetScreen::Refuse { detail } => {
-                            tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
-                            continue;
-                        }
-                        NetScreen::Warn { dead } => {
-                            tracing::warn!(
-                                tool = name,
-                                dead = ?dead,
-                                "Net::Allowlist entries are statically dead — either a \
-                                 `localhost` name under force-routing, or a host \
-                                 carrying an embedded port or path separator (dead in \
-                                 any routing mode) — requests to them will fail (use \
-                                 literal IPs or routable hostnames, and update the \
-                                 matching tool_allowlists rows / endpoint env vars to \
-                                 agree)"
-                            );
-                            dead_net_entries = dead;
-                        }
-                        NetScreen::Ok => {}
-                    }
-                }
-                // The local endpoints this tool was given (from its own policy
-                // env), for the screen below and for the advertisement.
-                let local_endpoints = entry_local_endpoints(name, &entry);
-                // Issue 1124, item 4: a tool whose every spawn the extra-CA rule
-                // would refuse is refused here, once and in words, and not at
-                // the first call of a task. The question is the spawn's own
-                // (`force_route::sidecar_posture`), asked early.
-                if let Some(detail) = spawn_screen::extra_ca_refusal(
-                    name,
-                    &entry.policy.net,
-                    &local_endpoints,
-                    ctx.get_env,
-                ) {
-                    tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+                // Everything that can refuse a resolved tool before it is
+                // registered, and what those screens learned about its network
+                // entries (`spawn_screen::screen`, which logs its own refusals).
+                let Some(spawn_screen::Screened { net_entries, dead_net_entries, local_endpoints }) =
+                    spawn_screen::screen(name, &entry, ctx)
+                else {
                     continue;
-                }
+                };
                 // ONE key for the fetch, the boot log, the audit record and the
                 // advertisement. `AllowlistDecl::tool` is the key
                 // `build_tool_registry` prefetches under, so for a worker where it

@@ -1,7 +1,8 @@
-//! A screen the registry runs before it registers a tool: would every spawn of
-//! this tool be refused?
+//! The screens the registry runs on a resolved tool before it registers it
+//! ([`screen`]), and the newest of them: would every spawn of this tool be
+//! refused?
 //!
-//! # Why the registry asks
+//! # Why the registry asks that
 //!
 //! Some refusals are decided when a worker is spawned, from settings that do
 //! not change while the daemon runs. Such a tool would register, be shown to
@@ -39,9 +40,124 @@ use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_sandbox::Net;
 
 use crate::egress::upstream_ca::UpstreamCaMap;
+use crate::worker_manifest::ResolveCtx;
 use crate::worker_lifecycle::force_route::{
     self, ENV_ENABLE, ENV_UPSTREAM_EXTRA_CA,
 };
+
+/// What the screens of [`screen`] learned about a tool they let through.
+pub(super) struct Screened {
+    /// Every `host:port` the sandbox lets the tool dial; empty for a tool
+    /// whose network policy is not an allowlist.
+    pub(super) net_entries: Vec<String>,
+    /// The entries of `net_entries` proved undialable (a `localhost` name
+    /// under force-routing, a malformed host). The advertisement must not tell
+    /// the planner that such a host is reachable.
+    pub(super) dead_net_entries: Vec<String>,
+    /// The tool's declared local endpoints (`ip:port`), from its own policy
+    /// env.
+    pub(super) local_endpoints: Vec<String>,
+}
+
+/// Every screen a resolved tool passes before it is registered, in the order
+/// they ran when they were written into `assemble_registry` (they were moved
+/// here unchanged): the broker binary, the dead-entry screen of the net
+/// allowlist, the extra-CA rule. `None` means refused; each refusal logs its
+/// own error, in its own words, before returning.
+///
+/// One function, so that everything the registration of a tool reads from the
+/// daemon's environment after `resolve()` is read in one place.
+pub(super) fn screen(
+    name: &str,
+    entry: &crate::scheduler::tool_dispatch::ToolEntry,
+    ctx: &ResolveCtx<'_>,
+) -> Option<Screened> {
+    // #459 residual: a broker-declaring worker whose broker binary
+    // is not discoverable would register, be advertised to the
+    // planner, and then fail fail-closed on its first dispatch at
+    // the spawn chokepoint ("no matching broker config"). Refuse it
+    // here instead — the same drift-proof discovery the daemon runs
+    // at startup (`BrokerConfigs::from_env`), keyed off this ctx
+    // (main.rs feeds both the identical `exe_dir`). Unconditional: a
+    // missing broker binary is dead in every mode, force-routed or not.
+    if let Some(spec) = &entry.broker {
+        if !crate::broker::config::broker_bin_present(spec.kind, ctx) {
+            tracing::error!(
+                tool = name,
+                kind = ?spec.kind,
+                "worker declares a broker but its binary is not \
+                 discoverable; skipping — it would register but every \
+                 dispatch fails fail-closed at the spawn chokepoint"
+            );
+            return None;
+        }
+    }
+    // #459 generic guard: a force-routed worker whose
+    // Net::Allowlist carries `localhost` NAMES is statically dead
+    // for those hosts (proxy resolves the name → loopback →
+    // range-denied). All entries dead ⇒ refuse exactly like
+    // Misconfigured; a subset ⇒ warn and register. Per-manifest
+    // guards (#452/#457) still fire first inside resolve() with
+    // their more precise remedies; this screen is the generic
+    // backstop covering every current and future manifest.
+    let force_routed = crate::workers::endpoint_guard::egress_will_force_route(
+        super::entry_is_vm(entry),
+        ctx.get_env,
+    );
+    // Net entries this screen proved statically undialable. Captured
+    // rather than only logged because the advertisement below must
+    // not tell the planner such a host is reachable.
+    let mut dead_net_entries: Vec<String> = Vec::new();
+    // Every host:port the sandbox lets this tool dial, kept (the
+    // entry itself moves into the registry below) so that the
+    // advertisement can tell "every row is dead, but an entry from
+    // the environment is live" from "nothing here is live".
+    let net_entries: Vec<String> = match &entry.policy.net {
+        kastellan_sandbox::Net::Allowlist(entries) => entries.clone(),
+        _ => Vec::new(),
+    };
+    if let kastellan_sandbox::Net::Allowlist(net_entries) = &entry.policy.net {
+        use crate::workers::endpoint_guard::{screen_net_allowlist, NetScreen};
+        match screen_net_allowlist(name, net_entries, force_routed) {
+            NetScreen::Refuse { detail } => {
+                tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+                return None;
+            }
+            NetScreen::Warn { dead } => {
+                tracing::warn!(
+                    tool = name,
+                    dead = ?dead,
+                    "Net::Allowlist entries are statically dead — either a \
+                     `localhost` name under force-routing, or a host \
+                     carrying an embedded port or path separator (dead in \
+                     any routing mode) — requests to them will fail (use \
+                     literal IPs or routable hostnames, and update the \
+                     matching tool_allowlists rows / endpoint env vars to \
+                     agree)"
+                );
+                dead_net_entries = dead;
+            }
+            NetScreen::Ok => {}
+        }
+    }
+    // The local endpoints this tool was given (from its own policy
+    // env), for the screen below and for the advertisement.
+    let local_endpoints = super::advertise::entry_local_endpoints(name, entry);
+    // Issue 1124, item 4: a tool whose every spawn the extra-CA rule
+    // would refuse is refused here, once and in words, and not at
+    // the first call of a task. The question is the spawn's own
+    // (`force_route::sidecar_posture`), asked early.
+    if let Some(detail) = extra_ca_refusal(
+        name,
+        &entry.policy.net,
+        &local_endpoints,
+        ctx.get_env,
+    ) {
+        tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+        return None;
+    }
+    Some(Screened { net_entries, dead_net_entries, local_endpoints })
+}
 
 /// `Some(detail)` iff every spawn of `tool` would be refused because of the
 /// operator's extra trust anchors; the caller then skips the tool exactly as
@@ -63,7 +179,7 @@ use crate::worker_lifecycle::force_route::{
 /// refuses. The daemon never gets here with one (it stops at boot, see
 /// [`force_route::from_env`]); `kastellan-cli` builds a registry too, without
 /// that check, and must not register from a setting no daemon would run with.
-pub(super) fn extra_ca_refusal(
+fn extra_ca_refusal(
     tool: &str,
     net: &Net,
     local_endpoints: &[String],
