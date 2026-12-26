@@ -33,7 +33,6 @@ use kastellan_db::{
     build_initdb_argv, build_postgresql_auto_conf, default_socket_dir, InitDbOptions,
     PgConfigOptions,
 };
-use kastellan_supervisor::specs::postgres_service_spec;
 use kastellan_supervisor::{default_supervisor, ServiceStatus, Supervisor};
 
 use crate::guards::{PathGuard, ServiceGuard};
@@ -41,6 +40,8 @@ use crate::temp::{current_username, unique_temp_root};
 use crate::wait::{wait_for_socket, wait_for_status};
 
 mod ready;
+mod spec;
+pub(crate) use spec::service_spec;
 
 /// Polling cap for the per-test Postgres cluster bring-up.
 ///
@@ -322,13 +323,12 @@ impl PgInit {
             _guards: (data_guard, log_guard),
         } = self;
 
-        // Supervisor spec. We use a fresh default_supervisor() for the
-        // guard so the test's `sup` handle stays usable for the test body
-        // without aliasing the guard's drop path.
-        let mut spec = postgres_service_spec(&postgres, &data_dir, &log_dir);
-        spec.name = service_name.to_string();
-        spec.stdout_log = Some(log_dir.join(format!("{}.out", spec.name)));
-        spec.stderr_log = Some(log_dir.join(format!("{}.err", spec.name)));
+        // Supervisor spec (`spec::service_spec`: the production spec,
+        // detached from the production target, under this test's name). We
+        // use a fresh default_supervisor() for the guard so the test's `sup`
+        // handle stays usable for the test body without aliasing the
+        // guard's drop path.
+        let spec = service_spec(&postgres, &data_dir, &log_dir, service_name);
 
         let sup = default_supervisor();
         let service_guard = ServiceGuard {
