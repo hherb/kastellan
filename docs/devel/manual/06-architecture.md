@@ -260,6 +260,25 @@ A background task mirrors every committed row to a date-named JSONL file,
 `~/.local/state/kastellan/audit-YYYY-MM-DD.jsonl`. `kastellan-cli audit tail`
 reads those files, so it works even when Postgres is down.
 
+The files themselves say where the mirror stopped (`core/src/audit_mirror/`).
+A start reads the end of the newest files, asks the table whether those lines
+are its own (same id, same timestamp), and goes on after the last row both
+hold; files left by another database do not hold it back. Three things follow
+for anyone who reads the files:
+
+- **A file's lines are not always in id order.** A row takes its id when it
+  is inserted and shows when its transaction commits, so id 7 can show after
+  id 8. The mirror remembers the ids it passed over and asks for them by name
+  for ten minutes (`cursor.rs`); a late row is appended when it shows. Sort
+  by `id` when the order matters.
+- **A gap in the ids is usually a transaction that rolled back.** A row
+  whose transaction stayed open for more than those ten minutes while later
+  rows committed is the other case: it is in `audit_log` and not in the
+  files. The table is the record; the files are a copy.
+- **Files written before issue 1120 was fixed (December 2026) hold each row
+  once per daemon start since the row was written.** Nothing rewrites them.
+  Count from `audit_log`, or count distinct ids.
+
 ---
 
 ## CASSANDRA — screens on both sides of the worker call

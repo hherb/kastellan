@@ -20,19 +20,35 @@
 //!
 //! Wake-up via NOTIFY is best-effort (notifications can be lost on
 //! listener reconnect, transaction rollback, etc.). A periodic
-//! catch-up SELECT (`audit::fetch_since(last_seen)`) closes the loop:
-//! every [`CATCHUP_INTERVAL`] seconds, the task pulls anything with
-//! `id > last_seen_id`. The DB is therefore the eventual source of
+//! catch-up (`drain::catch_up`) closes the loop: every
+//! [`CATCHUP_INTERVAL`] seconds, the task pulls the rows its files do
+//! not hold yet. The DB is therefore the eventual source of
 //! truth — the JSONL stream lags but never leads.
 //!
-//! ## fsync per write
+//! ## Where a run goes on (issues 1120 and 1096)
 //!
-//! Operator visibility beats throughput at Phase 0 scale (tens to low
-//! hundreds of audit rows per minute, not thousands per second). Every
-//! line that hits the JSONL file is fsynced before we acknowledge it
-//! durable; a crash that loses the page cache will lose at most rows
-//! that were *also* lost from the DB's WAL — and those would be
-//! recovered from `audit_log` on next startup via [`fetch_since`].
+//! The files themselves say where the last run stopped: a start reads
+//! the end of the newest files (`on_disk.rs`), asks the table whether
+//! those lines are its own, and goes on after the last row both hold.
+//! Before issue 1120 was fixed, every start wrote the whole table
+//! again. ⚠️ **Files written before that fix hold each row once per
+//! daemon start since the row was written**; nothing here rewrites
+//! them, so a count taken from old files is too high.
+//!
+//! "The rows the files do not hold" is more than "ids above the
+//! highest written": a row can commit after a row with a higher id.
+//! `cursor.rs` keeps the ids that were passed over and the mirror asks
+//! for them by name, so such a row is written when it shows — after
+//! the higher one, which means **a file's lines are not always in id
+//! order**. Sort by `id` when the order matters.
+//!
+//! ## One fsync a batch
+//!
+//! Every line is handed to the kernel as it is written, so a
+//! `tail -f` reader sees it at once; the fsync that makes it survive
+//! a power cut comes once per fetched batch. A crash that loses lines
+//! from the page cache loses nothing for good: they are missing from
+//! the files at the next start, which therefore fetches them again.
 //!
 //! ## Daily rotation
 //!
@@ -52,7 +68,9 @@ use time::format_description::well_known::Rfc3339;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+mod cursor;
 mod drain;
+mod on_disk;
 
 use drain::{catch_up, MirrorState};
 
@@ -71,9 +89,10 @@ pub const ENV_STATE_DIR: &str = "KASTELLAN_STATE_DIR";
 pub const CATCHUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Catch-up batch size. A multi-day outage could in principle leave
-/// thousands of unmirrored rows; the catch-up loop calls
-/// [`fetch_since`] repeatedly with this LIMIT until it returns fewer
-/// rows than asked, so memory stays bounded regardless of backlog.
+/// thousands of unmirrored rows; the catch-up loop fetches with this
+/// LIMIT until a fetch returns fewer rows than asked, so memory stays
+/// bounded regardless of backlog. The stop signal is read between two
+/// batches, and each batch is fsynced once.
 pub const CATCHUP_BATCH: i64 = 256;
 
 /// XDG-style default for the JSONL state directory:
@@ -139,7 +158,8 @@ pub fn format_jsonl_line(row: &AuditRow) -> String {
 ///
 /// Drop it (or call [`MirrorHandle::shutdown`]) to stop the task. The
 /// handle holds the cancellation watch sender; the task observes the
-/// flip and exits cleanly within one tick of [`CATCHUP_INTERVAL`].
+/// flip and exits cleanly: at once when it is waiting, and after the
+/// batch in hand when it is in the middle of a long drain.
 pub struct MirrorHandle {
     cancel: watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
@@ -165,6 +185,12 @@ pub enum MirrorError {
     Listener(String),
     #[error("LISTEN audit_log_inserted: {0}")]
     Listen(String),
+    /// The JSONL files already in the state directory could not be read, so
+    /// the mirror does not know where the last run stopped. It is not
+    /// started: beginning at the table's first row would write every row a
+    /// second time (issue 1120).
+    #[error("read the audit files in {0}: {1}")]
+    ReadFiles(PathBuf, std::io::Error),
 }
 
 /// Start the mirror task.
@@ -173,16 +199,17 @@ pub enum MirrorError {
 ///   1. `mkdir -p state_dir` (idempotent).
 ///   2. Open a `PgListener` against the cluster described by `spec`
 ///      and `LISTEN audit_log_inserted`.
-///   3. Drain anything already in `audit_log` since `id > 0` so the
-///      mirror file is consistent on cold starts (the daemon's
-///      bring-up audit row is typically the first thing it picks up).
-///   4. Spawn a background task that races `listener.recv()` against
-///      the catch-up timer and the cancellation watch; each path
-///      pulls fresh rows and appends them to the JSONL file with
-///      fsync.
+///   3. Read the end of the JSONL files already there (`on_disk.rs`), to
+///      know where the last run stopped. A bounded read, a few megabytes
+///      at most, whatever the files' size.
+///   4. Spawn a background task that first writes what the files do not
+///      hold yet (everything, on a first start with an empty directory),
+///      then races `listener.recv()` against the catch-up timer and the
+///      cancellation watch; each path pulls fresh rows and appends them to
+///      the JSONL file, with one fsync a batch.
 ///
-/// Returns the [`MirrorHandle`] once the task has spawned. The
-/// initial drain in step 3 happens **inside the spawned task**, not
+/// Returns the [`MirrorHandle`] once the task has spawned. The first
+/// drain of step 4 happens **inside the spawned task**, not
 /// synchronously — so a slow Postgres at startup does not delay
 /// daemon readiness. This is intentional: the daemon's
 /// fail-closed contract is for the *probe*, not for the mirror.
@@ -225,11 +252,22 @@ pub async fn spawn_mirror(
         .await
         .map_err(|e| MirrorError::Listen(e.to_string()))?;
 
+    // What the files hold already (issue 1120). Blocking file I/O, so off
+    // the async threads; bounded by `TAIL_BYTES`, so short.
+    let files_dir = state_dir.clone();
+    let on_disk =
+        tokio::task::spawn_blocking(move || on_disk::read(&files_dir, on_disk::TAIL_BYTES))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|read| read)
+            .map_err(|e| MirrorError::ReadFiles(state_dir.clone(), e))?;
+
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let join = tokio::spawn(run_mirror_loop(
         listener,
         pool,
         state_dir,
+        MirrorState::new(on_disk),
         cancel_rx,
     ));
 
@@ -244,17 +282,13 @@ async fn run_mirror_loop(
     mut listener: PgListener,
     pool: PgPool,
     state_dir: PathBuf,
+    mut state: MirrorState,
     mut cancel: watch::Receiver<bool>,
 ) {
-    let mut state = MirrorState {
-        last_seen_id: 0,
-        open_file: None,
-    };
-
-    // Initial drain: catch up on anything already in the table. The
-    // bring-up audit row from `probe::run` is typically the first
-    // thing this picks up.
-    if let Err(e) = catch_up(&pool, &state_dir, &mut state).await {
+    // First drain: everything the files do not hold yet. On a first start
+    // that is the whole table; on a later one, the rows written while no
+    // daemon ran (the bring-up row of `probe::run` among them).
+    if let Err(e) = catch_up(&pool, &state_dir, &mut state, &cancel).await {
         warn!(error = %e, "initial audit_log catch-up failed; will retry on next tick");
     }
 
@@ -278,13 +312,13 @@ async fn run_mirror_loop(
             }
 
             // NOTIFY arrived. We don't trust the payload directly —
-            // the catch-up SELECT (which reads everything > last_seen)
+            // the catch-up (which reads everything the files lack)
             // is the canonical fetch path. This keeps NOTIFY a pure
             // wake-up signal, not a load-bearing data path.
             recv = listener.recv() => {
                 match recv {
                     Ok(_notif) => {
-                        if let Err(e) = catch_up(&pool, &state_dir, &mut state).await {
+                        if let Err(e) = catch_up(&pool, &state_dir, &mut state, &cancel).await {
                             warn!(error = %e, "audit_log fetch after NOTIFY failed");
                         }
                     }
@@ -298,7 +332,7 @@ async fn run_mirror_loop(
             }
 
             _ = catchup_timer.tick() => {
-                if let Err(e) = catch_up(&pool, &state_dir, &mut state).await {
+                if let Err(e) = catch_up(&pool, &state_dir, &mut state, &cancel).await {
                     warn!(error = %e, "periodic audit_log catch-up failed");
                 }
             }
@@ -307,13 +341,10 @@ async fn run_mirror_loop(
 
     // Final fsync on the way out so the JSONL file's on-disk state
     // matches what the operator saw before shutdown.
-    if let Some(ref mut of) = state.open_file {
-        if let Err(e) = of.file.sync_all().await {
-            warn!(error = %e, path = %of.path.display(), "final fsync failed");
-        }
+    if let Err(e) = state.sync().await {
+        warn!(error = %e, "final fsync failed");
     }
 }
-
 
 #[cfg(test)]
 mod tests {

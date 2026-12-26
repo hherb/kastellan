@@ -161,7 +161,8 @@ core/src/
   untrusted_text.rs      One definition of dangerous characters in untrusted
                          text (prompt escaping + log neutralising)
 
-  audit_mirror.rs        Background JSONL mirror of audit_log rows
+  audit_mirror.rs,       Background JSONL mirror of audit_log rows; a start
+  audit_mirror/          goes on where the files stop (cursor, on_disk, drain)
   audit_thinning.rs      Thinning of repeated reports about refused/lost
                          audit rows (counted per burst, never silent)
   audit_tail.rs          `audit tail` viewer helpers

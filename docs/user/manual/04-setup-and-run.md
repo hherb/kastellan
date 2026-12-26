@@ -498,6 +498,14 @@ out — with secrets redacted. The viewer reads the on-disk mirror in
 connection. **When in doubt about what the agent is doing, this is the place
 to look.**
 
+Two things to know when you read those files yourself. The entries of a day
+are not always in the order of their `id`: an entry whose database
+transaction finished a moment late is added after its neighbours. And files
+written by a Kastellan from before late December 2026 repeat every entry once
+for each time the daemon was started since; a newer Kastellan adds each entry
+once and leaves the old files as they are. The database table `audit_log` is
+the record; the files are a copy of it for reading.
+
 ---
 
 ## Answering the agent's questions
