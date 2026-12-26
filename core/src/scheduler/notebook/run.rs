@@ -473,7 +473,6 @@ mod tests;
 
 #[cfg(test)]
 mod refusal_tests;
-
 #[cfg(test)]
 mod agent_raised_tests;
 #[cfg(test)]
@@ -482,13 +481,12 @@ mod python_skill_tests;
 mod timeout_tests;
 #[cfg(test)]
 mod rewrite_tests;
-
 #[cfg(test)]
 mod partial_tests;
-
 #[cfg(test)]
 mod runaway_tests;
-
+#[cfg(test)]
+mod unread_reply_tests;
 #[cfg(test)]
 mod at_once_tests;
 

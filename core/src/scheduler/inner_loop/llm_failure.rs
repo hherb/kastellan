@@ -31,11 +31,14 @@
 //! words ([`decode_failure_detail`]). A reply with a **refusal or a tool
 //! call in the text's place** (issue 1076) is not asked again and has its
 //! own words ([`no_text_failure_detail`]). A **reply that cannot be used** (#945)
-//! is shown back to the model once with the reason, thinking suppressed. At
+//! is shown back to the model once with the reason, thinking suppressed. A
+//! call the **backend answered 5xx because it could not read what the model
+//! wrote** (issue 1113, [`backend_could_not_read_reply`]) is asked again
+//! once, thinking suppressed. At
 //! most one retry of any kind per turn: a retry's own failure is never
-//! retried. Every other model error (an HTTP status, a refused connection, a
-//! missing prompt) is `llm: <error>`: the loop does not retry it. Every
-//! failed call writes one `plan.formulate_failed` row
+//! retried. Every other model error (any other HTTP status, a refused
+//! connection, a missing prompt) is `llm: <error>`: the loop does not retry
+//! it. Every failed call writes one `plan.formulate_failed` row
 //! ([`record_failed_formulation`]).
 
 use std::collections::BTreeMap;
@@ -359,8 +362,9 @@ pub(crate) enum Attempt {
     /// thinking as it was.
     Retry,
     /// A re-ask with thinking suppressed: an unusable reply shown back
-    /// (#945), a missing table shown back (#960/#973), or a thinking runaway
-    /// asked again (#1047).
+    /// (#945), a missing table shown back (#960/#973), a thinking runaway
+    /// asked again (#1047), or a call asked again because the backend could
+    /// not read the model's reply (issue 1113).
     SuppressedRetry,
 }
 
@@ -464,6 +468,9 @@ pub(crate) async fn record_failed_formulation(
         tracing::error!(task_id, error = %e, "plan.formulate_failed audit insert failed");
     }
 }
+
+mod unread_reply;
+pub(crate) use unread_reply::{backend_could_not_read_reply, unread_reply_failure_detail};
 
 #[cfg(test)]
 mod tests;

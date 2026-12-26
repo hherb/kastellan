@@ -187,8 +187,10 @@ What works today:
   - a `turn_budget` the model can see;
   - a 15-minute ceiling on the fast lane;
   - a re-ask when the model's reply cannot be used, once: an empty reply, a
-    reply that does not parse (shown back with the line it broke on), or a
-    thinking turn that ran out of tokens (asked again without thinking).
+    reply that does not parse (shown back with the line it broke on), a
+    thinking turn that ran out of tokens (asked again without thinking), or
+    a 5xx whose body says the backend could not parse what the model wrote
+    (asked again without thinking; any other 5xx fails the task at once).
 
   A model refusal is not asked again and is reported in its own words. When
   the budget runs out the model gets one forced-answer turn, and if that

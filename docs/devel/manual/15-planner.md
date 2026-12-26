@@ -184,7 +184,8 @@ retry of any kind per turn**, and a retry's own failure is never retried:
 | A reply that **does not parse** or breaks a rule (#945) | Shown back once with the reason, thinking suppressed. A syntax error's re-ask quotes the line it is on (`line_at_error`, #1024). |
 | A **refusal** or a **`tool_calls`** in the text's place (issue 1076) | Not asked again. The task fails with `no_text_failure_detail` ("The language model refused to answer…"). |
 | An answer with **no table** after a sift kept rows, or a table naming no scrapbook ref (#960/#973) | Shown back once; if that fails, the answer is kept as it was. (A forced answer is not shown back: code attaches the table.) |
-| Any other router error (HTTP status, refused connection, missing prompt) | `llm: <error>`, no retry. |
+| An **HTTP 5xx whose body says the backend could not read what the model wrote** (issue 1113: a malformed native tool call, which Ollama parses even when the request sent no `tools`) | Asked again once, the same turn, **thinking suppressed**; nothing is shown back, because no reply arrived. A second one fails the task in words (`unread_reply_failure_detail`), after gathering too: the forced-answer turn is not spent. The rule is a list of four phrases (`llm_failure/unread_reply.rs`, `UNREAD_MARKERS`), not a parse. |
+| Any other router error (any other HTTP status, a refused connection, a missing prompt) | `llm: <error>`, no retry. |
 
 If the **forced-answer turn itself** fails and something was found, code
 writes the answer (`partial::partial_answer`, #1044): `PARTIAL_HEAD` ("No

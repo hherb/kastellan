@@ -34,7 +34,10 @@ pub(super) struct TurnGuard {
 /// (the decisions are `llm_failure`'s, but for #1047's): an empty answer is
 /// asked again once, and so, with thinking suppressed, is a thinking turn
 /// that said nothing because it thought until `max_tokens` (#1047) — if that
-/// re-ask fails too, the turn is out of room as the first call was; a reply
+/// re-ask fails too, the turn is out of room as the first call was; a call
+/// the backend answered 5xx because it could not read what the model wrote is
+/// asked again once, with thinking suppressed (issue 1113), and any other 5xx
+/// fails the task at once; a reply
 /// that does not parse or breaks a rule is shown back once with the reason
 /// (#945), but first the two slips that `reply::mend` mends are mended; an
 /// answer with no table after a sift that kept rows (#960), or whose table
@@ -132,6 +135,19 @@ pub(super) async fn ask(
             call = facts;
             check(sent)
         }
+        // Issue 1113: the backend answered 5xx because it could not read what
+        // the model wrote (a malformed native tool call), so no reply arrived
+        // to show back. The model is not sampled greedily: the same request
+        // can come back readable. Any other 5xx falls through and fails.
+        Err(e) if llm_failure::backend_could_not_read_reply(&e) => {
+            record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
+            tracing::warn!(task_id = ctx.task_id, "the backend could not read the model's reply (a 5xx); asking again once without thinking");
+            retried = true;
+            reasked = true;
+            let (sent, facts) = send(nb, ctx, msg, None, ThinkingPolicy::Suppress).await;
+            call = facts;
+            check(sent)
+        }
         Err(e) if e.non_plan_answer().is_some() => {
             record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
             let reply = e.non_plan_answer().unwrap_or_default().to_string();
@@ -190,6 +206,8 @@ pub(super) async fn ask(
                 llm_failure::no_text_failure_detail(key, &e.to_string())
             } else if let AgentError::Decode { raw, .. } = &e {
                 llm_failure::decode_failure_detail(is_blank(raw), &e.to_string())
+            } else if llm_failure::backend_could_not_read_reply(&e) {
+                llm_failure::unread_reply_failure_detail(&e.to_string())
             } else {
                 format!("llm: {e}")
             };

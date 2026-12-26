@@ -452,15 +452,23 @@ something:
 - **"The language model refused to answer, so this task produced none."**
   The model itself declined. Kastellan does not ask it again; reword the
   request if you think the refusal was wrong.
+- **"The language model's backend could not read what the model wrote, so
+  this task produced none."** The model wrote a tool call in its own native
+  form where its reply should be, the model server tried to decode it,
+  failed, and answered with an error where the text should be. Kastellan
+  asked once more and met the same error. Ask again; if it keeps happening
+  with one model, the operator should look at the model server's log.
 - **"…used its whole reply budget … without finishing"** or a timeout
   message. The question was too big for one go; asking for fewer items at
   once usually fits.
 
 Behind the scenes the agent recovers from a few hiccups on its own before
 any of this: an empty reply is asked for again once, a reply it cannot read
-is shown back to the model with the reason, and a model that "thought" until
-it ran out of room is asked again once without thinking. Every one of these
-is in the audit log.
+is shown back to the model with the reason, a model that "thought" until
+it ran out of room is asked again once without thinking, and so is a call the
+model server answered with an error because it could not decode what the
+model wrote. Any other error from the model server ends the task at once.
+Every one of these is in the audit log.
 
 **For a front end (or a script):** `kastellan-cli session` keeps one
 connection open instead of one command per task. It reads JSON-RPC requests on

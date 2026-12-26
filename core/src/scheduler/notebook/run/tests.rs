@@ -86,6 +86,11 @@ async fn the_notebook_loop_legs() {
     super::runaway_tests::a_blank_cut_off_that_did_not_think_is_not_asked_again(&pool).await;
     super::runaway_tests::a_runaway_forced_answer_turn_is_not_asked_again(&pool).await;
     super::runaway_tests::a_timed_out_calls_row_says_how_long_it_ran_and_whether_it_thought(&pool).await;
+    super::unread_reply_tests::a_reply_the_backend_could_not_read_is_asked_again_without_thinking(&pool).await;
+    super::unread_reply_tests::any_other_5xx_fails_the_task_at_once(&pool).await;
+    super::unread_reply_tests::a_second_unread_reply_fails_the_task_in_words(&pool).await;
+    super::unread_reply_tests::an_unread_re_ask_is_not_asked_a_third_time(&pool).await;
+    super::unread_reply_tests::an_unread_forced_answer_is_asked_again_too(&pool).await;
     a_call_on_the_answer_turn_is_re_asked(&pool).await;
     super::rewrite_tests::selective_thinking_thinks_on_judgement_turns_and_rewrites_the_answer(&pool).await;
     a_repeated_call_is_not_dispatched_and_the_next_turn_replans(&pool).await;
