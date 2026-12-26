@@ -37,6 +37,9 @@ use kastellan_tests_common::{
     bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor, unique_suffix, PgCluster,
 };
 
+#[path = "scheduler_ask_path_e2e/delivery_row.rs"]
+mod delivery_row;
+use delivery_row::DeliveryRow;
 #[path = "scheduler_ask_path_e2e/reworded_replan.rs"]
 mod reworded_replan;
 #[path = "scheduler_ask_path_e2e/resumed_floor.rs"]
@@ -397,20 +400,6 @@ async fn count_asks_for(pool: &sqlx::PgPool, task_id: i64) -> i64 {
         .expect("count asks")
 }
 
-/// The `reason` on the one `ask.undelivered` row naming `task_id`.
-async fn undelivered_reason(pool: &sqlx::PgPool, task_id: i64) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>(
-        "SELECT payload->>'reason' FROM audit_log \
-         WHERE action = $1 AND payload->>'task_id' = $2::text ORDER BY id DESC LIMIT 1",
-    )
-    .bind(ACTION_ASK_UNDELIVERED)
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await
-    .expect("read ask.undelivered reason")
-    .flatten()
-}
-
 /// Rows of one `action` naming `task_id` in their payload.
 async fn count_audit_rows(pool: &sqlx::PgPool, action: &str, task_id: i64) -> i64 {
     sqlx::query_scalar(
@@ -511,17 +500,18 @@ async fn a_channel_tasks_escalation_is_delivered_against_its_own_origin() {
         "awaiting_operator",
     );
 
+    // Waited for: the row is written after the suspension (`delivery_row`).
     assert_eq!(
-        undelivered_reason(&pool, channel_task).await.as_deref(),
-        Some(REASON_NO_CHANNEL),
+        delivery_row::first(&pool, channel_task).await,
+        Some(DeliveryRow::undelivered(REASON_NO_CHANNEL)),
         "a channel-originated task's escalation must fail delivery on the MISSING \
          CHANNEL, not on a missing origin — `{REASON_NO_ORIGIN}` here means `run_one` \
          never derived `TaskContext.origin` from the payload, and on a host that does \
          have a channel the operator would simply never be asked",
     );
     assert_eq!(
-        undelivered_reason(&pool, plain_task).await.as_deref(),
-        Some(REASON_NO_ORIGIN),
+        delivery_row::first(&pool, plain_task).await,
+        Some(DeliveryRow::undelivered(REASON_NO_ORIGIN)),
         "a task with no routing metadata really has no origin — without this the \
          assertion above could pass on a `deliver_ask` that ignored `dest` entirely",
     );
@@ -619,11 +609,18 @@ async fn a_raised_ask_travels_the_whole_runner_to_the_registered_channel() {
         ask.id,
     );
 
+    // The row is waited for, so that "no `ask.undelivered` row" is said about
+    // an ask whose delivery row is there, not about one that has none yet.
     assert_eq!(
-        undelivered_reason(&pool, channel_task).await,
-        None,
-        "a delivered ask must leave no `ask.undelivered` row — this is the assertion \
+        delivery_row::first(&pool, channel_task).await,
+        Some(DeliveryRow::delivered()),
+        "a delivered ask must leave an `ask.delivered` row — this is the assertion \
          that fails if the outbox is dropped anywhere between `main` and `deliver_ask`",
+    );
+    assert_eq!(
+        count_audit_rows(&pool, ACTION_ASK_UNDELIVERED, channel_task).await,
+        0,
+        "and no `ask.undelivered` row beside it",
     );
 
     handle.shutdown().await;

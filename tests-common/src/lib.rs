@@ -118,6 +118,7 @@ pub mod serial;
 pub mod signal_death;
 pub mod skip;
 pub mod temp;
+pub mod test_unit;
 pub mod tls_origin;
 pub mod venv_interpreter;
 pub mod wait;

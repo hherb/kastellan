@@ -138,7 +138,8 @@ fn core_starts_runs_db_probe_writes_audit_row_and_shuts_down_cleanly() {
         path: core_log_dir.clone(),
     };
 
-    let mut spec = core_service_spec(&binary, &core_log_dir);
+    // Detached from the production target (issue 548): see `test_unit`.
+    let mut spec = kastellan_tests_common::test_unit::detached(core_service_spec(&binary, &core_log_dir));
     spec.name = format!("kastellan-supervisor-test-core-{suffix}");
     assert!(spec.name.len() <= 200);
     let stdout_path = core_log_dir.join(format!("{}.out", spec.name));

@@ -335,7 +335,10 @@ impl DaemonSpec {
         core_log_dir: &Path,
         state_dir: &Path,
     ) -> ServiceSpec {
-        let mut spec = core_service_spec(binary, core_log_dir);
+        // Detached: a test daemon must not belong to the production
+        // target, or a deploy stops it and a killed run's leftover unit is
+        // started with the live daemon (issue 548, `crate::test_unit`).
+        let mut spec = crate::test_unit::detached(core_service_spec(binary, core_log_dir));
         // Already validated in `new` against the supervisor's own
         // `validate_service_name` (#642). It used to be a hand-rolled
         // `len() <= 200` here — a third, unlinked copy of a cap that was
