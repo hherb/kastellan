@@ -667,10 +667,11 @@ search that is not a declared local endpoint`, and does not contact the address.
   `127.0.0.1:<port>` address, and a web tool also reaches any other host: a site
   on its allowlist, or for `web-research` a SearXNG or embedding server at
   another address that it contacts itself. With forced egress routing (the
-  default), every start of that tool is then refused, with a message. Use a
-  different loopback address or remove one of the two. `127.0.0.2` works out of
-  the box on Linux; macOS needs a loopback alias first
-  (`sudo ifconfig lo0 alias 127.0.0.2`).
+  default), that tool could never start, so the daemon does not register it: at
+  start it logs `worker misconfigured; skipping` with the reason, and the agent
+  is not offered the tool. Use a different loopback address (for the search
+  address too, if it is the same service) or remove one of the two. `[::1]` works on both systems; so does `127.0.0.2` on Linux, and on macOS
+  after a loopback alias (`sudo ifconfig lo0 alias 127.0.0.2`).
 - If the web tools run in micro-VMs, rebuild their images first
   (`bash scripts/build-release.sh`, then
   `bash scripts/workers/microvm/rebuild-all-rootfs.sh`); an older image holds

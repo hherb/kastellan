@@ -44,7 +44,7 @@ pub mod pg_builder;
 // the escaping seam (see `allowed_values`), so `with_allowlist` must remain its
 // only caller. `ADVERTISED_ALLOWLIST_MAX` is not re-exported either, but it is
 // `pub` and reachable as `allowed_values::ADVERTISED_ALLOWLIST_MAX`:
-// `registry_build::advertisement_warnings` reads it to tell the operator which
+// `registry_build::advertise::advertisement_warnings` reads it to tell the operator which
 // entries the cap withheld, which the pure renderer cannot do (no `tracing` in
 // this module, by design).
 pub use allowed_values::AdvertisedTool;
