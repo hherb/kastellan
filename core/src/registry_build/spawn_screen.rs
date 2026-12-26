@@ -375,4 +375,19 @@ mod tests {
         };
         assert_eq!(extra_ca_refusal("web-fetch", &allowlist(&["example.org:443"]), &[], &off), None);
     }
+
+    /// A tool whose policy dials nothing is never force-routed, so the
+    /// extra-CA value is not its business: even a value that cannot be read
+    /// must not cost the operator `shell-exec`. (The refusal text would also
+    /// be false for it: it says the tool is force-routed.)
+    #[test]
+    fn a_tool_that_dials_nothing_is_not_refused_over_a_value_that_does_not_parse() {
+        let unreadable = forced(r#"{"example.org":"/etc/ca.pem"}"#);
+
+        assert_eq!(extra_ca_refusal("shell-exec", &Net::Deny, &[], &unreadable), None);
+        // The same value does refuse a tool that is force-routed, so the `None`
+        // above is the policy's doing and not the value's.
+        assert!(extra_ca_refusal("web-fetch", &allowlist(&["example.org:443"]), &[], &unreadable)
+            .is_some());
+    }
 }
