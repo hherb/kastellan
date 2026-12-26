@@ -17,6 +17,7 @@ use crate::worker_manifest::{ResolveCtx, Resolution, WorkerManifest};
 
 mod advertise;
 mod loaded;
+mod spawn_screen;
 
 use advertise::{
     advertisement_warnings, entry_local_endpoints, withhold_kind_mismatches, Advertisement,
@@ -228,6 +229,22 @@ pub fn assemble_registry(
                         NetScreen::Ok => {}
                     }
                 }
+                // The local endpoints this tool was given (from its own policy
+                // env), for the screen below and for the advertisement.
+                let local_endpoints = entry_local_endpoints(name, &entry);
+                // Issue 1124, item 4: a tool whose every spawn the extra-CA rule
+                // would refuse is refused here, once and in words, and not at
+                // the first call of a task. The question is the spawn's own
+                // (`force_route::sidecar_posture`), asked early.
+                if let Some(detail) = spawn_screen::extra_ca_refusal(
+                    name,
+                    &entry.policy.net,
+                    &local_endpoints,
+                    ctx.get_env,
+                ) {
+                    tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+                    continue;
+                }
                 // ONE key for the fetch, the boot log, the audit record and the
                 // advertisement. `AllowlistDecl::tool` is the key
                 // `build_tool_registry` prefetches under, so for a worker where it
@@ -252,7 +269,6 @@ pub fn assemble_registry(
                     allowlist_len = allowlist.len(),
                     "registering tool"
                 );
-                let local_endpoints = entry_local_endpoints(name, &entry);
                 if !local_endpoints.is_empty() {
                     tracing::info!(
                         tool = name,

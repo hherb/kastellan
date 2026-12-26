@@ -54,7 +54,7 @@ const ENV_CERT_PINS: &str = "KASTELLAN_EGRESS_CERT_PINS";
 /// a personal localmail. Validated fail-closed at startup and selected per
 /// worker; see [`crate::egress::upstream_ca`] for the (deliberately strict)
 /// single-private-origin rule.
-const ENV_UPSTREAM_EXTRA_CA: &str = "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA";
+pub(crate) const ENV_UPSTREAM_EXTRA_CA: &str = "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA";
 
 /// Factory that mints a fresh decision sink for each force-routed worker. Each
 /// sidecar gets its own `FnMut` so its decision-ingest thread owns an
@@ -217,7 +217,9 @@ fn parse_cert_pins_env(value: Option<&str>) -> Result<Option<CertPinMap>, CertPi
 /// parsed map (#492). Unset, blank, or `{}` → `None` (no extra anchors, the
 /// byte-identical default); a non-empty valid map → `Some(map)`; malformed →
 /// `Err` (the daemon fails closed at startup).
-fn parse_upstream_cas_env(value: Option<&str>) -> Result<Option<UpstreamCaMap>, UpstreamCaError> {
+pub(crate) fn parse_upstream_cas_env(
+    value: Option<&str>,
+) -> Result<Option<UpstreamCaMap>, UpstreamCaError> {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -402,23 +404,9 @@ pub(crate) fn spawn_worker_maybe_forced(
             };
             let pins_json = cfg.pins_for(&allowlist);
             // #492: the operator's extra trust anchor for this worker's private
-            // origin, if any. A selection error REFUSES the spawn — dropping the
-            // anchor silently would leave the operator believing a self-signed
-            // origin is reachable when it is not, and widening trust beyond a
-            // single private origin is the hazard the rule exists to prevent.
-            let upstream_extra_ca = cfg.upstream_ca_for(&allowlist).map_err(|e| {
-                ToolHostError::Io(std::io::Error::other(format!(
-                    "worker {worker_name:?}: refusing to spawn — {ENV_UPSTREAM_EXTRA_CA}: {e}"
-                )))
-            })?;
-            // Workers that do their own end-to-end TLS + can't trust our CA
-            // (browser, matrix) → their sidecar transparently tunnels; a tunnel
-            // never re-originates TLS, so an anchor there is inert. `mitm_for`
-            // refuses that pair here, where the env var and the worker name are
-            // both in scope, so the operator is pointed at the config line they
-            // actually have to change (`spawn::check_upstream_extra_ca` remains
-            // the downstream backstop, but its message names only the path).
-            let mitm = mitm_for(worker_name, upstream_extra_ca)
+            // origin, if any, and the sidecar's posture with it. A refusal is
+            // the spawn's refusal, in `sidecar_posture`'s words.
+            let mitm = sidecar_posture(cfg.upstream_cas.as_ref(), worker_name, &allowlist)
                 .map_err(|msg| ToolHostError::Io(std::io::Error::other(msg)))?;
             let params = crate::egress::net_worker::NetWorkerSpawn {
                 backend,
@@ -698,6 +686,9 @@ fn discover_egress_proxy_bin_with(
     };
     discover_binary(&ctx, ENV_PROXY_BIN, PROXY_BIN_DEFAULT)
 }
+
+mod posture;
+pub(crate) use posture::sidecar_posture;
 
 #[cfg(test)]
 mod tests;

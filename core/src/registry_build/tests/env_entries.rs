@@ -35,3 +35,146 @@ fn a_dead_only_row_beside_an_endpoint_from_the_environment_is_not_advertised() {
     assert!(!line.contains("localhost"), "a dead row must not be advertised: {line}");
     assert_eq!(loaded[0].allowlist_len, 1, "withholding is advertisement-only");
 }
+
+// ---- issue 1124, item 4: an extra trust anchor no spawn of the tool could use ----
+
+/// The daemon env key of the operator's extra trust anchors.
+const EXTRA_CA_ENV: &str = "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA";
+/// An anchor for whatever serves on `127.0.0.1` (a self-signed localmail).
+const CA_ON_LOOPBACK_V4: &str = r#"{"127.0.0.1":"/etc/kastellan/localmail-ca.pem"}"#;
+
+/// A context whose daemon env holds exactly these keys.
+fn ctx_with_env<'a>(
+    env: &'a dyn Fn(&str) -> Option<String>,
+    allowlist: &'a dyn Fn(&str) -> Vec<kastellan_db::tool_allowlists::AllowlistRow>,
+) -> ResolveCtx<'a> {
+    ResolveCtx { get_env: env, ..test_ctx(allowlist) }
+}
+
+/// A web-fetch-shaped tool: one public host from a row, and the local
+/// endpoints of `local` (the env JSON) declared beside it.
+fn fetchy(local: &'static str) -> FakeManifest {
+    FakeManifest {
+        name: "fetchy",
+        outcome: FakeOutcome::RegisterWithLocalEndpoints { local, content: &["example.org:443"] },
+        allowlist: Some(AllowlistDecl { tool: "fetchy", kind: EntryKind::Domain }),
+        advertise_doc: true,
+    }
+}
+
+/// The case the issue names: a local endpoint on the address an extra anchor
+/// is keyed on, in a tool that also reaches a public host. The spawn's own
+/// rule refuses that mix every time (an anchor is trusted for every host its
+/// sidecar can reach), so the tool must not be registered, advertised or
+/// recorded as loaded: the planner would otherwise be shown a tool whose every
+/// call fails.
+#[test]
+fn a_tool_whose_every_spawn_the_extra_ca_rule_refuses_is_not_registered() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let env = |k: &str| match k {
+        "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+        EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
+        _ => None,
+    };
+    let m = fetchy(ONE_LOCAL);
+    let (reg, loaded, docs) = assemble_registry(&[&m], &ctx_with_env(&env, &allowlist));
+
+    assert!(reg.lookup("fetchy").is_none(), "every spawn would be refused");
+    assert!(loaded.is_empty(), "no record for a tool that is not registered");
+    assert!(docs.is_empty(), "and the planner is not told of it");
+}
+
+/// The remedy the refusal gives: the same tool with its local endpoint on the
+/// other loopback address registers, because the anchor's origin is then not
+/// among its hosts at all.
+#[test]
+fn the_same_tool_with_its_local_endpoint_on_another_address_registers() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let env = |k: &str| match k {
+        "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+        EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
+        _ => None,
+    };
+    let m = fetchy(r#"["[::1]:18711"]"#);
+    let (reg, loaded, _docs) = assemble_registry(&[&m], &ctx_with_env(&env, &allowlist));
+
+    assert!(reg.lookup("fetchy").is_some());
+    assert_eq!(loaded.len(), 1);
+}
+
+/// Without force-routing no sidecar exists, so no anchor is selected and no
+/// spawn is refused for it: the registry must not refuse what would run.
+#[test]
+fn an_extra_ca_refuses_nothing_when_the_tool_is_not_force_routed() {
+    let allowlist = |_t: &str| domain_rows(&["example.org"]);
+    let env = |k: &str| (k == EXTRA_CA_ENV).then(|| CA_ON_LOOPBACK_V4.to_string());
+    let m = fetchy(ONE_LOCAL);
+    let (reg, _loaded, _docs) = assemble_registry(&[&m], &ctx_with_env(&env, &allowlist));
+
+    assert!(reg.lookup("fetchy").is_some());
+}
+
+/// A tool whose only host is the anchor's origin is the shape the rule allows
+/// (it is how the mail worker reaches a self-signed localmail), so it
+/// registers.
+#[test]
+fn a_tool_that_reaches_only_the_extra_cas_origin_registers() {
+    let allowlist = |_t: &str| Vec::new();
+    let env = |k: &str| match k {
+        "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+        EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
+        _ => None,
+    };
+    let m = FakeManifest {
+        name: "maily",
+        outcome: FakeOutcome::RegisterWithNet(vec!["127.0.0.1:8443".to_string()]),
+        allowlist: None,
+        advertise_doc: true,
+    };
+    let (reg, _loaded, _docs) = assemble_registry(&[&m], &ctx_with_env(&env, &allowlist));
+
+    assert!(reg.lookup("maily").is_some());
+}
+
+/// The two real tools the issue names, through `assemble_registry`: one public
+/// host from a row, one local endpoint declared on `local`'s address, an extra
+/// anchor for `127.0.0.1`, force-routing on. Returns whether the tool
+/// registered.
+fn real_web_tool_registers(manifest: &dyn WorkerManifest, local: &'static str) -> bool {
+    let exe_dir = PathBuf::from("/install/bin");
+    let allowlist = |_t: &str| domain_rows(&["en.wikipedia.org"]);
+    let get_env = move |k: &str| match k {
+        "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+        EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
+        LOCAL_ENDPOINTS_ENV => Some(local.to_string()),
+        _ => None,
+    };
+    let ctx = ResolveCtx {
+        get_env: &get_env,
+        exists: &|_p: &Path| true,
+        exe_dir: Some(exe_dir.as_path()),
+        ..test_ctx(&allowlist)
+    };
+    let (reg, _loaded, _docs) = assemble_registry(&[manifest], &ctx);
+    reg.lookup(manifest.name()).is_some()
+}
+
+#[test]
+fn web_fetch_and_web_research_are_refused_on_the_anchors_address_and_register_off_it() {
+    let tools: [&dyn WorkerManifest; 2] = [
+        &crate::workers::web_fetch::WebFetchManifest,
+        &crate::workers::web_research::WebResearchManifest,
+    ];
+    for tool in tools {
+        assert!(
+            !real_web_tool_registers(tool, ONE_LOCAL),
+            "{}: a local endpoint on 127.0.0.1 beside an anchor for 127.0.0.1",
+            tool.name()
+        );
+        assert!(
+            real_web_tool_registers(tool, r#"["[::1]:18711"]"#),
+            "{}: the same endpoint on [::1]",
+            tool.name()
+        );
+    }
+}

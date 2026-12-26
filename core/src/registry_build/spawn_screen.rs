@@ -1,0 +1,261 @@
+//! A screen the registry runs before it registers a tool: would every spawn of
+//! this tool be refused?
+//!
+//! # Why the registry asks
+//!
+//! Some refusals are decided when a worker is spawned, from settings that do
+//! not change while the daemon runs. Such a tool would register, be shown to
+//! the planner, and then fail at its first call and at every call after it,
+//! each failure costing the task a plan. The operator would read the reason in
+//! a task's failure, long after the daemon started. The registry can work the
+//! same answer out when it is built, so it does, and says it once at boot.
+//!
+//! # The one refusal screened here (issue 1124, item 4)
+//!
+//! `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` names, by private address, an extra
+//! trust anchor for a self-signed origin (a personal localmail). The anchor is
+//! handed to the sidecar of the force-routed worker that reaches that address,
+//! and only if that address is the worker's ONLY host, because the sidecar
+//! trusts the anchor for every host it can reach
+//! ([`crate::egress::upstream_ca`]). A worker that mixes the address with
+//! other hosts is refused at every spawn.
+//!
+//! The mix that happens in practice: `KASTELLAN_WEB_LOCAL_ENDPOINTS` declares
+//! a local service on `127.0.0.1`, the address the localmail's anchor is keyed
+//! on. The anchor is keyed by address whatever the port, so `web.fetch` and
+//! `web.research`, which reach public hosts too, now "mix" and can never
+//! spawn.
+//!
+//! # One rule, asked twice
+//!
+//! This module holds no copy of the rule. It asks
+//! [`force_route::sidecar_posture`], the function the spawn itself acts on, so
+//! the registry cannot refuse what a spawn would run, nor register what a
+//! spawn would refuse.
+
+use std::net::SocketAddr;
+
+use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
+use kastellan_sandbox::Net;
+
+use crate::egress::upstream_ca::UpstreamCaMap;
+use crate::worker_lifecycle::force_route::{
+    self, ENV_ENABLE, ENV_UPSTREAM_EXTRA_CA,
+};
+
+/// `Some(detail)` iff every spawn of `tool` would be refused because of the
+/// operator's extra trust anchors; the caller then skips the tool exactly as
+/// it skips a `Misconfigured` one. Pure: the daemon's environment comes in
+/// through `get_env`.
+///
+/// * `net` is the tool's sandbox network policy. Only a `Net::Allowlist` tool
+///   is ever force-routed, so any other policy is `None` at once.
+/// * `local_endpoints` are the tool's declared local endpoints (`ip:port`,
+///   from its own policy env). They do not change the answer, only the remedy
+///   the detail gives.
+///
+/// `None` when force-routing is off: no sidecar exists then, no anchor is
+/// selected, and no spawn is refused for one. (A micro-VM worker with the flag
+/// off cannot spawn at all, for a reason that has nothing to do with anchors;
+/// it is not this screen's to report.)
+///
+/// A value of `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` that does not parse also
+/// refuses. The daemon never gets here with one (it stops at boot, see
+/// [`force_route::from_env`]); `kastellan-cli` builds a registry too, without
+/// that check, and must not register from a setting no daemon would run with.
+pub(super) fn extra_ca_refusal(
+    tool: &str,
+    net: &Net,
+    local_endpoints: &[String],
+    get_env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let Net::Allowlist(net_entries) = net else { return None };
+    if !force_route::env_flag_enabled(get_env(ENV_ENABLE)) {
+        return None;
+    }
+    let raw = get_env(ENV_UPSTREAM_EXTRA_CA);
+    let map = match force_route::parse_upstream_cas_env(raw.as_deref()) {
+        Ok(None) => return None,
+        Ok(Some(map)) => map,
+        Err(error) => {
+            return Some(format!(
+                "{ENV_UPSTREAM_EXTRA_CA} cannot be read ({error}), and {tool} is force-routed: \
+                 a daemon does not start with this value, so no force-routed tool is \
+                 registered with it. Correct the value."
+            ))
+        }
+    };
+    let refusal = force_route::sidecar_posture(Some(&map), tool, net_entries).err()?;
+    Some(format!(
+        "every spawn of {tool} would be refused ({refusal}), so the tool is not registered: \
+         the planner would be shown a tool whose every call fails. {remedy}",
+        remedy = remedy(&map, local_endpoints),
+    ))
+}
+
+/// What the operator can change. When one of the tool's declared local
+/// endpoints sits on an address an anchor is keyed on, that is the cause worth
+/// naming, with the way out; otherwise the general way out.
+fn remedy(map: &UpstreamCaMap, local_endpoints: &[String]) -> String {
+    let shared: Vec<&str> = local_endpoints
+        .iter()
+        .filter(|endpoint| is_on_an_anchors_address(map, endpoint))
+        .map(String::as_str)
+        .collect();
+    if shared.is_empty() {
+        return format!(
+            "Remove the {ENV_UPSTREAM_EXTRA_CA} entry for that origin, or take the other hosts \
+             out of this tool's allowlist."
+        );
+    }
+    format!(
+        "{LOCAL_ENDPOINTS_ENV} declares {shared:?} on an address that {ENV_UPSTREAM_EXTRA_CA} \
+         holds an anchor for, and an anchor is keyed by address whatever the port. Declare the \
+         local endpoint on another loopback address (for example `[::1]:<port>` in place of \
+         `127.0.0.1:<port>`), or remove the {ENV_UPSTREAM_EXTRA_CA} entry for that address."
+    )
+}
+
+/// True iff `endpoint` (`ip:port`, the form `LocalEndpoints::net_entries`
+/// gives) is on an address `map` holds an anchor for. The map's keys are
+/// addresses in their canonical form, which is what `IpAddr`'s `Display`
+/// gives too. Anything that is not `ip:port` is on no address.
+fn is_on_an_anchors_address(map: &UpstreamCaMap, endpoint: &str) -> bool {
+    let Ok(addr) = endpoint.parse::<SocketAddr>() else { return false };
+    let ip = addr.ip().to_string();
+    map.entries().any(|(host, _path)| host == ip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CA_ON_V4: &str = r#"{"127.0.0.1":"/etc/kastellan/localmail-ca.pem"}"#;
+
+    /// A daemon env with force-routing on and this extra-CA value.
+    fn forced(extra_ca: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |k: &str| match k {
+            "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
+            "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA" => Some(extra_ca.to_string()),
+            _ => None,
+        }
+    }
+
+    fn allowlist(entries: &[&str]) -> Net {
+        Net::Allowlist(entries.iter().map(|e| e.to_string()).collect())
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|e| e.to_string()).collect()
+    }
+
+    #[test]
+    fn a_local_endpoint_on_the_anchors_address_is_refused_in_words() {
+        let detail = extra_ca_refusal(
+            "web-fetch",
+            &allowlist(&["example.org:443", "127.0.0.1:18711"]),
+            &strings(&["127.0.0.1:18711"]),
+            &forced(CA_ON_V4),
+        )
+        .expect("the spawn's rule refuses a mixed allowlist");
+
+        // The tool, both settings, the endpoint at fault and the way out.
+        for needle in [
+            "web-fetch",
+            "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA",
+            "KASTELLAN_WEB_LOCAL_ENDPOINTS",
+            "127.0.0.1:18711",
+            "[::1]",
+            "example.org",
+        ] {
+            assert!(detail.contains(needle), "{needle:?} missing from: {detail}");
+        }
+    }
+
+    #[test]
+    fn a_mix_without_a_local_endpoint_gets_the_general_remedy() {
+        // The private origin is a row here, not a declared local endpoint, so
+        // telling the operator to move a local endpoint would be wrong.
+        let detail = extra_ca_refusal(
+            "web-fetch",
+            &allowlist(&["example.org:443", "127.0.0.1:443"]),
+            &[],
+            &forced(CA_ON_V4),
+        )
+        .expect("a mixed allowlist is refused");
+
+        assert!(!detail.contains("KASTELLAN_WEB_LOCAL_ENDPOINTS"), "{detail}");
+        assert!(detail.contains("take the other hosts out"), "{detail}");
+    }
+
+    #[test]
+    fn a_local_endpoint_on_another_address_is_not_named_as_the_cause() {
+        // `[::1]:18712` is declared too, but only `127.0.0.1` holds an anchor.
+        let detail = extra_ca_refusal(
+            "web-fetch",
+            &allowlist(&["example.org:443", "127.0.0.1:18711", "[::1]:18712"]),
+            &strings(&["127.0.0.1:18711", "[::1]:18712"]),
+            &forced(CA_ON_V4),
+        )
+        .expect("a mixed allowlist is refused");
+
+        assert!(detail.contains(r#"["127.0.0.1:18711"]"#), "{detail}");
+    }
+
+    #[test]
+    fn a_tunnelling_worker_with_an_anchor_for_its_origin_is_refused() {
+        // The other refusal of `sidecar_posture`: the browser's sidecar never
+        // re-originates TLS, so an anchor for its only host is inert, and the
+        // spawn refuses it. The registry says so first.
+        let detail = extra_ca_refusal(
+            "browser-driver",
+            &allowlist(&["127.0.0.1:8443"]),
+            &[],
+            &forced(CA_ON_V4),
+        )
+        .expect("a tunnelling worker is refused an anchor");
+
+        assert!(detail.contains("transparent-tunnel"), "{detail}");
+    }
+
+    #[test]
+    fn nothing_is_refused_that_a_spawn_would_run() {
+        let mixed = allowlist(&["example.org:443", "127.0.0.1:18711"]);
+        let unset = |_k: &str| None;
+        let off = |k: &str| {
+            (k == "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA").then(|| CA_ON_V4.to_string())
+        };
+        let cases: [(&str, &Net, &dyn Fn(&str) -> Option<String>); 6] = [
+            ("no anchor configured, not forced", &mixed, &unset),
+            ("an anchor, but force-routing is off", &mixed, &off),
+            ("forced, an empty map", &mixed, &forced("{}")),
+            ("forced, a blank value", &mixed, &forced("  ")),
+            ("forced, the anchor's origin is the only host", &allowlist(&["127.0.0.1:8443"]), &forced(CA_ON_V4)),
+            ("forced, the anchor's origin is not among the hosts", &allowlist(&["example.org:443", "[::1]:18711"]), &forced(CA_ON_V4)),
+        ];
+        for (what, net, env) in cases {
+            assert_eq!(extra_ca_refusal("web-fetch", net, &[], env), None, "{what}");
+        }
+        // A tool with no network, or the proxy's own policy, is never force-routed.
+        assert_eq!(extra_ca_refusal("shell-exec", &Net::Deny, &[], &forced(CA_ON_V4)), None);
+    }
+
+    #[test]
+    fn a_value_that_does_not_parse_refuses_a_force_routed_tool() {
+        let detail = extra_ca_refusal(
+            "web-fetch",
+            &allowlist(&["example.org:443"]),
+            &[],
+            &forced(r#"{"example.org":"/etc/ca.pem"}"#), // not a private literal
+        )
+        .expect("an unreadable value is not read as no value");
+
+        assert!(detail.contains("KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA cannot be read"), "{detail}");
+        // And with force-routing off the value is not read at all.
+        let off = |k: &str| {
+            (k == "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA")
+                .then(|| r#"{"example.org":"/etc/ca.pem"}"#.to_string())
+        };
+        assert_eq!(extra_ca_refusal("web-fetch", &allowlist(&["example.org:443"]), &[], &off), None);
+    }
+}
