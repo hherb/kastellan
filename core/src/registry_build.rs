@@ -196,6 +196,14 @@ pub fn assemble_registry(
                 // rather than only logged because the advertisement below must
                 // not tell the planner such a host is reachable.
                 let mut dead_net_entries: Vec<String> = Vec::new();
+                // Every host:port the sandbox lets this tool dial, kept (the
+                // entry itself moves into the registry below) so that the
+                // advertisement can tell "every row is dead, but an entry from
+                // the environment is live" from "nothing here is live".
+                let net_entries: Vec<String> = match &entry.policy.net {
+                    kastellan_sandbox::Net::Allowlist(entries) => entries.clone(),
+                    _ => Vec::new(),
+                };
                 if let kastellan_sandbox::Net::Allowlist(net_entries) = &entry.policy.net {
                     use crate::workers::endpoint_guard::{screen_net_allowlist, NetScreen};
                     match screen_net_allowlist(name, net_entries, force_routed) {
@@ -293,8 +301,8 @@ pub fn assemble_registry(
                     }
                     let (live, withheld) = crate::workers::endpoint_guard::partition_dead_rows(
                         &of_declared_kind,
+                        &net_entries,
                         &dead_net_entries,
-                        !local_endpoints.is_empty(),
                     );
                     if !withheld.is_empty() {
                         tracing::warn!(

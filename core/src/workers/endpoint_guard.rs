@@ -271,27 +271,32 @@ fn dead_entry_detail(
 /// Matching is by host: a dead net entry is a row plus (usually) `:port` from
 /// `allowlist_to_net_entries`, so [`host_of_entry`] maps it back to the row.
 ///
-/// If every row would be withheld and `other_live_entries` is false, nothing
-/// is: `NetScreen::Warn` is by definition a PROPER subset (all-dead is
-/// `Refuse`, which skips registration), so an empty `live` means the net
-/// entries and the rows do not correspond — e.g. entries built from endpoint
-/// env vars rather than from the rows. In that case withholding all of them
-/// would flip the advertisement to "nothing is permitted", a stronger and
-/// probably false claim, so the rows pass through unfiltered.
+/// If every row would be withheld, what happens depends on whether the net list
+/// holds a **live** entry at all, which this function works out for itself from
+/// `net_entries` (issue 1124, item 5: it used to be passed in, and the caller
+/// counted declared local endpoints only):
 ///
-/// That proper-subset premise says nothing about the row-derived entries when
-/// the net list also holds a live entry that no row produced (a declared local
-/// endpoint): the screen can `Warn` with every row dead. `other_live_entries`
-/// says so, and then every dead row is withheld, leaving `live` empty.
+/// * **Some entry is live.** That entry cannot come from a row, because every
+///   row is dead and an entry is dead or live by its host alone. It comes from
+///   the daemon's environment: a search endpoint, an embed endpoint, a declared
+///   local endpoint. The tool works through it, and every row is still dead, so
+///   every row is withheld and `live` is empty. A [`NetScreen::Warn`] is always
+///   this case: it names a PROPER subset of the entries.
+/// * **No entry is live** (or the list is empty). Then the net list and the
+///   rows do not describe the same thing, and this function was not called
+///   with a `Warn`. Withholding every row would flip the advertisement to
+///   "nothing is permitted", a stronger claim than a screen that named no live
+///   entry supports, so the rows pass through unfiltered.
 pub(crate) fn partition_dead_rows(
     rows: &[String],
+    net_entries: &[String],
     dead_net_entries: &[String],
-    other_live_entries: bool,
 ) -> (Vec<String>, Vec<String>) {
     let dead_hosts: Vec<&str> = dead_net_entries.iter().map(|e| host_of_entry(e)).collect();
     let (withheld, live): (Vec<String>, Vec<String>) =
         rows.iter().cloned().partition(|r| dead_hosts.contains(&r.as_str()));
-    if live.is_empty() && !rows.is_empty() && !other_live_entries {
+    let some_entry_is_live = net_entries.iter().any(|e| !dead_net_entries.contains(e));
+    if live.is_empty() && !rows.is_empty() && !some_entry_is_live {
         return (rows.to_vec(), Vec::new());
     }
     (live, withheld)

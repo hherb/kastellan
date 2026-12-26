@@ -852,18 +852,18 @@ fn a_genuinely_empty_allowlist_still_says_nothing_is_permitted() {
 }
 
 /// The dead-row screen judges the rows of the DECLARED kind, not every stored
-/// row — pinning a decision, because the answer changed with #541.
+/// row — pinning a decision, because the answer changed with #541 and again
+/// with issue 1124's item 5.
 ///
-/// `partition_dead_rows` degrades to withholding nothing when its whole input
-/// is dead, on the premise that a `NetScreen::Warn` is a proper subset and so
-/// an all-dead match means the net entries and the rows do not correspond.
-/// Feeding it the kind-filtered subset makes that premise *tighter*, not
-/// looser: a domain worker's net entries are built from its domain rows, so an
-/// argv0 row propping up the "some row is alive" count was never evidence
-/// about reachability at all. The visible consequence is that the degradation
-/// now fires here, where before #541 the unrelated argv0 row would have been
-/// advertised as a host instead — both readings are lossy, and this is the one
-/// that does not name a value in the wrong shape.
+/// The tool below has one row of its declared kind, a `localhost` name, which
+/// is dead when force-routed; an argv0 row that says nothing about any host;
+/// and a live net entry no row produced (`example.org:443`, as a search
+/// endpoint from the environment would be). Before #541 the argv0 row was
+/// advertised as a host. From #541 to issue 1124 the dead row was: every row
+/// of the declared kind being dead was read as "the net list and the rows do
+/// not correspond", and the rows passed through. Now `partition_dead_rows`
+/// sees the live entry for itself, so the dead row is withheld and the planner
+/// is told that no host is permitted, which is true of every host a row names.
 #[test]
 fn the_dead_row_screen_judges_only_the_rows_of_the_declared_kind() {
     let allowlist = |_t: &str| {
@@ -885,8 +885,13 @@ fn the_dead_row_screen_judges_only_the_rows_of_the_declared_kind() {
 
     let line = docs[0].allowed().expect("declared ⇒ advertised");
     assert!(
-        line.contains("`localhost`"),
-        "all-dead within the declared kind degrades to withholding nothing: {line}"
+        !line.contains("localhost"),
+        "a dead row is not advertised beside a live entry no row produced: {line}"
+    );
+    assert!(
+        line.starts_with("no host is currently permitted"),
+        "one row of the declared kind is stored, so this is the zero-live-rows wording and \
+         not the kind-mismatch one: {line}"
     );
     assert!(
         !line.contains("/usr/bin/ls"),
@@ -1024,3 +1029,5 @@ fn web_research_with_a_declared_endpoint_advertises_it_end_to_end() {
         "web.research",
     );
 }
+
+mod env_entries;

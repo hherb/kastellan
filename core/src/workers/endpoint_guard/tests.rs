@@ -10,7 +10,7 @@ fn a_dead_row_is_withheld_from_the_advertisement_but_live_rows_survive() {
     // The planner must not be told `localhost` is reachable when the screen
     // has just computed that it is not — that invents the failure #533 fixes.
     let rows = vec!["example.org".to_string(), "localhost".to_string()];
-    let (live, withheld) = partition_dead_rows(&rows, &["localhost:443".to_string()], false);
+    let (live, withheld) = partition_dead_rows(&rows, &net(&["example.org:443", "localhost:443"]), &net(&["localhost:443"]));
     assert_eq!(live, vec!["example.org".to_string()], "live row survives");
     assert_eq!(withheld, vec!["localhost".to_string()], "dead row withheld");
 }
@@ -23,7 +23,7 @@ fn withholding_every_row_degrades_to_withholding_nothing() {
     // advertisement to "nothing is permitted" — a stronger claim than the
     // screen supports, and probably false.
     let rows = vec!["example.org".to_string()];
-    let (live, withheld) = partition_dead_rows(&rows, &["example.org:443".to_string()], false);
+    let (live, withheld) = partition_dead_rows(&rows, &net(&["example.org:443"]), &net(&["example.org:443"]));
     assert_eq!(live, rows, "all-withheld degrades to withholding nothing");
     assert!(withheld.is_empty(), "and reports nothing withheld: {withheld:?}");
 }
@@ -31,7 +31,7 @@ fn withholding_every_row_degrades_to_withholding_nothing() {
 #[test]
 fn an_empty_screen_withholds_nothing() {
     let rows = vec!["example.org".to_string()];
-    let (live, withheld) = partition_dead_rows(&rows, &[], false);
+    let (live, withheld) = partition_dead_rows(&rows, &net(&["example.org:443"]), &[]);
     assert_eq!(live, rows);
     assert!(withheld.is_empty());
 }
@@ -332,11 +332,34 @@ fn screen_refuses_when_every_entry_is_dead() {
 }
 
 #[test]
-fn every_row_dead_beside_another_live_entry_withholds_every_row() {
-    // A declared local endpoint keeps the screen at `Warn` while every row
-    // is dead; passing the rows through would advertise a dead host.
+fn every_row_dead_beside_a_live_entry_withholds_every_row() {
+    // A declared local endpoint (or a search endpoint from the environment)
+    // keeps the screen at `Warn` while every row is dead; passing the rows
+    // through would advertise a dead host. Nobody tells the function that the
+    // other entry is live: it reads the net list (issue 1124, item 5).
     let rows = vec!["localhost".to_string()];
-    let (live, withheld) = partition_dead_rows(&rows, &["localhost:443".to_string()], true);
-    assert!(live.is_empty(), "{live:?}");
-    assert_eq!(withheld, vec!["localhost".to_string()]);
+    for other in ["127.0.0.1:18711", "10.0.0.5:8888", "[::1]:18712"] {
+        let (live, withheld) = partition_dead_rows(
+            &rows,
+            &net(&["localhost:443", other]),
+            &net(&["localhost:443"]),
+        );
+        assert!(live.is_empty(), "{other}: {live:?}");
+        assert_eq!(withheld, vec!["localhost".to_string()], "{other}");
+    }
+}
+
+#[test]
+fn an_empty_net_list_withholds_no_row() {
+    // No entry at all is not "some entry is live": the rows and the net list
+    // do not describe the same thing, so nothing is withheld.
+    let rows = vec!["localhost".to_string()];
+    let (live, withheld) = partition_dead_rows(&rows, &[], &net(&["localhost:443"]));
+    assert_eq!(live, rows);
+    assert!(withheld.is_empty(), "{withheld:?}");
+}
+
+/// Net entries from literals.
+fn net(entries: &[&str]) -> Vec<String> {
+    entries.iter().map(|e| e.to_string()).collect()
 }
