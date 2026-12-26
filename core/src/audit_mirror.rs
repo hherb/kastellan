@@ -45,13 +45,16 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use kastellan_db::audit::{self, AuditRow};
+use kastellan_db::audit::AuditRow;
 use sqlx::postgres::PgListener;
 use sqlx::PgPool;
 use time::format_description::well_known::Rfc3339;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
+
+mod drain;
+
+use drain::{catch_up, MirrorState};
 
 /// Environment variable used by tests (and operators who want a
 /// non-XDG path) to override the default state directory.
@@ -237,20 +240,6 @@ pub async fn spawn_mirror(
     })
 }
 
-/// Per-task state: which date the currently-open file is for, and
-/// the highest `audit_log.id` we have already mirrored. Both are kept
-/// in sync with the file on disk.
-struct MirrorState {
-    last_seen_id: i64,
-    open_file: Option<OpenFile>,
-}
-
-struct OpenFile {
-    date: time::Date,
-    file: tokio::fs::File,
-    path: PathBuf,
-}
-
 async fn run_mirror_loop(
     mut listener: PgListener,
     pool: PgPool,
@@ -325,88 +314,6 @@ async fn run_mirror_loop(
     }
 }
 
-/// Pull every row with `id > state.last_seen_id` and append each one
-/// to the JSONL file. Updates `state` in place. Loops in batches of
-/// [`CATCHUP_BATCH`] until the result is shorter than the batch
-/// (canonical "drain a paginated stream" idiom).
-async fn catch_up(
-    pool: &PgPool,
-    state_dir: &Path,
-    state: &mut MirrorState,
-) -> Result<(), CatchUpError> {
-    loop {
-        let rows = audit::fetch_since(pool, state.last_seen_id, CATCHUP_BATCH)
-            .await
-            .map_err(|e| CatchUpError::Fetch(e.to_string()))?;
-        let n = rows.len();
-        for row in rows {
-            write_row(state_dir, state, &row).await?;
-        }
-        if (n as i64) < CATCHUP_BATCH {
-            return Ok(());
-        }
-    }
-}
-
-/// Append one row to today's file (rotating if the date has changed
-/// since the file was opened) and fsync.
-async fn write_row(
-    state_dir: &Path,
-    state: &mut MirrorState,
-    row: &AuditRow,
-) -> Result<(), CatchUpError> {
-    let date = row.ts.date();
-    // Rotate if today's file isn't the right one.
-    let need_open = match &state.open_file {
-        None => true,
-        Some(of) => of.date != date,
-    };
-    if need_open {
-        if let Some(of) = state.open_file.take() {
-            // Close the old file with a final fsync so a tail -f
-            // reader sees everything before the rotation. tokio's
-            // `File::sync_all` takes `&self`; we rely on Drop to
-            // close the underlying fd after the future resolves.
-            let _ = of.file.sync_all().await;
-        }
-        let path = audit_log_path_for(state_dir, date);
-        let file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            // 0600 on creation (audit 2026-09-02): see the dir comment above.
-            .mode(0o600)
-            .open(&path)
-            .await
-            .map_err(|e| CatchUpError::OpenFile(path.clone(), e))?;
-        state.open_file = Some(OpenFile { date, file, path });
-    }
-
-    let line = format_jsonl_line(row);
-    let of = state.open_file.as_mut().expect("open_file just set");
-    of.file
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|e| CatchUpError::Write(of.path.clone(), e))?;
-    of.file
-        .sync_all()
-        .await
-        .map_err(|e| CatchUpError::Fsync(of.path.clone(), e))?;
-
-    state.last_seen_id = row.id;
-    Ok(())
-}
-
-#[derive(Debug, thiserror::Error)]
-enum CatchUpError {
-    #[error("audit_log fetch: {0}")]
-    Fetch(String),
-    #[error("open {0}: {1}")]
-    OpenFile(PathBuf, std::io::Error),
-    #[error("write {0}: {1}")]
-    Write(PathBuf, std::io::Error),
-    #[error("fsync {0}: {1}")]
-    Fsync(PathBuf, std::io::Error),
-}
 
 #[cfg(test)]
 mod tests {
