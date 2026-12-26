@@ -16,6 +16,7 @@ use crate::scheduler::ToolRegistry;
 use crate::worker_manifest::{ResolveCtx, Resolution, WorkerManifest};
 
 mod advertise;
+mod env_text;
 mod loaded;
 mod spawn_screen;
 
@@ -128,8 +129,11 @@ pub async fn build_tool_registry(
         allowlist: &allowlist,
     };
 
-    // 3. Pure assembly.
-    Ok(assemble_registry(WORKER_MANIFESTS, &ctx))
+    // 3. Pure assembly. `get_env` above gives `None` for a value that is not
+    //    valid UTF-8, as for a key that is not set; the third argument is how
+    //    the assembly tells the two apart and refuses the tool that read it.
+    let env_is_not_text = |k: &str| env_text::is_not_text(std::env::var_os(k).as_deref());
+    Ok(assemble_registry_checking_env(WORKER_MANIFESTS, &ctx, &env_is_not_text))
 }
 
 /// Pure assembly: iterate a worker-manifest list against a fully-built
@@ -138,9 +142,28 @@ pub async fn build_tool_registry(
 ///
 /// `Register` ⇒ insert + record + INFO log; `Disabled` ⇒ INFO log only;
 /// `Misconfigured` ⇒ ERROR log only (the daemon still starts — fail-soft).
+///
+/// This is [`assemble_registry_checking_env`] with an environment in which
+/// every value is text: what a test with a fake environment wants.
 pub fn assemble_registry(
     manifests: &[&dyn WorkerManifest],
     ctx: &ResolveCtx<'_>,
+) -> (ToolRegistry, Vec<LoadedToolRecord>, Vec<AdvertisedTool>) {
+    assemble_registry_checking_env(manifests, ctx, &|_key| false)
+}
+
+/// [`assemble_registry`], and a tool whose registration read a setting the
+/// environment holds as something other than text is not registered (issue
+/// 1124, item 6; the reasons are in `registry_build/env_text.rs`).
+///
+/// `env_is_not_text(key)` answers "is `key` set to a value that is not valid
+/// UTF-8?". `ctx.get_env` cannot say so itself: it returns `None` for such a
+/// value, exactly as for a key that is not set. Still pure: both come in from
+/// the caller.
+pub fn assemble_registry_checking_env(
+    manifests: &[&dyn WorkerManifest],
+    ctx: &ResolveCtx<'_>,
+    env_is_not_text: &dyn Fn(&str) -> bool,
 ) -> (ToolRegistry, Vec<LoadedToolRecord>, Vec<AdvertisedTool>) {
     let mut reg = ToolRegistry::new();
     let mut loaded: Vec<LoadedToolRecord> = Vec::new();
@@ -156,14 +179,31 @@ pub fn assemble_registry(
             );
             continue;
         }
-        match m.resolve(ctx) {
+        let name = m.name();
+        // This tool's own view of the environment: the same values, with every
+        // key it reads written down, so that a value that is not text (which
+        // it is given as "unset") can be held against it below.
+        let recorder = env_text::Recorder::new(ctx.get_env);
+        let recording_get_env = |key: &str| recorder.get(key);
+        let ctx = &ResolveCtx { get_env: &recording_get_env, ..*ctx };
+        let resolution = m.resolve(ctx);
+        // Everything that can refuse a resolved tool before it is registered,
+        // and what those screens learned about its network entries
+        // (`spawn_screen::screen`, which logs its own refusals). Run here, and
+        // not in the `Register` arm, because the screens read the environment
+        // too and the check below must come after the last read.
+        let screened = match &resolution {
+            Resolution::Register(entry) => spawn_screen::screen(name, entry, ctx),
+            _ => None,
+        };
+        if let Some(detail) = env_text::refusal(name, &recorder.not_text(env_is_not_text)) {
+            tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+            continue;
+        }
+        match resolution {
             Resolution::Register(entry) => {
-                let name = m.name();
-                // Everything that can refuse a resolved tool before it is
-                // registered, and what those screens learned about its network
-                // entries (`spawn_screen::screen`, which logs its own refusals).
                 let Some(spawn_screen::Screened { net_entries, dead_net_entries, local_endpoints }) =
-                    spawn_screen::screen(name, &entry, ctx)
+                    screened
                 else {
                     continue;
                 };

@@ -178,3 +178,95 @@ fn web_fetch_and_web_research_are_refused_on_the_anchors_address_and_register_of
         );
     }
 }
+
+// ---- issue 1124, item 6: a value in the daemon's environment that is not text ----
+
+/// A tool that reads one setting while it resolves, as every real manifest
+/// does, and registers whatever it read.
+struct ReadsKey {
+    name: &'static str,
+    key: &'static str,
+}
+
+impl WorkerManifest for ReadsKey {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn tool_doc(&self) -> Option<crate::worker_manifest::ToolDoc> {
+        Some(crate::worker_manifest::ToolDoc {
+            name: self.name,
+            method: "fake.run",
+            summary: "A fake tool.",
+            params: &[],
+        })
+    }
+    fn resolve(&self, ctx: &ResolveCtx<'_>) -> Resolution {
+        // A value that is not text reaches a manifest as "unset": that is the
+        // fault. This tool then registers with its default.
+        let _unset = (ctx.get_env)(self.key);
+        Resolution::Register(crate::workers::shell_exec::shell_exec_entry(
+            PathBuf::from(format!("/fake/{}", self.name)),
+            &[],
+        ))
+    }
+}
+
+/// Two tools, each reading its own setting; the value of one is not text.
+/// That tool decided what it is from a setting it could not read, so it is
+/// not registered. The other is untouched: the refusal is per tool, by the
+/// keys that tool's registration read.
+#[test]
+fn a_tool_that_read_a_value_that_is_not_text_is_not_registered() {
+    let allowlist = |_t: &str| Vec::new();
+    let ctx = test_ctx(&allowlist); // every key reads as unset, as a non-text value does
+    let reads_bad = ReadsKey { name: "reads-bad", key: "KASTELLAN_FAKE_BAD" };
+    let reads_good = ReadsKey { name: "reads-good", key: "KASTELLAN_FAKE_GOOD" };
+    let not_text = |k: &str| k == "KASTELLAN_FAKE_BAD";
+
+    let (reg, loaded, docs) =
+        assemble_registry_checking_env(&[&reads_bad, &reads_good], &ctx, &not_text);
+
+    assert!(reg.lookup("reads-bad").is_none(), "decided from a value it could not read");
+    assert!(reg.lookup("reads-good").is_some(), "another tool's key is not this tool's fault");
+    let names: Vec<&str> = loaded.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["reads-good"], "the row records what registered");
+    assert_eq!(docs.len(), 1, "and the planner is shown only that");
+}
+
+/// The screens read the environment too. `KASTELLAN_EGRESS_FORCE_ROUTING`
+/// with a value that is not text reads as "off", and the dead-entry screen
+/// would then pass a tool it should refuse; so a tool is refused for a key
+/// the screens read exactly as for one its manifest read.
+#[test]
+fn a_value_that_is_not_text_under_a_key_the_screens_read_refuses_the_tool() {
+    let allowlist = |_t: &str| Vec::new();
+    let ctx = test_ctx(&allowlist);
+    let m = FakeManifest {
+        name: "plain",
+        outcome: FakeOutcome::Register,
+        allowlist: None,
+        advertise_doc: true,
+    };
+    let not_text = |k: &str| k == "KASTELLAN_EGRESS_FORCE_ROUTING";
+
+    let (reg, loaded, _docs) = assemble_registry_checking_env(&[&m], &ctx, &not_text);
+
+    assert!(reg.lookup("plain").is_none());
+    assert!(loaded.is_empty());
+}
+
+/// A key nobody read refuses nobody, and `assemble_registry` (no check) is
+/// the same function with a check that never fires.
+#[test]
+fn a_value_that_is_not_text_under_a_key_no_tool_read_refuses_nothing() {
+    let allowlist = |_t: &str| Vec::new();
+    let ctx = test_ctx(&allowlist);
+    let m = ReadsKey { name: "reads-good", key: "KASTELLAN_FAKE_GOOD" };
+    let not_text = |k: &str| k == "KASTELLAN_SOMETHING_ELSE";
+
+    let (reg, _loaded, _docs) = assemble_registry_checking_env(&[&m], &ctx, &not_text);
+    assert!(reg.lookup("reads-good").is_some());
+
+    let (reg, _loaded, _docs) = assemble_registry(&[&m], &ctx);
+    assert!(reg.lookup("reads-good").is_some());
+}
