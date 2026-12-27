@@ -270,6 +270,25 @@ image instead of silently testing old code:
   CLAUDE.md says never `touch` source files to force a rebuild — it makes a
   fresh image look stale.
 
+The **daemon** asks the Firecracker question too, at start, of every worker
+set to run in a micro-VM (`core/src/workers/rootfs_freshness.rs`, issue 1124
+item 8). It reads the worker binary out of the image with the same code as
+the test gate (`sandbox/src/ext4_read.rs`) and compares it with the host's
+copy: the file of the same name beside the daemon, or in `target/release` for
+a debug daemon in a checkout.
+
+| What the daemon found | What it does |
+|---|---|
+| Same bytes | Registers the tool |
+| Other bytes, or the image could not be read | ERROR `worker misconfigured; skipping`; the tool is not registered. For Matrix: `CHANNEL DISABLED`, no retry |
+| No host copy of that worker, or no `debugfs` on the daemon's `PATH` | WARN `was not compared`; the tool is registered |
+
+So a debug daemon run from a checkout with `KASTELLAN_<WORKER>_USE_MICROVM=1`
+refuses that tool until `target/release` and the images agree: run
+`bash scripts/build-release.sh`, then the rebuild script. What the check does
+not cover (the guest init, Python parts of an image, macOS) is in
+[#1138](https://github.com/hherb/kastellan/issues/1138).
+
 By default a missing VM fixture prints `[SKIP]` and the test passes. Set
 `KASTELLAN_MICROVM_REQUIRE_E2E=1` (or run the `microvm` / `container` profile
 of `scripts/run-e2e-gate.sh`) to turn those skips into failures — see

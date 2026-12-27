@@ -195,62 +195,8 @@ fn the_freshness_reference_is_the_release_profile() {
     assert_eq!(path, PathBuf::from("/ws/target/release").join(GUEST_INIT_BIN));
 }
 
-/// The argv must read the IN-IMAGE path, not the target filename. The
-/// two differ for exactly the binary present in all eight images — the
-/// init is renamed to `/sbin/init` — so this mutation would send
-/// `debugfs` hunting for a path no image contains and yield
-/// `Indeterminate` forever: a check that silently stops checking.
-#[test]
-fn the_debugfs_argv_reads_the_in_image_path() {
-    let argv = debugfs_argv(Path::new("/img/kv-demo.ext4"), GUEST_INIT_IN_IMAGE);
-    assert_eq!(
-        argv,
-        vec![
-            "-R".to_string(),
-            format!("cat {GUEST_INIT_IN_IMAGE}"),
-            "/img/kv-demo.ext4".to_string(),
-        ]
-    );
-    assert!(!argv.iter().any(|a| a.contains(GUEST_INIT_BIN)), "must not use the target name");
-}
-
-/// `cat` writes to stdout, which is the whole reason there is no temp
-/// file: the first version wrote `dump <path> <outfile>` into `$TMPDIR`,
-/// and `debugfs` splits the `-R` string on whitespace, so a `$TMPDIR`
-/// containing a space produced a malformed request and a permanent
-/// `Indeterminate` for every image on that host.
-#[test]
-fn the_debugfs_argv_names_no_output_path() {
-    let argv = debugfs_argv(Path::new("/img/kv-demo.ext4"), "/sbin/init");
-    assert_eq!(argv[1], "cat /sbin/init", "one operand, so no path can need quoting: {argv:?}");
-}
-
-/// `debugfs` announces its version on stderr before saying anything
-/// useful, so the banner must not become the operator's diagnosis.
-#[test]
-fn the_debugfs_complaint_drops_the_version_banner() {
-    let stderr = b"debugfs 1.47.0 (5-Feb-2023)\n/sbin/nope: File not found by ext2_lookup \n";
-    assert_eq!(debugfs_complaint(stderr), "/sbin/nope: File not found by ext2_lookup");
-}
-
-/// A reader that says nothing at all must still produce a sentence —
-/// an empty detail would render as an empty parenthetical.
-#[test]
-fn the_debugfs_complaint_is_never_empty() {
-    assert!(!debugfs_complaint(b"").is_empty());
-    assert!(!debugfs_complaint(b"debugfs 1.47.0 (5-Feb-2023)\n").is_empty());
-}
-
-/// The banner test must not be pinned to a version, or the next
-/// e2fsprogs release becomes somebody's diagnosis. `debugfs`'s own
-/// complaints use a colon, so the space is what distinguishes them.
-#[test]
-fn the_debugfs_complaint_drops_a_future_version_banner_too() {
-    let stderr = b"debugfs 2.0.1 (1-Jan-2030)\ncat: Filesystem not open\n";
-    assert_eq!(debugfs_complaint(stderr), "cat: Filesystem not open");
-    // ...but a real `debugfs:`-prefixed diagnostic must survive.
-    assert_eq!(debugfs_complaint(b"debugfs: boom\n"), "debugfs: boom");
-}
+// The tests of the `debugfs` arguments and of its complaint moved with the
+// reader: `sandbox/src/ext4_read/tests.rs` (issue 1124, item 8).
 
 // ---------------------------------------------------------------
 // #667: the freshness verdict must reach the operator as an ACTION,

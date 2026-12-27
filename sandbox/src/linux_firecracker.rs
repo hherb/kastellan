@@ -57,7 +57,12 @@ const DEFAULT_ROOTFS_FILE: &str = "python-exec.ext4";
 /// unit-tested without KVM. `KASTELLAN_MICROVM_DIR` picks the shared image dir;
 /// `KASTELLAN_MICROVM_ROOTFS` picks the rootfs filename inside it (default keeps
 /// the existing python-exec path byte-identical).
-fn resolve_image(env: &[(String, String)]) -> FirecrackerImage {
+///
+/// `pub` since issue 1124, item 8: before the daemon registers a tool that runs
+/// in a micro-VM it reads the worker out of that tool's rootfs image, and it
+/// must look at the image a spawn would boot. It asks this function, so the two
+/// cannot come to name different files.
+pub fn resolve_image(env: &[(String, String)]) -> FirecrackerImage {
     let get = |key: &str| {
         env.iter()
             .find(|(k, _)| k == key)

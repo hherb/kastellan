@@ -188,6 +188,82 @@ impl MatrixDriverAudit {
     }
 }
 
+/// The directory that holds the micro-VM images: `KASTELLAN_MICROVM_DIR`, or
+/// the shared default when that is unset or blank. Read by the spawn and by
+/// the check on the image before it ([`vm_image_verdict`]).
+#[cfg(target_os = "linux")]
+fn vm_image_dir() -> String {
+    std::env::var("KASTELLAN_MICROVM_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "/var/lib/kastellan/microvm".to_string())
+}
+
+/// What to compare before the Matrix worker starts in a micro-VM: its rootfs
+/// image, the worker inside it, and the host's copy of that worker (issue
+/// 1124, item 8; the rule is in [`crate::workers::rootfs_freshness`]). `None`
+/// when the worker does not run in a micro-VM (`use_microvm`, which is
+/// [`MatrixSpawnConfig::use_microvm`]). Pure.
+///
+/// * The image is the one a spawn would boot: the same two settings the VM
+///   policy carries (`policy::matrix_vm_image_env`), read by the sandbox's own
+///   `resolve_image`.
+/// * The host's copy is `kastellan-worker-matrix` beside the daemon (in a
+///   checkout's debug build: in `target/release`, which the images are built
+///   from). `KASTELLAN_MATRIX_WORKER_BIN` is not used for it: that names the
+///   binary of the host sandbox, and no image is built from it. This function
+///   is not given the configuration, so it cannot come to use it.
+#[cfg(target_os = "linux")]
+pub fn vm_baked_worker(
+    use_microvm: bool,
+    image_dir: String,
+    exe_dir: Option<&std::path::Path>,
+    is_dir: &dyn Fn(&std::path::Path) -> bool,
+) -> Option<crate::workers::rootfs_freshness::BakedWorker> {
+    use crate::workers::rootfs_freshness::{host_copy, BakedWorker};
+    if !use_microvm {
+        return None;
+    }
+    let in_image = policy::MATRIX_MICROVM_WORKER_BIN;
+    let env = policy::matrix_vm_image_env(image_dir);
+    Some(BakedWorker {
+        image: kastellan_sandbox::linux_firecracker::resolve_image(&env).rootfs_path,
+        in_image: in_image.to_string(),
+        host_copy: host_copy(exe_dir, std::path::Path::new(in_image), is_dir),
+    })
+}
+
+/// Does the Matrix worker's micro-VM image hold the worker this host would
+/// run? `None` when the worker does not run in a micro-VM, which is always so
+/// off Linux. Reads the host: the image, and the host's copy of the worker.
+///
+/// The daemon asks this before it spawns the worker (`matrix_boot`), and does
+/// not start the channel on a refusal: a Matrix worker of another build than
+/// the daemon answers the daemon's calls with errors (a stale `matrix.ext4`
+/// answered `matrix.drain` with METHOD_NOT_FOUND).
+///
+/// ⚠️ It blocks: it reads a worker binary of tens of megabytes and waits for
+/// `debugfs`, for up to the probe budget if that hangs. Call it from a
+/// blocking thread, not from an async task. It takes the one field it needs
+/// and not the configuration, so that a caller can move it to such a thread.
+#[cfg(target_os = "linux")]
+pub fn vm_image_verdict(
+    use_microvm: bool,
+    exe_dir: Option<&std::path::Path>,
+) -> Option<crate::workers::rootfs_freshness::Verdict> {
+    use crate::workers::rootfs_freshness::{check, compare, vm_switch};
+    let baked = vm_baked_worker(use_microvm, vm_image_dir(), exe_dir, &|p| p.is_dir())?;
+    Some(check("matrix", &vm_switch("matrix"), &baked, &compare))
+}
+/// Off Linux no worker runs in a Firecracker micro-VM, so there is no image.
+#[cfg(not(target_os = "linux"))]
+pub fn vm_image_verdict(
+    _use_microvm: bool,
+    _exe_dir: Option<&std::path::Path>,
+) -> Option<crate::workers::rootfs_freshness::Verdict> {
+    None
+}
+
 /// Bring up the sandboxed live Matrix worker: build the [`SandboxPolicy`]
 /// (`Net::Allowlist` scoped to the homeserver, persistent store as `fs_write`),
 /// spawn the worker (via [`PersistentWorker`], respawning on death with capped
@@ -233,10 +309,7 @@ pub fn spawn_matrix_worker(
         {
             // Rootfs image dir + the persistent-store ext4 backing file live in the
             // stable microvm dir (mkfs-once, outside any run dir — 5b-2).
-            let image_dir = std::env::var("KASTELLAN_MICROVM_DIR")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "/var/lib/kastellan/microvm".to_string());
+            let image_dir = vm_image_dir();
             let store_image = PathBuf::from(&image_dir).join("matrix-state.ext4");
             let mut policy = build_matrix_vm_policy(&host, port, image_dir, store_image);
             // The worker writes its crypto store to the /data mount, not store_dir.

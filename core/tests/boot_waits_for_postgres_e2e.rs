@@ -17,6 +17,11 @@
 //!
 //! The binary is cargo's own build of this package's `kastellan` bin, so it
 //! is always present and never stale.
+//!
+//! One more boot test lives here because it needs the same started daemon and
+//! the same Postgres, and this binary is already in the `pg` gate profile on
+//! both hosts: `stale_rootfs.rs`, a tool in a micro-VM whose image holds
+//! another worker than the host's (issue 1124, item 8; Linux only).
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -44,6 +49,16 @@ const ACCEPTING_LINE: &str = "postgres is accepting connections";
 /// The JSON log is on stdout; a boot refusal (`Error: ...`) is on stderr, and
 /// a failure message without it would not say why the daemon exited.
 fn spawn_daemon(data_dir: &Path, home: &Path) -> (Child, mpsc::Receiver<String>) {
+    spawn_daemon_with(data_dir, home, &[])
+}
+
+/// [`spawn_daemon`] with more settings in the daemon's environment. `PATH` may
+/// be among them (a later `env` of one key replaces the earlier).
+fn spawn_daemon_with(
+    data_dir: &Path,
+    home: &Path,
+    settings: &[(&str, String)],
+) -> (Child, mpsc::Receiver<String>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kastellan"))
         .env_clear()
         // A scratch HOME, so the operator's own config overlay is not read.
@@ -52,6 +67,7 @@ fn spawn_daemon(data_dir: &Path, home: &Path) -> (Child, mpsc::Receiver<String>)
         .env("PATH", "/usr/bin:/bin")
         .env("KASTELLAN_DATA_DIR", data_dir)
         .env("KASTELLAN_STATE_DIR", home.join("state"))
+        .envs(settings.iter().map(|(key, value)| (*key, value.as_str())))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -202,3 +218,7 @@ fn daemon_boots_once_a_late_postgres_starts() {
     let attempts = accepted["fields"]["attempts"].as_u64();
     assert!(attempts.is_some_and(|n| n > 1), "attempts must be > 1: {accepted}");
 }
+
+#[cfg(target_os = "linux")]
+#[path = "boot_waits_for_postgres_e2e/stale_rootfs.rs"]
+mod stale_rootfs;

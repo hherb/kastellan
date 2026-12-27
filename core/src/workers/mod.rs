@@ -14,6 +14,7 @@ mod installed_env_tests;
 pub mod interpreter_deps;
 pub mod mail;
 pub mod python_exec;
+pub mod rootfs_freshness;
 pub mod shell_exec;
 pub mod venv_freshness;
 mod web_endpoint;

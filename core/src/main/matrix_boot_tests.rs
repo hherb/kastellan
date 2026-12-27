@@ -32,6 +32,48 @@ fn a_routable_homeserver_is_not_refused() {
     assert!(classify_homeserver("https://matrix.kastellan.dev", true).is_none());
 }
 
+/// Issue 1124, item 8: a micro-VM image that holds another worker than this
+/// host's does not mend by trying again, so it ends the boot. An image that
+/// could not be compared does not.
+#[test]
+fn a_micro_vm_image_of_another_build_is_fatal_and_an_unchecked_one_is_not() {
+    use kastellan_core::workers::rootfs_freshness::Verdict;
+    let refused = Verdict::Refused { detail: "the image holds another worker".to_string() };
+    match classify_vm_image(Ok(Some(refused))) {
+        Some(BootOutcome::Fatal(e)) => {
+            assert_eq!(e.to_string(), "the image holds another worker");
+        }
+        other => panic!("expected a fatal outcome, got {other:?}"),
+    }
+    let unchecked = Verdict::Unchecked { why: "no debugfs".to_string() };
+    assert!(classify_vm_image(Ok(Some(unchecked))).is_none());
+    assert!(classify_vm_image(Ok(Some(Verdict::Fresh))).is_none());
+    // Not in a micro-VM: nothing was asked.
+    assert!(classify_vm_image(Ok(None)).is_none());
+}
+
+/// The check runs on a blocking thread. If that thread did not finish, the
+/// image is neither known good nor known bad: the boot is tried again, and the
+/// worker is not started on an image nobody looked at.
+#[test]
+fn a_micro_vm_image_check_that_did_not_finish_is_retried() {
+    use kastellan_core::workers::rootfs_freshness::Verdict;
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    // A task that is cancelled before it answers gives the same kind of error
+    // as one that panicked, without a panic message in the test's output.
+    let join_err = rt.block_on(async {
+        let asked = tokio::spawn(std::future::pending::<Option<Verdict>>());
+        asked.abort();
+        asked.await.expect_err("an aborted task does not answer")
+    });
+    match classify_vm_image(Err(join_err)) {
+        Some(BootOutcome::Retry(e)) => {
+            assert!(e.to_string().contains("micro-VM image did not finish"), "{e}");
+        }
+        other => panic!("expected a retry, got {other:?}"),
+    }
+}
+
 /// #789's twin: the reply-undelivered sink returns at once against a
 /// Postgres that never answers — it is called on the driver's thread.
 #[test]
