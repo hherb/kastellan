@@ -28,7 +28,14 @@ use kastellan_tests_common::{current_username, unique_temp_root, PathGuard};
 const EXIT_BUDGET: Duration = Duration::from_secs(20);
 
 /// A value no text encoding of ours can hold: a path with a Latin-1 o-umlaut.
-const LATIN1_PATH: &[u8] = b"/home/h\xf6rb/bin/web-fetch";
+/// Both sides of that byte are text found nowhere else in what the programs
+/// print, which is what [`shows_value`] looks for.
+const LATIN1_PATH: &[u8] = b"/opt/geh\xf6ft-1126/bin/web-fetch";
+
+/// A key whose NAME holds a line break: a name is any bytes but `=` and NUL.
+/// Printed as it is, the text after the break would be a line of its own in
+/// the daemon's log.
+const KEY_WITH_A_LINE_BREAK: &str = "KASTELLAN_Z\nforged: a line of its own";
 
 /// What one run of a program left behind.
 struct Ran {
@@ -107,6 +114,47 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }
 
+/// True iff `output` shows [`LATIN1_PATH`], or either side of it.
+///
+/// It looks for the text on each side of the byte that is not UTF-8, never
+/// for that byte. A program that printed the value would not print the byte:
+/// `to_string_lossy` writes U+FFFD in its place and `{:?}` writes the four
+/// characters `\xF6`, so a search for the raw bytes passes on both. The text
+/// around it is the same however the value is printed, and one side alone is
+/// already a leak (a value cut at the byte that could not be read).
+fn shows_value(output: &[u8]) -> bool {
+    let parts: Vec<&[u8]> =
+        LATIN1_PATH.split(|byte| !byte.is_ascii()).filter(|part| !part.is_empty()).collect();
+    assert_eq!(parts.len(), 2, "one byte that is not text, with text on both sides");
+    parts.iter().any(|part| holds(output, part))
+}
+
+/// The lines of `stderr` that the key's own text began: none, when the name
+/// is printed with its line break taken out.
+fn lines_a_key_began(stderr: &str) -> Vec<&str> {
+    stderr.lines().filter(|line| line.starts_with("forged")).collect()
+}
+
+#[test]
+fn the_value_check_sees_the_value_however_it_is_printed() {
+    let value = OsStr::from_bytes(LATIN1_PATH);
+    let lossy = value.to_string_lossy().into_owned();
+    let debug = format!("{value:?}");
+    assert!(!holds(lossy.as_bytes(), LATIN1_PATH), "lossy text does not hold the raw bytes");
+    assert!(!holds(debug.as_bytes(), LATIN1_PATH), "nor does the escaped form");
+
+    for (how, printed) in [
+        ("as raw bytes", LATIN1_PATH),
+        ("lossy", lossy.as_bytes()),
+        ("escaped", debug.as_bytes()),
+        ("cut at the byte that is not text", &LATIN1_PATH[..8]),
+        ("from that byte on", &LATIN1_PATH[9..]),
+    ] {
+        assert!(shows_value(printed), "a value printed {how} must be seen");
+    }
+    assert!(!shows_value(b"kastellan-cli will not start: KASTELLAN_WEB_FETCH_BIN, /opt, /bin"));
+}
+
 #[test]
 fn the_daemon_stops_before_it_reads_a_setting_that_is_not_text() {
     let home = scratch_home("kastellan-1126-daemon");
@@ -118,6 +166,7 @@ fn the_daemon_stops_before_it_reads_a_setting_that_is_not_text() {
             // The one that matters most: read as unset, it meant "off".
             ("KASTELLAN_EGRESS_FORCE_ROUTING", b"\xff"),
             ("KASTELLAN_WEB_FETCH_BIN", LATIN1_PATH),
+            (KEY_WITH_A_LINE_BREAK, b"\xff"),
             // A setting that is text, and a key that is not ours: neither is named.
             ("KASTELLAN_TIMEZONE", b"UTC"),
             ("LESSCHARSET", b"\xff"),
@@ -135,16 +184,23 @@ fn the_daemon_stops_before_it_reads_a_setting_that_is_not_text() {
     for needle in [
         "kastellan will not start",
         "KASTELLAN_EGRESS_FORCE_ROUTING, KASTELLAN_WEB_FETCH_BIN",
+        // The name with a line break in it, on the same line as the others.
+        "KASTELLAN_WEB_FETCH_BIN, KASTELLAN_Z forged: a line of its own",
         "UTF-8",
     ] {
         assert!(stderr.contains(needle), "{needle:?} missing from stderr{}", ran.logs());
     }
+    assert!(
+        lines_a_key_began(&stderr).is_empty(),
+        "a key's name began a line of the daemon's stderr{}",
+        ran.logs()
+    );
     for unnamed in ["KASTELLAN_TIMEZONE", "LESSCHARSET"] {
         assert!(!stderr.contains(unnamed), "{unnamed} is not at fault{}", ran.logs());
     }
     // The value is never shown: a setting can be a credential.
     for stream in [&ran.stdout, &ran.stderr] {
-        assert!(!holds(stream, b"h\xf6rb"), "the value reached the output{}", ran.logs());
+        assert!(!shows_value(stream), "the value reached the output{}", ran.logs());
     }
     // It stopped before the first read of a setting. The overlay report is the
     // first thing the daemon does after its opening line, the database the next.
@@ -163,16 +219,21 @@ fn the_cli_stops_on_a_setting_that_is_not_text() {
         env!("CARGO_BIN_EXE_kastellan-cli"),
         &["--help"],
         &home.path,
-        &[("KASTELLAN_DATA_DIR", LATIN1_PATH)],
+        &[("KASTELLAN_DATA_DIR", LATIN1_PATH), (KEY_WITH_A_LINE_BREAK, b"\xff")],
     );
 
     assert_eq!(ran.code, Some(2), "a refusal is the caller's to fix, like a usage error{}", ran.logs());
     let stderr = ran.stderr_text();
-    for needle in ["kastellan-cli will not start", "KASTELLAN_DATA_DIR", "UTF-8"] {
+    for needle in [
+        "kastellan-cli will not start",
+        "KASTELLAN_DATA_DIR, KASTELLAN_Z forged: a line of its own",
+        "UTF-8",
+    ] {
         assert!(stderr.contains(needle), "{needle:?} missing from stderr{}", ran.logs());
     }
+    assert_eq!(stderr.lines().count(), 1, "the refusal is one line{}", ran.logs());
     assert!(ran.stdout.is_empty(), "nothing was done, so nothing is printed{}", ran.logs());
-    assert!(!holds(&ran.stderr, b"h\xf6rb"), "the value reached the output{}", ran.logs());
+    assert!(!shows_value(&ran.stderr), "the value reached the output{}", ran.logs());
 }
 
 #[test]

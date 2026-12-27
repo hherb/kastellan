@@ -41,7 +41,9 @@
 //! such a value on.
 //!
 //! The message never holds a value: a setting can be a credential, and bytes
-//! that are not text cannot be printed faithfully anyway.
+//! that are not text cannot be printed faithfully anyway. A key's name is
+//! shown with its control characters replaced by spaces, because the name
+//! comes from the same environment as the value.
 //!
 //! # What it does not cover
 //!
@@ -53,6 +55,8 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+
+use crate::untrusted_text::neutralise_controls;
 
 /// What every setting's name begins with. A key without it is not ours to
 /// judge.
@@ -89,10 +93,17 @@ where
 /// `Some(message)` iff `keys` is not empty: why `program` will not start, and
 /// what to do about it. Pure. `program` is the name the reader started
 /// (`kastellan`, `kastellan-cli`); the message names every key and no value.
+///
+/// A key's name comes from the environment like its value, and a name can be
+/// any bytes but `=` and NUL. The message goes to a terminal and, for an
+/// installed daemon, to its log file, so every control character in a name is
+/// shown as a space ([`neutralise_controls`]): a name cannot start a line of
+/// its own there or carry an escape sequence.
 pub fn refusal(program: &str, keys: &[String]) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
+    let keys: Vec<String> = keys.iter().map(|key| neutralise_controls(key)).collect();
     Some(format!(
         "{program} will not start: its environment holds a value that is not valid UTF-8 under \
          {keys}. Every setting is read as text, so each of these would be read as if the key \
@@ -184,6 +195,25 @@ mod tests {
         for needle in ["kastellan-cli", "KASTELLAN_A, KASTELLAN_B", "UTF-8", "not set"] {
             assert!(message.contains(needle), "{needle:?} missing from: {message}");
         }
+    }
+
+    #[test]
+    fn a_key_name_cannot_start_a_line_or_drive_a_terminal() {
+        // A key is any bytes but `=` and NUL, so a parent can pass a name that
+        // holds a line break, an escape sequence or a bidi override.
+        let keys = vec![
+            "KASTELLAN_A\nforged: a line of its own".to_string(),
+            "KASTELLAN_B\u{1b}[31m\u{9b}31m\u{202e}".to_string(),
+        ];
+        let message = refusal("kastellan", &keys).expect("two settings are not text");
+        let hostile: Vec<char> =
+            message.chars().filter(|c| crate::untrusted_text::is_neutralised_control(*c)).collect();
+        assert!(hostile.is_empty(), "{hostile:?} reached the message: {message:?}");
+        // A space in place of each, so the name still reads as what was passed.
+        assert!(
+            message.contains("KASTELLAN_A forged: a line of its own, KASTELLAN_B [31m 31m "),
+            "{message:?}"
+        );
     }
 
     #[test]
