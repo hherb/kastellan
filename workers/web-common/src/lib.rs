@@ -10,7 +10,9 @@
 //! - [`fetch`] (feature `fetch`) — redirect-following drive loop.
 //! - [`extract`] (feature `extract`) — HTML/PDF/text readable-text extraction.
 
-pub mod allowlist;
+/// The host allowlist matcher, which lives in `kastellan-net-classify` because
+/// the daemon matches the same lists before it registers a web tool.
+pub use kastellan_net_classify::allowlist;
 pub mod embed_rows;
 pub mod http;
 

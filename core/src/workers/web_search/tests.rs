@@ -121,7 +121,8 @@ fn resolve_derives_worker_allowlist_from_endpoint_not_db() {
 
 #[test]
 fn resolve_misconfigured_when_no_binary_found() {
-    let get_env = |_k: &str| None;
+    let get_env =
+        |k: &str| (k == ENDPOINT_ENV).then(|| "https://searx.example.org/search".to_string());
     let exists = |_p: &Path| false;
     let allowlist = |_t: &str| Vec::new();
     let c = ctx(&get_env, &exists, &allowlist);
@@ -523,3 +524,6 @@ fn resolve_direct_microvm_localhost_name_endpoint_is_misconfigured() {
         other => panic!("expected Misconfigured, got {}", outcome_label(&other)),
     }
 }
+
+/// Issue 1128: what the endpoint setting does to the registration.
+mod endpoint;

@@ -1338,6 +1338,16 @@ mod tests {
         assert!(format!("{err:?}").contains("force-routing"), "fail-closed reject: {err:?}");
     }
 
+    /// An empty list (a worker that reaches the world only through a broker) is
+    /// refused like any other. The core's registry relies on that when it
+    /// refuses such a tool with force-routing off (issue 1129).
+    #[test]
+    fn an_empty_allowlist_without_proxy_uds_is_rejected_too() {
+        let policy = SandboxPolicy { net: Net::Allowlist(vec![]), ..Default::default() };
+        let err = build_launch_plan(&policy, &img(), "/w", &[]).unwrap_err();
+        assert!(format!("{err:?}").contains("force-routing"), "fail-closed reject: {err:?}");
+    }
+
     #[test]
     fn net_deny_has_no_egress_channel() {
         let policy = SandboxPolicy { net: Net::Deny, ..Default::default() };

@@ -16,7 +16,7 @@ use crate::scheduler::ToolEntry;
 use crate::worker_manifest::{
     discover_binary, ResolveCtx, Resolution, ToolDoc, ToolParam, WorkerManifest,
 };
-use crate::workers::endpoint_guard;
+use crate::workers::{endpoint_guard, web_endpoint};
 
 /// Tool name the registry keys web-search on.
 const TOOL_NAME: &str = "web-search";
@@ -225,12 +225,11 @@ pub fn web_search_broker_entry(binary: PathBuf, endpoint: &str) -> ToolEntry {
 /// Build the [`ToolEntry`] for web-search running inside a Firecracker micro-VM
 /// (opt-in via `KASTELLAN_WEB_SEARCH_USE_MICROVM=1`). Mirrors the sibling
 /// `web_research_firecracker_entry` (same `15_000`/`512` sizing + endpoint-derived
-/// allowlist): empty `fs_read` (no NIC / local DNS — the
-/// per-instance MITM CA is appended at spawn by `rewrite_worker_policy`), the
-/// in-rootfs worker binary, `sandbox_backend = FirecrackerVm`, and the
-/// `KASTELLAN_MICROVM_DIR` / `KASTELLAN_MICROVM_ROOTFS=web-search.ext4` env. Keeps
-/// the endpoint-derived `Net::Allowlist` + endpoint/allowlist env, so the worker
-/// reaches a **routable** SearxNG through the host MITM egress sidecar.
+/// allowlist): empty `fs_read` (no NIC / local DNS — the per-instance MITM CA is
+/// appended at spawn by `rewrite_worker_policy`), the in-rootfs worker binary,
+/// `sandbox_backend = FirecrackerVm`, and the `KASTELLAN_MICROVM_DIR` /
+/// `KASTELLAN_MICROVM_ROOTFS=web-search.ext4` env. Keeps the endpoint-derived
+/// `Net::Allowlist` + its env: a **routable** SearxNG via the host MITM sidecar.
 ///
 /// Loopback-SearxNG caveat: in VM mode egress force-routes through the host
 /// proxy. A **literal** loopback endpoint (`http://127.0.0.1:…`) stays reachable
@@ -414,11 +413,25 @@ impl WorkerManifest for WebSearchManifest {
     // hostname: the CLI and a DB CHECK both require a leading '/').
 
     fn resolve(&self, ctx: &ResolveCtx<'_>) -> Resolution {
-        let endpoint = (ctx.get_env)(ENDPOINT_ENV).unwrap_or_default();
+        let endpoint = (ctx.get_env)(ENDPOINT_ENV).unwrap_or_default().trim().to_string();
         // Broker mode: the worker reaches SearxNG only through a trusted
         // search-broker sidecar (so a force-routed worker can reach a loopback
         // SearxNG). The broker owns the SearxNG allowlist; the worker gets none.
         let use_broker = ctx.flag_enabled(USE_BROKER_ENV);
+
+        // Issue 1128: no endpoint, no tool; a broker with nothing behind it is a mistake.
+        if endpoint.is_empty() {
+            if use_broker {
+                let detail = format!("{USE_BROKER_ENV}=1 requires {ENDPOINT_ENV}, its backend");
+                return Resolution::Misconfigured { detail };
+            }
+            return web_endpoint::not_set(ENDPOINT_ENV, TOOL_NAME);
+        }
+        // What the worker (or the broker) would refuse at its start is refused here.
+        let own = web_endpoint::against_its_own_host(&endpoint);
+        if let Some(detail) = web_endpoint::refusal(ENDPOINT_ENV, own, "") {
+            return Resolution::Misconfigured { detail };
+        }
 
         // Firecracker micro-VM mode (Linux) short-circuits host binary discovery:
         // the worker binary lives inside the rootfs image, not on the host.

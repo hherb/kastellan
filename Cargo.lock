@@ -2353,7 +2353,9 @@ dependencies = [
 name = "kastellan-net-classify"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "serde_json",
+ "url",
 ]
 
 [[package]]

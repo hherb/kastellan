@@ -7,16 +7,17 @@ use super::*;
 use crate::tool_host::ENV_LANDLOCK_RW;
 use kastellan_sandbox::{Net, Profile};
 use super::entries::interpreter_extra_fs_read;
-// The container/warm-idle entry-internals are exercised only by the
-// `#[cfg(target_os = "macos")]` tests, so gate their imports to match (else
-// they read as unused imports under `-D warnings` on Linux).
+// Only the macOS container tests name the type (an ungated import would read as
+// unused under `-D warnings` on Linux).
 #[cfg(target_os = "macos")]
 use crate::scheduler::ToolEntry;
-#[cfg(target_os = "macos")]
 use super::entries::{
-    DEFAULT_MAX_AGE_SECONDS, DEFAULT_MAX_REQUESTS, IDLE_GRACE_SECONDS, IDLE_SECONDS_ENV,
-    MAX_AGE_SECONDS_ENV, MAX_REQUESTS_ENV,
+    parse_idle_caps, DEFAULT_MAX_AGE_SECONDS, DEFAULT_MAX_REQUESTS, IDLE_GRACE_SECONDS,
+    IDLE_SECONDS_ENV, MAX_AGE_SECONDS_ENV, MAX_REQUESTS_ENV,
 };
+
+/// Issue 1130: a warm/idle setting that cannot be read is said, not dropped.
+mod idle_settings;
 
 fn ctx<'a>(
     get_env: &'a dyn Fn(&str) -> Option<String>,
@@ -488,9 +489,8 @@ fn container_mode_entry_forwards_params_file_max_only_when_set() {
         .contains(&(PARAMS_FILE_MAX_ENV.to_string(), "2097152".to_string())));
 }
 
-// ---- warm/idle container lifecycle (macOS micro-VM) ----
+// ---- warm/idle lifecycle (both micro-VM backends; the parsing is the same everywhere) ----
 
-#[cfg(target_os = "macos")]
 #[test]
 fn parse_idle_caps_unset_yields_single_use_defaults() {
     let (idle, max_req, max_age) = parse_idle_caps(|_| None);
@@ -499,7 +499,6 @@ fn parse_idle_caps_unset_yields_single_use_defaults() {
     assert_eq!(max_age, DEFAULT_MAX_AGE_SECONDS);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn parse_idle_caps_reads_idle_seconds_and_overrides() {
     let env = |k: &str| match k {
@@ -514,7 +513,6 @@ fn parse_idle_caps_reads_idle_seconds_and_overrides() {
     assert_eq!(max_age, 3600);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn parse_idle_caps_zero_and_garbage_fall_back_to_single_use() {
     assert_eq!(
@@ -531,7 +529,6 @@ fn parse_idle_caps_zero_and_garbage_fall_back_to_single_use() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn parse_idle_caps_garbage_overrides_use_defaults() {
     // A garbage max_requests must not panic — fall back to the default.
@@ -546,7 +543,6 @@ fn parse_idle_caps_garbage_overrides_use_defaults() {
     assert_eq!(max_age, DEFAULT_MAX_AGE_SECONDS);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn container_lifecycle_none_is_single_use() {
     assert!(matches!(
@@ -559,7 +555,6 @@ fn container_lifecycle_none_is_single_use() {
     ));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn container_lifecycle_positive_is_idle_timeout_with_caps() {
     match container_lifecycle(Some(120), 50, 3600) {

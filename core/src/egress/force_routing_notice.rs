@@ -32,9 +32,14 @@ pub const ENV_VAR: &str = crate::worker_lifecycle::force_route::ENV_ENABLE;
 
 /// What being off actually costs. Shared verbatim by the log line and the audit
 /// row, so an operator reading either sees the same claim.
-pub const CONSEQUENCE: &str = "Net::Allowlist workers spawn with a direct network route; \
-                               only the in-worker allowlist applies, and no egress proxy \
-                               enforces host:port or SSRF checks.";
+///
+/// A network tool in a micro-VM is the exception: a VM has no direct route to
+/// give, so `registry_build::spawn_screen` does not register such a tool.
+pub const CONSEQUENCE: &str = "Net::Allowlist workers outside a micro-VM spawn with a direct \
+                               network route; only the in-worker allowlist applies, and no \
+                               egress proxy enforces host:port or SSRF checks. A network tool \
+                               set to run in a micro-VM cannot start without the proxy and is \
+                               not registered.";
 
 /// Audit actor for daemon-level startup posture rows.
 ///

@@ -147,6 +147,8 @@ fn real_web_tool_registers(manifest: &dyn WorkerManifest, local: &'static str) -
         "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
         EXTRA_CA_ENV => Some(CA_ON_LOOPBACK_V4.to_string()),
         LOCAL_ENDPOINTS_ENV => Some(local.to_string()),
+        // web-research registers only with a search endpoint (issue 1128).
+        "KASTELLAN_WEB_RESEARCH_ENDPOINT" => Some("https://en.wikipedia.org/search".to_string()),
         _ => None,
     };
     let ctx = ResolveCtx {
@@ -298,7 +300,7 @@ fn the_extra_ca_key_is_read_only_for_a_tool_it_could_concern() {
 
 /// Everything `f` logs, as text. Scoped to this thread, so tests running
 /// beside it are not caught in it.
-fn logged(f: impl FnOnce()) -> String {
+pub(super) fn logged(f: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {

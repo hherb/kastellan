@@ -112,6 +112,11 @@ and allowlists en.wikipedia.org as the content host itself:
   export KASTELLAN_WEB_RESEARCH_ENDPOINT='http://127.0.0.1:${PORT}/search'
   cargo test -p kastellan-core --test web_research_e2e -- --ignored --nocapture
 
+In the daemon's kastellan.env.local the same setting turns web-research on, but
+only with its host on the tool's allowlist (web-search needs no such row):
+
+  kastellan-cli tools allowlist add web-research 127.0.0.1
+
 For the hybrid-ranking live e2e (real_research_with_hybrid_ranking) you also
 need an embedding endpoint. The default is a local Ollama with embeddinggemma:
 

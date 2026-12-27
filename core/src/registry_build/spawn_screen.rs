@@ -11,7 +11,14 @@
 //! a task's failure, long after the daemon started. The registry can work the
 //! same answer out when it is built, so it does, and says it once at boot.
 //!
-//! # The one refusal screened here (issue 1124, item 4)
+//! # A network tool in a micro-VM without force-routing (issue 1129)
+//!
+//! A micro-VM has no network card. Its worker reaches the network through the
+//! egress proxy or not at all, and the sandbox refuses to boot one without it
+//! (`linux_firecracker/plan.rs`). The proxy exists only while force-routing is
+//! on. See [`vm_without_proxy_refusal`].
+//!
+//! # An extra trust anchor no spawn could use (issue 1124, item 4)
 //!
 //! `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` names, by private address, an extra
 //! trust anchor for a self-signed origin (a personal localmail). The anchor is
@@ -29,10 +36,12 @@
 //!
 //! # One rule, asked twice
 //!
-//! This module holds no copy of the rule. It asks
+//! This module holds no copy of the extra-CA rule. It asks
 //! [`force_route::sidecar_posture`], the function the spawn itself acts on, so
 //! the registry cannot refuse what a spawn would run, nor register what a
-//! spawn would refuse.
+//! spawn would refuse. The micro-VM rule is one line in the sandbox crate; what
+//! it refuses is pinned there by `allowlist_without_proxy_uds_is_rejected` and
+//! `an_empty_allowlist_without_proxy_uds_is_rejected_too`.
 
 use std::net::SocketAddr;
 
@@ -59,11 +68,10 @@ pub(super) struct Screened {
     pub(super) local_endpoints: Vec<String>,
 }
 
-/// Every screen a resolved tool passes before it is registered, in the order
-/// they ran when they were written into `assemble_registry` (they were moved
-/// here unchanged): the broker binary, the dead-entry screen of the net
-/// allowlist, the extra-CA rule. `None` means refused; each refusal logs its
-/// own error, in its own words, before returning.
+/// Every screen a resolved tool passes before it is registered, in order: the
+/// broker binary, the micro-VM without a proxy, the dead-entry screen of the net
+/// allowlist, the extra-CA rule. `None` means refused; each refusal logs its own
+/// error, in its own words, before returning.
 ///
 /// One function, so that everything the registration of a tool reads from the
 /// daemon's environment after `resolve()` is read in one place.
@@ -92,6 +100,13 @@ pub(super) fn screen(
             return None;
         }
     }
+    // Issue 1129. Before the dead-entry screen: that one judges single hosts,
+    // and correcting a host does not help a VM that cannot boot at all.
+    let is_vm = super::entry_is_vm(entry);
+    if let Some(detail) = vm_without_proxy_refusal(name, is_vm, &entry.policy.net, ctx.get_env) {
+        tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+        return None;
+    }
     // #459 generic guard: a force-routed worker whose
     // Net::Allowlist carries `localhost` NAMES is statically dead
     // for those hosts (proxy resolves the name → loopback →
@@ -101,7 +116,7 @@ pub(super) fn screen(
     // their more precise remedies; this screen is the generic
     // backstop covering every current and future manifest.
     let force_routed = crate::workers::endpoint_guard::egress_will_force_route(
-        super::entry_is_vm(entry),
+        is_vm,
         ctx.get_env,
     );
     // Net entries this screen proved statically undialable. Captured
@@ -159,6 +174,35 @@ pub(super) fn screen(
     Some(Screened { net_entries, dead_net_entries, local_endpoints })
 }
 
+/// `Some(detail)` iff `tool` is a network worker in a micro-VM and
+/// force-routing is off, so that no spawn of it can boot (issue 1129). Pure.
+///
+/// Asked for every `Net::Allowlist`, an empty one included: that is a worker
+/// that reaches the world through a broker only, and the sandbox refuses it a
+/// boot without the proxy all the same. A worker with any other network policy
+/// (python-exec: none) boots without the proxy, and for it the setting is not
+/// even read.
+fn vm_without_proxy_refusal(
+    tool: &str,
+    is_vm: bool,
+    net: &Net,
+    get_env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let needs_the_proxy = is_vm && force_route::policy_net_is_force_routable(net);
+    if !needs_the_proxy || force_route::env_flag_enabled(get_env(ENV_ENABLE)) {
+        return None;
+    }
+    // Every tool's micro-VM switch is named after the tool; a test holds the
+    // name built here against each manifest that has one.
+    let vm_switch = format!("KASTELLAN_{}_USE_MICROVM", tool.replace('-', "_").to_uppercase());
+    Some(format!(
+        "{vm_switch} puts {tool} in a micro-VM, which reaches the network only through the \
+         egress proxy, and the proxy runs only with {ENV_ENABLE}=1. As it is, no call could \
+         boot the VM, so the tool is not registered. Set {ENV_ENABLE}=1, or remove {vm_switch} \
+         to run {tool} in the host sandbox."
+    ))
+}
+
 /// `Some(detail)` iff every spawn of `tool` would be refused because of the
 /// operator's extra trust anchors; the caller then skips the tool exactly as
 /// it skips a `Misconfigured` one. Pure: the daemon's environment comes in
@@ -172,8 +216,7 @@ pub(super) fn screen(
 ///
 /// `None` when force-routing is off: no sidecar exists then, no anchor is
 /// selected, and no spawn is refused for one. (A micro-VM worker with the flag
-/// off cannot spawn at all, for a reason that has nothing to do with anchors;
-/// it is not this screen's to report.)
+/// off cannot spawn at all; [`vm_without_proxy_refusal`] has refused it by then.)
 ///
 /// A value of `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` that does not parse also
 /// refuses. The daemon never gets here with one: [`force_route::from_env`]
@@ -280,212 +323,4 @@ fn is_on_an_anchors_address(map: &UpstreamCaMap, endpoint: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CA_ON_V4: &str = r#"{"127.0.0.1":"/etc/kastellan/localmail-ca.pem"}"#;
-
-    /// A daemon env with force-routing on and this extra-CA value.
-    fn forced(extra_ca: &'static str) -> impl Fn(&str) -> Option<String> {
-        move |k: &str| match k {
-            "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
-            "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA" => Some(extra_ca.to_string()),
-            _ => None,
-        }
-    }
-
-    /// A daemon env as the screen reads it, by reference.
-    type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
-
-    fn allowlist(entries: &[&str]) -> Net {
-        Net::Allowlist(entries.iter().map(|e| e.to_string()).collect())
-    }
-
-    fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|e| e.to_string()).collect()
-    }
-
-    #[test]
-    fn a_local_endpoint_on_the_anchors_address_is_refused_in_words() {
-        let detail = extra_ca_refusal(
-            "web-fetch",
-            &allowlist(&["example.org:443", "127.0.0.1:18711"]),
-            &strings(&["127.0.0.1:18711"]),
-            &forced(CA_ON_V4),
-        )
-        .expect("the spawn's rule refuses a mixed allowlist");
-
-        // The tool, both settings, the endpoint at fault and the way out.
-        for needle in [
-            "web-fetch",
-            "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA",
-            "KASTELLAN_WEB_LOCAL_ENDPOINTS",
-            "127.0.0.1:18711",
-            "[::1]",
-            "example.org",
-        ] {
-            assert!(detail.contains(needle), "{needle:?} missing from: {detail}");
-        }
-    }
-
-    #[test]
-    fn a_mix_without_a_local_endpoint_gets_the_general_remedy() {
-        // The private origin is a row here, not a declared local endpoint, so
-        // telling the operator to move a local endpoint would be wrong.
-        let detail = extra_ca_refusal(
-            "web-fetch",
-            &allowlist(&["example.org:443", "127.0.0.1:443"]),
-            &[],
-            &forced(CA_ON_V4),
-        )
-        .expect("a mixed allowlist is refused");
-
-        assert!(!detail.contains("KASTELLAN_WEB_LOCAL_ENDPOINTS"), "{detail}");
-        assert!(detail.contains("take the other hosts out"), "{detail}");
-    }
-
-    #[test]
-    fn a_local_endpoint_on_another_address_is_not_named_as_the_cause() {
-        // `[::1]:18712` is declared too, but only `127.0.0.1` holds an anchor.
-        let detail = extra_ca_refusal(
-            "web-fetch",
-            &allowlist(&["example.org:443", "127.0.0.1:18711", "[::1]:18712"]),
-            &strings(&["127.0.0.1:18711", "[::1]:18712"]),
-            &forced(CA_ON_V4),
-        )
-        .expect("a mixed allowlist is refused");
-
-        assert!(detail.contains(r#"["127.0.0.1:18711"]"#), "{detail}");
-    }
-
-    #[test]
-    fn a_tunnelling_worker_with_an_anchor_for_its_origin_is_refused() {
-        // The other refusal of `sidecar_posture`: the browser's sidecar never
-        // re-originates TLS, so an anchor for its only host is inert, and the
-        // spawn refuses it. The registry says so first.
-        let detail = extra_ca_refusal(
-            "browser-driver",
-            &allowlist(&["127.0.0.1:8443"]),
-            &[],
-            &forced(CA_ON_V4),
-        )
-        .expect("a tunnelling worker is refused an anchor");
-
-        assert!(detail.contains("transparent-tunnel"), "{detail}");
-    }
-
-    #[test]
-    fn a_tunnelling_worker_is_told_to_drop_the_row_and_not_the_other_hosts() {
-        // A tunnelling worker can never use an anchor, so "take the other
-        // hosts out" would lead from one refusal to the next: what has to go
-        // is its own entry on the anchor's address (or the anchor).
-        for entries in [&["127.0.0.1:8443"][..], &["example.org:443", "127.0.0.1:8443"][..]] {
-            let detail =
-                extra_ca_refusal("browser-driver", &allowlist(entries), &[], &forced(CA_ON_V4))
-                    .expect("refused, alone or mixed");
-            assert!(!detail.contains("take the other hosts out"), "{detail}");
-            assert!(
-                detail.contains(r#"take ["127.0.0.1:8443"] out of browser-driver's allowlist"#),
-                "{detail}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_address_the_remedy_proposes_holds_no_anchor_itself() {
-        // The anchor is on `::1` here, so proposing `[::1]` would send the
-        // operator back to the address at fault.
-        let on_v6 = r#"{"::1":"/etc/kastellan/localmail-ca.pem"}"#;
-        let refuse = |extra_ca: &'static str| {
-            extra_ca_refusal(
-                "web-fetch",
-                &allowlist(&["example.org:443", "[::1]:18712"]),
-                &strings(&["[::1]:18712"]),
-                &forced(extra_ca),
-            )
-            .expect("a mixed allowlist is refused")
-        };
-        let detail = refuse(on_v6);
-        assert!(detail.contains(r#"["[::1]:18712"]"#), "the endpoint at fault: {detail}");
-        assert!(!detail.contains("[::1]:<port>"), "{detail}");
-        assert!(detail.contains("127.0.0.2:<port>"), "{detail}");
-
-        // Every address it could propose holds an anchor: it proposes none.
-        let detail = refuse(r#"{"::1":"/a.pem","127.0.0.2":"/b.pem"}"#);
-        assert!(!detail.contains(":<port>"), "{detail}");
-        assert!(detail.contains("another loopback address"), "{detail}");
-    }
-
-    #[test]
-    fn the_remedy_names_what_else_is_on_the_anchors_address() {
-        // web-research with its search endpoint on the same address: moving
-        // the local endpoint alone would only be refused again.
-        let detail = extra_ca_refusal(
-            "web-research",
-            &allowlist(&["example.org:443", "127.0.0.1:8888", "127.0.0.1:18711"]),
-            &strings(&["127.0.0.1:18711"]),
-            &forced(CA_ON_V4),
-        )
-        .expect("a mixed allowlist is refused");
-
-        assert!(detail.contains(r#"declares ["127.0.0.1:18711"]"#), "{detail}");
-        assert!(detail.contains(r#"["127.0.0.1:8888"]"#), "{detail}");
-        assert!(detail.contains("search or embedding endpoint"), "{detail}");
-    }
-
-    #[test]
-    fn nothing_is_refused_that_a_spawn_would_run() {
-        let mixed = allowlist(&["example.org:443", "127.0.0.1:18711"]);
-        let unset = |_k: &str| None;
-        let off = |k: &str| {
-            (k == "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA").then(|| CA_ON_V4.to_string())
-        };
-        let cases: [(&str, &Net, Env); 6] = [
-            ("no anchor configured, not forced", &mixed, &unset),
-            ("an anchor, but force-routing is off", &mixed, &off),
-            ("forced, an empty map", &mixed, &forced("{}")),
-            ("forced, a blank value", &mixed, &forced("  ")),
-            ("forced, the anchor's origin is the only host", &allowlist(&["127.0.0.1:8443"]), &forced(CA_ON_V4)),
-            ("forced, the anchor's origin is not among the hosts", &allowlist(&["example.org:443", "[::1]:18711"]), &forced(CA_ON_V4)),
-        ];
-        for (what, net, env) in cases {
-            assert_eq!(extra_ca_refusal("web-fetch", net, &[], env), None, "{what}");
-        }
-        // A tool with no network, or the proxy's own policy, is never force-routed.
-        assert_eq!(extra_ca_refusal("shell-exec", &Net::Deny, &[], &forced(CA_ON_V4)), None);
-    }
-
-    #[test]
-    fn a_value_that_does_not_parse_refuses_a_force_routed_tool() {
-        let detail = extra_ca_refusal(
-            "web-fetch",
-            &allowlist(&["example.org:443"]),
-            &[],
-            &forced(r#"{"example.org":"/etc/ca.pem"}"#), // not a private literal
-        )
-        .expect("an unreadable value is not read as no value");
-
-        assert!(detail.contains("KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA cannot be read"), "{detail}");
-        // And with force-routing off the value is not read at all.
-        let off = |k: &str| {
-            (k == "KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA")
-                .then(|| r#"{"example.org":"/etc/ca.pem"}"#.to_string())
-        };
-        assert_eq!(extra_ca_refusal("web-fetch", &allowlist(&["example.org:443"]), &[], &off), None);
-    }
-
-    /// A tool whose policy dials nothing is never force-routed, so the
-    /// extra-CA value is not its business: even a value that cannot be read
-    /// must not cost the operator `shell-exec`. (The refusal text would also
-    /// be false for it: it says the tool is force-routed.)
-    #[test]
-    fn a_tool_that_dials_nothing_is_not_refused_over_a_value_that_does_not_parse() {
-        let unreadable = forced(r#"{"example.org":"/etc/ca.pem"}"#);
-
-        assert_eq!(extra_ca_refusal("shell-exec", &Net::Deny, &[], &unreadable), None);
-        // The same value does refuse a tool that is force-routed, so the `None`
-        // above is the policy's doing and not the value's.
-        assert!(extra_ca_refusal("web-fetch", &allowlist(&["example.org:443"]), &[], &unreadable)
-            .is_some());
-    }
-}
+mod tests;

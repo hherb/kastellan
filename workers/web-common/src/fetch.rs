@@ -5,10 +5,8 @@
 //! [`FetchPolicy`] does not grant is refused) are unit-tested with a fake
 //! transport. The transport itself lives in `kastellan_worker_web_common::http`.
 
-use std::net::IpAddr;
-
 use kastellan_net_classify::local_endpoint::LocalEndpoints;
-use url::{Host, Url};
+use url::Url;
 
 use crate::allowlist::HostAllowlist;
 use crate::http::HttpGet;
@@ -131,19 +129,8 @@ pub fn check_hop(policy: &FetchPolicy, url: &Url) -> Result<HopKind, HopDenied> 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(HopDenied::Userinfo);
     }
-    if url.scheme() == "http" {
-        // A URL with no host, or a named one, simply does not match here.
-        let ip = match url.host() {
-            Some(Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
-            Some(Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
-            Some(Host::Domain(_)) | None => None,
-        };
-        // `port_or_known_default` is 80 for an `http` URL that names no port.
-        if let (Some(ip), Some(port)) = (ip, url.port_or_known_default()) {
-            if policy.local.contains(ip, port) {
-                return Ok(HopKind::Local);
-            }
-        }
+    if policy.local.grants(url) {
+        return Ok(HopKind::Local);
     }
     if url.scheme() != "https" {
         return Err(HopDenied::NonHttps(url.scheme().to_string()));
