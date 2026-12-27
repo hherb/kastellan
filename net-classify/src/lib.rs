@@ -10,8 +10,15 @@
 //!
 //! [`local_endpoint`] is the one parser for the operator-declared loopback
 //! `ip:port` endpoints the web workers may reach over plain `http`.
+//!
+//! [`allowlist`] is the host allowlist matcher, and [`web_endpoint`] the rule a
+//! search or embedding endpoint is accepted by. They are here, and not in the
+//! web workers' shared crate, because the daemon asks the same question before
+//! it registers a tool, and `kastellan-core` does not link the workers' code.
 
+pub mod allowlist;
 pub mod local_endpoint;
+pub mod web_endpoint;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

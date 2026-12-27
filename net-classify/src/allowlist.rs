@@ -121,11 +121,18 @@ impl HostAllowlist {
         let entries: Vec<String> = serde_json::from_str(raw).map_err(|e| {
             anyhow::anyhow!("allowlist env is not a JSON array of strings: {e}")
         })?;
+        Ok(Self::from_hosts(&entries))
+    }
+
+    /// The same list from entries that are already strings: **host-only**, blank
+    /// entries skipped. What the daemon has in hand (the `tool_allowlists` rows)
+    /// before it writes them into the worker's env as JSON.
+    pub fn from_hosts(entries: &[String]) -> Self {
         let rules = entries
             .iter()
             .filter_map(|entry| parse_host(entry).map(|matcher| Rule { matcher, port: None }))
             .collect();
-        Ok(Self { rules })
+        Self { rules }
     }
 
     /// Parse `host[:port]` endpoint entries. A `:port` suffix scopes the grant

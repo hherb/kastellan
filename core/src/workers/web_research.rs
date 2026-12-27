@@ -18,7 +18,9 @@
 
 use std::path::PathBuf;
 
+use kastellan_net_classify::allowlist::HostAllowlist;
 use kastellan_net_classify::local_endpoint::{LocalEndpoints, LOCAL_ENDPOINTS_ENV};
+use kastellan_net_classify::web_endpoint::{accept_search_endpoint, validate_endpoint};
 use kastellan_sandbox::{Net, Profile, SandboxPolicy};
 use url::Url;
 
@@ -26,7 +28,7 @@ use crate::scheduler::ToolEntry;
 use crate::worker_manifest::{
     discover_binary, ResolveCtx, Resolution, ToolDoc, ToolParam, WorkerManifest,
 };
-use crate::workers::endpoint_guard;
+use crate::workers::{endpoint_guard, web_endpoint};
 use crate::workers::web_fetch::{allowlist_to_net_entries, push_local_endpoints_env};
 
 const TOOL_NAME: &str = "web-research";
@@ -157,6 +159,56 @@ fn embed_local_warning(
          {USE_EMBED_BROKER_ENV}=1 (the broker path has no worker egress and \
          needs no allowlist entry)."
     ))
+}
+
+/// `Some(detail)` iff the worker, or a broker it depends on, would refuse to
+/// start with these endpoints (issue 1128). Pure.
+///
+/// The rule depends on who dials: an endpoint the worker reaches itself must be
+/// on the tool's rows (`allowlist`), where a search endpoint may instead be a
+/// declared local one (`local`); an endpoint behind a broker needs no row, but
+/// the broker has a check of its own. The two broker flags are never both set
+/// here: `resolve` has refused that pair already.
+fn refused_endpoint(
+    endpoint: &str,
+    embed_endpoint: Option<&str>,
+    use_search_broker: bool,
+    use_embed_broker: bool,
+    allowlist: &[String],
+    local: &LocalEndpoints,
+) -> Option<String> {
+    let rows = HostAllowlist::from_hosts(allowlist);
+    let add_a_row = format!("Allow it with `kastellan-cli tools allowlist add {TOOL_NAME} <host>`");
+
+    let search = if use_search_broker {
+        web_endpoint::against_its_own_host(endpoint)
+    } else {
+        accept_search_endpoint(endpoint, &rows, local)
+    };
+    // A worker has one broker at most, so a broker is a way out only while the
+    // other one is not in use.
+    let or_broker = |in_use: bool, flag: &str| match in_use {
+        true => String::new(),
+        false => format!(", or set {flag}=1, which needs no row"),
+    };
+    let off_the_rows = format!(
+        "{add_a_row}, or, for plain http to a loopback address and port, declare it in \
+         {LOCAL_ENDPOINTS_ENV}{}.",
+        or_broker(use_embed_broker, USE_SEARCH_BROKER_ENV)
+    );
+    if let Some(detail) = web_endpoint::refusal(ENDPOINT_ENV, search, &off_the_rows) {
+        return Some(detail);
+    }
+
+    let embed = embed_endpoint?;
+    let verdict = if use_embed_broker {
+        web_endpoint::as_a_url(embed)
+    } else {
+        validate_endpoint(embed, &rows)
+    };
+    let off_the_rows =
+        format!("{add_a_row}{}.", or_broker(use_search_broker, USE_EMBED_BROKER_ENV));
+    web_endpoint::refusal(EMBED_ENDPOINT_ENV, verdict, &off_the_rows)
 }
 
 /// Union of the endpoint host:port, the optional embed-endpoint host:port, and
@@ -659,7 +711,7 @@ impl WorkerManifest for WebResearchManifest {
         })
     }
     fn resolve(&self, ctx: &ResolveCtx<'_>) -> Resolution {
-        let endpoint = (ctx.get_env)(ENDPOINT_ENV).unwrap_or_default();
+        let endpoint = (ctx.get_env)(ENDPOINT_ENV).unwrap_or_default().trim().to_string();
         let embed_endpoint = (ctx.get_env)(EMBED_ENDPOINT_ENV).filter(|s| !s.trim().is_empty());
         let embed_model = (ctx.get_env)(EMBED_MODEL_ENV).filter(|s| !s.trim().is_empty());
         // Enforcement is kind-blind (see #541).
@@ -704,6 +756,10 @@ impl WorkerManifest for WebResearchManifest {
                 ),
             };
         }
+        // Issue 1128: no search endpoint, no tool.
+        if endpoint.is_empty() {
+            return web_endpoint::not_set(ENDPOINT_ENV, TOOL_NAME);
+        }
         // Embed-broker mode (Slice B): only active when the operator opts in AND
         // an embed endpoint is configured (nothing to broker otherwise → falls
         // through to the direct/lexical entry, byte-identical to today).
@@ -731,6 +787,18 @@ impl WorkerManifest for WebResearchManifest {
         if let Some(detail) =
             forced_localhost_misconfig(use_search_broker, force_routed, &endpoint)
         {
+            return Resolution::Misconfigured { detail };
+        }
+        // Issue 1128: what the worker would refuse at its start is refused here.
+        // After the guard above, whose words fit a `localhost` name better.
+        if let Some(detail) = refused_endpoint(
+            &endpoint,
+            embed_endpoint.as_deref(),
+            use_search_broker,
+            use_broker,
+            &allowlist,
+            &local,
+        ) {
             return Resolution::Misconfigured { detail };
         }
         // #429 — warn tier, never blocks registration: a `localhost`-name

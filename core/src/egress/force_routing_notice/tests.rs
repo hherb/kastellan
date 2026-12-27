@@ -40,3 +40,11 @@ fn the_message_carries_the_phrase_the_consequence_and_the_remedy() {
         "the remedy must name the file that survives a reinstall: {msg}"
     );
 }
+
+/// A network tool in a micro-VM gets no direct route: it cannot start without
+/// the proxy at all (issue 1129). The notice used to say every one did.
+#[test]
+fn the_consequence_does_not_promise_a_micro_vm_tool_a_direct_route() {
+    assert!(CONSEQUENCE.contains("outside a micro-VM"), "{CONSEQUENCE}");
+    assert!(CONSEQUENCE.contains("not registered"), "{CONSEQUENCE}");
+}

@@ -62,7 +62,7 @@
         let get_env = |k: &str| match k {
             BIN_ENV => Some("/opt/web-research".to_string()),
             ENDPOINT_ENV => Some("https://searx.example.org/search".to_string()),
-            EMBED_ENDPOINT_ENV => Some("http://embed.example.org:11434/v1/embeddings".to_string()),
+            EMBED_ENDPOINT_ENV => Some("https://embed.example.org:11434/v1/embeddings".to_string()),
             _ => None, // EMBED_MODEL_ENV unset -> default model
         };
         let exists = |_p: &Path| true;
@@ -78,7 +78,7 @@
                     other => panic!("expected Net::Allowlist, got {other:?}"),
                 }
                 let has = |k: &str, v: &str| entry.policy.env.iter().any(|(ek, ev)| ek == k && ev == v);
-                assert!(has(EMBED_ENDPOINT_ENV, "http://embed.example.org:11434/v1/embeddings"));
+                assert!(has(EMBED_ENDPOINT_ENV, "https://embed.example.org:11434/v1/embeddings"));
                 assert!(has(EMBED_MODEL_ENV, "embeddinggemma"), "default model injected");
             }
             other => panic!("expected Register, got {}", outcome_label(&other)),
@@ -162,9 +162,9 @@
 
     #[test]
     fn resolve_misconfigured_when_no_binary_found() {
-        let get_env = |_k: &str| None;
+        let get_env = |k: &str| (k == ENDPOINT_ENV).then(|| SEARX.to_string());
         let exists = |_p: &Path| false;
-        let allowlist = |_t: &str| Vec::new();
+        let allowlist = |_t: &str| domain_rows(&["searx.example.org"]);
         let c = ctx(&get_env, &exists, &allowlist);
         match WebResearchManifest.resolve(&c) {
             Resolution::Misconfigured { detail } => {
@@ -290,7 +290,7 @@
             PathBuf::from("/usr/local/bin/kastellan-worker-web-research"),
             "/var/lib/kastellan/microvm".to_string(),
             "https://searx.example.org:8888/search",
-            Some("http://embed.example.org:11434/v1/embeddings"),
+            Some("https://embed.example.org:11434/v1/embeddings"),
             None, // default model
             &allowlist,
             &LocalEndpoints::default(),
@@ -320,7 +320,7 @@
         let get = |k: &str| env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str());
         assert_eq!(get(ENDPOINT_ENV), Some("https://searx.example.org:8888/search"));
         assert_eq!(get("KASTELLAN_WEB_RESEARCH_ALLOWLIST"), Some(r#"["searx.example.org",".docs.example.org"]"#));
-        assert_eq!(get(EMBED_ENDPOINT_ENV), Some("http://embed.example.org:11434/v1/embeddings"));
+        assert_eq!(get(EMBED_ENDPOINT_ENV), Some("https://embed.example.org:11434/v1/embeddings"));
         assert_eq!(get(EMBED_MODEL_ENV), Some("embeddinggemma"), "default model forwarded");
         assert_eq!(get("KASTELLAN_MICROVM_DIR"), Some("/var/lib/kastellan/microvm"));
         assert_eq!(get("KASTELLAN_MICROVM_ROOTFS"), Some("web-research.ext4"));
@@ -458,7 +458,7 @@
         let literal = Some("http://127.0.0.1:11434/v1/embeddings");
         assert!(embed_local_warning(true, false, literal).is_none());
         // Routable or unset endpoint: nothing to warn about.
-        let routable = Some("http://embed.example.org:11434/v1/embeddings");
+        let routable = Some("https://embed.example.org:11434/v1/embeddings");
         assert!(embed_local_warning(true, false, routable).is_none());
         assert!(embed_local_warning(true, false, None).is_none());
     }
@@ -630,11 +630,11 @@
         // Force-routing + a `localhost`-NAME SearxNG endpoint + USE_SEARCH_BROKER=1
         // → Register: the #452 guard must NOT fire (the broker holds the route).
         let exists = |_p: &Path| true;
-        let allowlist = |_t: &str| domain_rows(&["searxng.localhost", ".docs.example.org"]);
+        let allowlist = |_t: &str| domain_rows(&["localhost", ".docs.example.org"]);
 
         let with_broker = |k: &str| match k {
             BIN_ENV => Some("/opt/web-research".to_string()),
-            ENDPOINT_ENV => Some("http://searxng.localhost:8888/search".to_string()),
+            ENDPOINT_ENV => Some("http://localhost:8888/search".to_string()),
             "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
             USE_SEARCH_BROKER_ENV => Some("1".to_string()),
             _ => None,
@@ -652,7 +652,7 @@
         // The SAME env WITHOUT the flag is Misconfigured today (#452) — contrast pin.
         let no_broker = |k: &str| match k {
             BIN_ENV => Some("/opt/web-research".to_string()),
-            ENDPOINT_ENV => Some("http://searxng.localhost:8888/search".to_string()),
+            ENDPOINT_ENV => Some("http://localhost:8888/search".to_string()),
             "KASTELLAN_EGRESS_FORCE_ROUTING" => Some("1".to_string()),
             _ => None,
         };
@@ -744,7 +744,7 @@
     }
 
     const SEARX: &str = "https://searx.example.org/search";
-    const EMBED: &str = "http://embed.example.org:11434/v1/embeddings";
+    const EMBED: &str = "https://embed.example.org:11434/v1/embeddings";
 
     #[test]
     fn local_endpoints_reach_the_net_policy_and_the_worker_env_verbatim() {
@@ -875,3 +875,7 @@
             }
         }
     }
+
+    /// Issue 1128: what the search and embedding endpoint settings do to the
+    /// registration.
+    mod endpoint;

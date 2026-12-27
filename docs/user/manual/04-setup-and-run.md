@@ -554,8 +554,8 @@ reach nothing until you list what they may reach. The switches go in
 |---|---|
 | **python-exec** — run Python | `KASTELLAN_PYTHON_EXEC_ENABLE=1` |
 | **browser-driver** — headless browsing | `KASTELLAN_BROWSER_DRIVER_ENABLE=1`, its Python environment (`scripts/workers/browser-driver/install.sh`), and an allowlist (below) |
-| **web-search** | `KASTELLAN_WEB_SEARCH_ENDPOINT` — the address of a SearxNG search engine; `scripts/web-search/setup-searxng.sh` starts one locally and prints the setting |
-| **web-research** | uses the same SearxNG (`KASTELLAN_WEB_RESEARCH_ENDPOINT`), and reads only from the sites you allowlist for it |
+| **web-search** | `KASTELLAN_WEB_SEARCH_ENDPOINT` — the address of a SearxNG search engine; `scripts/web-search/setup-searxng.sh` starts one locally and prints the setting. Without this setting the tool stays off |
+| **web-research** | `KASTELLAN_WEB_RESEARCH_ENDPOINT` — the same SearxNG address. Without it the tool stays off. It reads only from the sites you allowlist for it, and the search address itself must be on that list too (`kastellan-cli tools allowlist add web-research 127.0.0.1`), unless you declare it as a local address (below) |
 | **web-fetch** | present by default, but fetches only from sites you allowlist and local addresses you declare (below) |
 | **shell-exec** | present by default, but runs only the commands you allowlist |
 | **mail** — read your local mail archive | `KASTELLAN_MAIL_ENDPOINT` + `KASTELLAN_MAIL_TOKEN_FILE` (below) |
@@ -576,6 +576,12 @@ The same works for `web-research` and `browser-driver`. Every change is
 recorded in the audit log. The daemon reads allowlists when it starts, so
 restart it afterwards (Linux: `systemctl --user restart kastellan-core`;
 macOS: `launchctl kickstart -k gui/$UID/kastellan-core`).
+
+**If a search address cannot work,** the tool is not switched on and the daemon
+log says why (`worker misconfigured; skipping`): an address without `http://` or
+`https://`, plain `http` to another machine, or, for `web-research`, a host that
+is not on its allowlist. The same holds for its optional embedding address
+(`KASTELLAN_WEB_RESEARCH_EMBED_ENDPOINT`).
 
 The principle throughout: **a tool can do nothing you haven't switched on,
 and a network tool can reach nowhere you haven't listed.** Start narrow and
@@ -736,6 +742,9 @@ per worker:
   (after `bash scripts/build-release.sh`, and again after every rebuild),
   then set `KASTELLAN_<WORKER>_USE_MICROVM=1` — for `PYTHON_EXEC`,
   `WEB_FETCH`, `WEB_SEARCH`, `WEB_RESEARCH`, `BROWSER_DRIVER` or `MATRIX`.
+  The four web tools reach the network from a virtual machine only through the
+  egress proxy, so they are not switched on if you have turned that off
+  (`KASTELLAN_EGRESS_FORCE_ROUTING`; it is on in an installed Kastellan).
 - **macOS (Apple `container`):** `KASTELLAN_PYTHON_EXEC_USE_CONTAINER=1` or
   `KASTELLAN_GLINER_RELEX_USE_CONTAINER=1`, with Apple's `container` tool
   installed and the worker's image built.

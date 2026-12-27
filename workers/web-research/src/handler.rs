@@ -13,6 +13,7 @@ use serde_json::json;
 use url::Url;
 
 use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
+use kastellan_net_classify::web_endpoint::accept_search_endpoint;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 use kastellan_worker_web_common::fetch::{search_origin, FetchPolicy, SearchOrigin};
 use kastellan_worker_web_common::http::{make_get, HttpGet};
@@ -119,20 +120,22 @@ fn direct_search(
     allow_raw: &str,
     policy: &FetchPolicy,
 ) -> anyhow::Result<DirectSearch> {
-    if let Ok(url) = Url::parse(endpoint) {
-        if search_origin(policy, &url) == SearchOrigin::Local {
-            // A local endpoint always has a host: `check_hop` matched its address.
-            let host = url.host_str().unwrap_or_default().to_string();
-            let allowlist = HostAllowlist::from_env_json(&serde_json::json!([host]).to_string())?;
-            return Ok(DirectSearch { url, origin: SearchOrigin::Local, allowlist });
+    // The rule is shared with the daemon, which asks it before it registers this
+    // tool, so the two cannot disagree about an endpoint.
+    let url = accept_search_endpoint(endpoint, &policy.allowlist, &policy.local)
+        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e.into()).message))?;
+    let origin = search_origin(policy, &url);
+    // HostAllowlist is not Clone, so the provider's own copy is parsed from JSON
+    // (startup-only cost): the one host of a local endpoint, else the rows again.
+    let allowlist = match origin {
+        SearchOrigin::Local => {
+            // A local endpoint always has a host: its address was matched.
+            let host = url.host_str().unwrap_or_default();
+            HostAllowlist::from_env_json(&serde_json::json!([host]).to_string())?
         }
-    }
-    let url = validate_endpoint(endpoint, &policy.allowlist)
-        .map_err(|e| anyhow::anyhow!(search_err_to_rpc(e).message))?;
-    // HostAllowlist is not Clone: parse the JSON a second time for the
-    // provider's own copy (startup-only cost).
-    let allowlist = HostAllowlist::from_env_json(allow_raw)?;
-    Ok(DirectSearch { url, origin: SearchOrigin::Public, allowlist })
+        SearchOrigin::Public => HostAllowlist::from_env_json(allow_raw)?,
+    };
+    Ok(DirectSearch { url, origin, allowlist })
 }
 
 /// The worker handler, generic over the fetch transport so tests inject a fake.

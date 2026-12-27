@@ -209,9 +209,10 @@ fn unforced_localhost_allowlist_registers_exactly_as_today() {
     assert_eq!(loaded.len(), 1);
 }
 
-/// Linux-gated: a Firecracker-VM entry is ALWAYS force-routed
-/// (`plan.rs` refuses a `Net::Allowlist` VM without the egress proxy),
-/// so the screen fires even with `KASTELLAN_EGRESS_FORCE_ROUTING` unset.
+/// Linux-gated: a Firecracker-VM entry has no direct route to a `localhost`
+/// name either (`plan.rs` refuses a `Net::Allowlist` VM without the egress
+/// proxy), so it is refused with `KASTELLAN_EGRESS_FORCE_ROUTING` unset too.
+/// Since issue 1129 the micro-VM screen says so, before any host is judged.
 #[cfg(target_os = "linux")]
 #[test]
 fn vm_entry_all_localhost_allowlist_is_refused_even_unforced() {
@@ -224,7 +225,7 @@ fn vm_entry_all_localhost_allowlist_is_refused_even_unforced() {
         advertise_doc: false,
     };
     let (reg, loaded, _docs) = assemble_registry(&[&m], &ctx);
-    assert!(reg.lookup("vmdead").is_none(), "VM ⇒ always forced ⇒ all-dead refused");
+    assert!(reg.lookup("vmdead").is_none(), "a VM without the proxy never boots");
     assert!(loaded.is_empty());
 }
 
@@ -1000,7 +1001,12 @@ fn a_local_endpoint_only_in_the_daemon_env_is_not_advertised() {
 fn assert_advertises_host_and_local_endpoint(manifest: &dyn WorkerManifest, method: &str) {
     let exe_dir = PathBuf::from("/install/bin");
     let allowlist = |_t: &str| domain_rows(&["en.wikipedia.org"]);
-    let get_env = |k: &str| (k == LOCAL_ENDPOINTS_ENV).then(|| ONE_LOCAL.to_string());
+    let get_env = |k: &str| match k {
+        LOCAL_ENDPOINTS_ENV => Some(ONE_LOCAL.to_string()),
+        // web-research registers only with a search endpoint (issue 1128).
+        "KASTELLAN_WEB_RESEARCH_ENDPOINT" => Some("https://en.wikipedia.org/search".to_string()),
+        _ => None,
+    };
     let ctx = ResolveCtx {
         get_env: &get_env,
         exists: &|_p: &Path| true,
@@ -1032,3 +1038,4 @@ fn web_research_with_a_declared_endpoint_advertises_it_end_to_end() {
 }
 
 mod env_entries;
+mod unusable_settings;

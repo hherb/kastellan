@@ -135,14 +135,58 @@ pub fn python_exec_entry(
 /// `idle_seconds` is `None` (→ `SingleUse`) unless
 /// [`IDLE_SECONDS_ENV`] parses to a value `> 0`. The two cap overrides fall back
 /// to their defaults on absent/unparseable input — fail-safe to the
-/// conservative GLiNER-mirrored values.
+/// conservative GLiNER-mirrored values. This function does not say when that
+/// happened; [`unread_idle_settings`] does, and the resolver calls
+/// [`read_idle_caps`], which is both.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn parse_idle_caps(get_env: impl Fn(&str) -> Option<String>) -> (Option<u64>, u64, u64) {
-    let parse_u64 = |key: &str| -> Option<u64> { get_env(key).and_then(|v| v.trim().parse().ok()) };
+    let parse_u64 = |key: &str| whole_number(get_env(key).as_deref()).unwrap_or(None);
     let idle_seconds = parse_u64(IDLE_SECONDS_ENV).filter(|&n| n > 0);
     let max_requests = parse_u64(MAX_REQUESTS_ENV).unwrap_or(DEFAULT_MAX_REQUESTS);
     let max_age_seconds = parse_u64(MAX_AGE_SECONDS_ENV).unwrap_or(DEFAULT_MAX_AGE_SECONDS);
     (idle_seconds, max_requests, max_age_seconds)
+}
+
+/// Read a setting that is a whole number. Unset and blank are both "not set"
+/// (`Ok(None)`); `Err` is a value that is there and is not a whole number.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn whole_number(raw: Option<&str>) -> Result<Option<u64>, std::num::ParseIntError> {
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(v) => v.parse().map(Some),
+    }
+}
+
+/// One line per warm/idle setting that is set and could not be read, saying
+/// what is used in its place (issue 1130). Pure; [`read_idle_caps`] logs them.
+///
+/// Falling back is right (a mistyped number should not cost the operator the
+/// tool), and doing it in silence is not: with `5m` for the idle window the
+/// worker boots a new VM at every call, and nothing else would say why.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn unread_idle_settings(get_env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let instead = [
+        (IDLE_SECONDS_ENV, "the worker is not kept warm and starts anew for every call".to_string()),
+        (MAX_REQUESTS_ENV, format!("the default of {DEFAULT_MAX_REQUESTS} requests is used")),
+        (MAX_AGE_SECONDS_ENV, format!("the default of {DEFAULT_MAX_AGE_SECONDS} seconds is used")),
+    ];
+    instead
+        .into_iter()
+        .filter_map(|(key, instead)| {
+            let raw = get_env(key)?;
+            whole_number(Some(&raw)).err()?;
+            Some(format!("{key}={raw:?} is not a whole number, so it is ignored: {instead}"))
+        })
+        .collect()
+}
+
+/// [`parse_idle_caps`], with a WARN for every setting it could not read.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn read_idle_caps(get_env: impl Fn(&str) -> Option<String>) -> (Option<u64>, u64, u64) {
+    for unread in unread_idle_settings(&get_env) {
+        tracing::warn!(tool = super::TOOL_NAME, "{unread}");
+    }
+    parse_idle_caps(get_env)
 }
 
 /// Build the container-mode lifecycle from the parsed idle window.

@@ -9,6 +9,8 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use url::{Host, Url};
+
 /// The environment key that carries the declaration, on the host and in the
 /// worker's env.
 pub const LOCAL_ENDPOINTS_ENV: &str = "KASTELLAN_WEB_LOCAL_ENDPOINTS";
@@ -80,6 +82,23 @@ impl LocalEndpoints {
     /// True iff exactly this address and port were declared.
     pub fn contains(&self, ip: IpAddr, port: u16) -> bool {
         self.0.iter().any(|a| a.ip() == ip && a.port() == port)
+    }
+
+    /// True iff `url` is plain `http` to a declared endpoint and carries no
+    /// username or password. It is matched on the literal address the URL
+    /// parsed to, never on a name, so nothing is resolved.
+    pub fn grants(&self, url: &Url) -> bool {
+        if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
+        // A URL with no host, or a named one, simply does not match here.
+        let ip = match url.host() {
+            Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+            Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
+            Some(Host::Domain(_)) | None => return false,
+        };
+        // `port_or_known_default` is 80 for an `http` URL that names no port.
+        url.port_or_known_default().is_some_and(|port| self.contains(ip, port))
     }
 
     /// `["127.0.0.1:18711", "[::1]:18712"]`: the form `Net::Allowlist` and the

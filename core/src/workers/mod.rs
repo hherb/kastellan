@@ -16,6 +16,7 @@ pub mod mail;
 pub mod python_exec;
 pub mod shell_exec;
 pub mod venv_freshness;
+mod web_endpoint;
 pub mod web_fetch;
 pub mod web_research;
 pub mod web_search;

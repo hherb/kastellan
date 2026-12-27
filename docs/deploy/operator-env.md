@@ -198,6 +198,13 @@ tool: it logs `worker misconfigured; skipping`, naming both keys. Serve and
 declare the endpoint on the other loopback address (`[::1]:<port>`), and move
 `KASTELLAN_WEB_RESEARCH_ENDPOINT` with it if that names the same service.
 
+**Without a search endpoint.** `web-search` and `web-research` are registered
+only when their own endpoint is set (`KASTELLAN_WEB_SEARCH_ENDPOINT`,
+`KASTELLAN_WEB_RESEARCH_ENDPOINT`): unset logs `worker disabled; skipping`, and
+an endpoint the worker would refuse at its start logs `worker misconfigured;
+skipping`. For `web-research` the endpoint's host needs a `tool_allowlists` row
+unless it is a declared local endpoint or goes through the search-broker.
+
 A tool that is not registered has no advertised methods, so a
 `KASTELLAN_SIFT_READ_METHODS` that lists one of them stops the daemon at boot.
 

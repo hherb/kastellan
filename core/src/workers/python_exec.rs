@@ -49,12 +49,12 @@ pub use entries::{
 pub use entries::container_mode_entry;
 #[cfg(target_os = "linux")]
 pub use entries::firecracker_mode_entry;
-// `parse_idle_caps` + `container_lifecycle` are the only entry helpers the
+// `read_idle_caps` + `container_lifecycle` are the only entry helpers the
 // resolver below calls directly; the remaining entry-internal consts/helpers are
 // consumed only by `tests`, which reaches them via `super::entries::` to avoid
 // unused-import warnings on the non-test lib build.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use entries::{container_lifecycle, parse_idle_caps};
+pub(crate) use entries::{container_lifecycle, read_idle_caps};
 
 /// Tool name the registry/planner keys python-exec on.
 pub(crate) const TOOL_NAME: &str = "python-exec";
@@ -202,7 +202,7 @@ impl WorkerManifest for PythonExecManifest {
                     .filter(|v| !v.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_IMAGE.to_string());
                 let params_file_max = (ctx.get_env)(PARAMS_FILE_MAX_ENV);
-                let (idle, max_req, max_age) = parse_idle_caps(|k| (ctx.get_env)(k));
+                let (idle, max_req, max_age) = read_idle_caps(|k| (ctx.get_env)(k));
                 return Resolution::Register(container_mode_entry(
                     binary,
                     image,
@@ -227,7 +227,7 @@ impl WorkerManifest for PythonExecManifest {
                     PathBuf::from("/usr/local/bin/kastellan-worker-python-exec");
                 let image_dir = ctx.microvm_image_dir();
                 let params_file_max = (ctx.get_env)(PARAMS_FILE_MAX_ENV);
-                let (idle, max_req, max_age) = parse_idle_caps(|k| (ctx.get_env)(k));
+                let (idle, max_req, max_age) = read_idle_caps(|k| (ctx.get_env)(k));
                 return Resolution::Register(firecracker_mode_entry(
                     binary,
                     image_dir,

@@ -289,7 +289,7 @@ yourself. An installed daemon reads `~/.config/kastellan/kastellan.env`
 | `KASTELLAN_STATE_DIR` | `~/.local/state/kastellan` | Audit JSONL mirror directory |
 | `KASTELLAN_PROMPTS_DIR` / `KASTELLAN_L0_RULES_FILE` | `prompts` / `seeds/memory/l0_meta_rules.toml` (relative to the working dir) | Where the daemon loads prompts and L0 seeds |
 | `KASTELLAN_EGRESS_FORCE_ROUTING` | `1` (on) | Route networked workers through their per-worker egress proxy only. Fail-closed. |
-| `KASTELLAN_WEB_SEARCH_ENDPOINT` | (unset) | SearxNG `/search` endpoint for the search workers |
+| `KASTELLAN_WEB_SEARCH_ENDPOINT` / `KASTELLAN_WEB_RESEARCH_ENDPOINT` | (unset ⇒ that tool is not registered) | SearxNG `/search` endpoint of `web-search` and of `web-research`. One the worker would refuse at its start (scheme, or for `web-research` a host off its allowlist rows) leaves the tool unregistered too, with `worker misconfigured; skipping` |
 | `KASTELLAN_WEB_LOCAL_ENDPOINTS` | (unset) | JSON array of literal loopback `ip:port` endpoints (`["127.0.0.1:18711"]`) that `web.fetch` and `web.research` may reach over plain `http`. `web.research` follows a search hit to one only when its own search endpoint is declared here too (such an endpoint needs no allowlist row). A malformed value leaves both tools unregistered; see [`operator-env.md`](../../deploy/operator-env.md#local-web-endpoints) |
 | `KASTELLAN_{WEB_FETCH,WEB_SEARCH,WEB_RESEARCH,BROWSER_DRIVER}_ALLOWLIST` | (per worker) | Per-worker `host:port` egress allowlist |
 | `KASTELLAN_MAIL_ENDPOINT` / `KASTELLAN_MAIL_TOKEN_FILE` | (unset) | localmail `/v1` base URL and bearer-token file for the mail worker |
@@ -318,7 +318,9 @@ On **Linux**, `KASTELLAN_<WORKER>_USE_MICROVM=1` moves a worker from bwrap
 into a Firecracker micro-VM. It exists for `PYTHON_EXEC`, `WEB_FETCH`,
 `WEB_SEARCH`, `WEB_RESEARCH`, `BROWSER_DRIVER` and `MATRIX`; it needs the
 setup in [chapter 2](./02-dev-env-linux.md) ("Optional — Firecracker micro-VM backend")
-and a rootfs image built from `scripts/build-release.sh` output. Confinement
+and a rootfs image built from `scripts/build-release.sh` output. A network tool
+in a micro-VM needs `KASTELLAN_EGRESS_FORCE_ROUTING=1` and is not registered
+without it. Confinement
 of the `firecracker` VMM process itself is on by default;
 `KASTELLAN_MICROVM_CONFINE_VMM=0` opts out (for debugging only).
 

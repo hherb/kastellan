@@ -2,8 +2,7 @@
 //! one-GET drive with the count cap. Pure over the [`HttpGet`] seam so the
 //! security checks (scheme + host allowlist) are unit-tested with a fake.
 
-use std::net::IpAddr;
-
+use kastellan_net_classify::web_endpoint::{self, EndpointDenied};
 use url::Url;
 
 use crate::allowlist::HostAllowlist;
@@ -37,39 +36,23 @@ pub enum SearchError {
     Parse(String),
 }
 
-/// True if `host` is loopback: a loopback IP (covers `127.0.0.0/8` and `::1`)
-/// or the literal `localhost`.
-pub fn is_loopback(host: &str) -> bool {
-    // `url::Url::host_str` returns IPv6 literals wrapped in brackets (`"[::1]"`),
-    // which `IpAddr::from_str` rejects — strip them before parsing so a
-    // bracketed loopback like `[::1]` is recognised (the spec advertises `::1`).
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    match bare.parse::<IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
-        Err(_) => host.eq_ignore_ascii_case("localhost"),
+impl From<EndpointDenied> for SearchError {
+    fn from(denied: EndpointDenied) -> Self {
+        match denied {
+            EndpointDenied::Bad(why) => Self::BadEndpoint(why),
+            EndpointDenied::Scheme(scheme) => Self::SchemeDenied(scheme),
+            EndpointDenied::Host(host) => Self::HostDenied(host),
+        }
     }
 }
 
 /// Validate the configured endpoint: parse, enforce the scheme rule, and
 /// require the host be on the allowlist. Returns the parsed `Url` on success.
+///
+/// The rule itself is [`web_endpoint::validate_endpoint`]; this gives its
+/// answer as a [`SearchError`].
 pub fn validate_endpoint(raw: &str, allowlist: &HostAllowlist) -> Result<Url, SearchError> {
-    let url = Url::parse(raw).map_err(|e| SearchError::BadEndpoint(e.to_string()))?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| SearchError::BadEndpoint("endpoint has no host".to_string()))?
-        .to_string();
-    match url.scheme() {
-        "https" => {}
-        "http" if is_loopback(&host) => {}
-        other => return Err(SearchError::SchemeDenied(other.to_string())),
-    }
-    if !allowlist.is_allowed(&host) {
-        return Err(SearchError::HostDenied(host));
-    }
-    Ok(url)
+    web_endpoint::validate_endpoint(raw, allowlist).map_err(SearchError::from)
 }
 
 /// Build the SearxNG request URL from the validated endpoint: replace the query
@@ -138,19 +121,6 @@ mod tests {
         let list = HostAllowlist::from_endpoints(&[host]);
         let url = validate_endpoint(raw, &list).expect("the broker's own endpoint");
         assert_eq!(url.as_str(), raw);
-    }
-
-    #[test]
-    fn loopback_recognises_localhost_and_loopback_ips() {
-        assert!(is_loopback("localhost"));
-        assert!(is_loopback("LocalHost"));
-        assert!(is_loopback("127.0.0.1"));
-        assert!(is_loopback("127.0.0.5"));
-        assert!(is_loopback("::1"));
-        assert!(is_loopback("[::1]")); // url::Url::host_str brackets IPv6 literals
-        assert!(!is_loopback("example.org"));
-        assert!(!is_loopback("10.0.0.1"));
-        assert!(!is_loopback("8.8.8.8"));
     }
 
     #[test]
