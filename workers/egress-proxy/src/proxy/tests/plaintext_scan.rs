@@ -37,19 +37,25 @@ const STALLED: Duration = Duration::from_millis(500);
 
 /// One CONNECT tunnel, established: the worker's end, and where the handler's
 /// decisions and the origin's record of what reached it will arrive.
-struct Tunnel {
-    worker: UnixStream,
+pub(super) struct Tunnel {
+    pub(super) worker: UnixStream,
     decisions: mpsc::Receiver<Vec<Decision>>,
     origin_saw: mpsc::Receiver<Vec<u8>>,
-    hashes: PathBuf,
+    pub(super) hashes: PathBuf,
     /// Holds the socket and `secret_hashes.json` for the test's length.
     _dir: tempfile::TempDir,
 }
 
 /// Replace the fingerprint file as the core does: a new file, renamed over it.
 pub(super) fn provision(hashes: &Path, fps: &[SecretFingerprint]) {
+    replace_with(hashes, &serialize_hashes(fps));
+}
+
+/// Put `text` in the fingerprint file's place, by a rename as the core does it,
+/// so that a reader sees the old file or the new one and never half of one.
+pub(super) fn replace_with(hashes: &Path, text: &str) {
     let tmp = hashes.with_extension("tmp");
-    std::fs::write(&tmp, serialize_hashes(fps)).unwrap();
+    std::fs::write(&tmp, text).unwrap();
     std::fs::rename(&tmp, hashes).unwrap();
 }
 
@@ -59,7 +65,7 @@ pub(super) fn secret_fp() -> SecretFingerprint {
 
 /// Start an origin that runs `serve`, a handler that knows `SECRET`, and a
 /// worker that has read its `200`. `serve` returns the bytes that reached it.
-fn open_tunnel(
+pub(super) fn open_tunnel(
     disable_mitm: bool,
     serve: impl FnOnce(TcpStream) -> Vec<u8> + Send + 'static,
 ) -> Tunnel {
@@ -67,7 +73,16 @@ fn open_tunnel(
 }
 
 /// [`open_tunnel`], with a handler that knows `fps` when the tunnel opens.
-fn open_tunnel_knowing(
+pub(super) fn open_tunnel_knowing(
+    fps: &[SecretFingerprint],
+    disable_mitm: bool,
+    serve: impl FnOnce(TcpStream) -> Vec<u8> + Send + 'static,
+) -> Tunnel {
+    open_tunnel_reporting::<VecReporter>(fps, disable_mitm, serve)
+}
+
+/// [`open_tunnel_knowing`], with a handler that reports to an `R`.
+pub(super) fn open_tunnel_reporting<R: Recorded>(
     fps: &[SecretFingerprint],
     disable_mitm: bool,
     serve: impl FnOnce(TcpStream) -> Vec<u8> + Send + 'static,
@@ -91,7 +106,7 @@ fn open_tunnel_knowing(
     let (dec_tx, decisions) = mpsc::channel();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
-        let mut reporter = VecReporter::default();
+        let mut reporter = R::default();
         install_provider();
         let ca = test_ca();
         let mut cache = crate::leaf_cache::LeafCache::new();
@@ -103,7 +118,7 @@ fn open_tunnel_knowing(
             disable_mitm,
         };
         handle_conn(conn, "web-fetch", &allow, &StdResolve, &mut reporter, &mut mitm);
-        let _ = dec_tx.send(reporter.0);
+        let _ = dec_tx.send(reporter.decisions());
     });
 
     let mut worker = UnixStream::connect(&sock).unwrap();
@@ -117,17 +132,17 @@ fn open_tunnel_knowing(
 
 impl Tunnel {
     /// The handler's decisions, once it has returned.
-    fn decisions(&self) -> Vec<Decision> {
+    pub(super) fn decisions(&self) -> Vec<Decision> {
         self.decisions.recv_timeout(DEADLINE).expect("the handler never returned")
     }
     /// Every byte that reached the origin.
-    fn origin_saw(&self) -> Vec<u8> {
+    pub(super) fn origin_saw(&self) -> Vec<u8> {
         self.origin_saw.recv_timeout(DEADLINE).expect("the origin never finished")
     }
 }
 
 /// Origin that only records, until its peer closes (or resets) the connection.
-fn record_all(mut s: TcpStream) -> Vec<u8> {
+pub(super) fn record_all(mut s: TcpStream) -> Vec<u8> {
     let mut got = Vec::new();
     let _ = s.read_to_end(&mut got);
     got
@@ -378,5 +393,14 @@ fn a_worker_that_goes_away_ends_the_tunnel_while_the_origin_still_sends() {
     t.worker.write_all(b"G").unwrap();
     t.worker.shutdown(std::net::Shutdown::Both).unwrap();
 
-    assert_eq!(t.decisions().len(), 1);
+    // The handler returns (that is the hang this test is for), and says that the
+    // origin's answer did not all arrive (issue 1134).
+    let decisions = t.decisions();
+    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    assert_eq!(decisions[1].verdict, Verdict::Allowed);
+    assert!(
+        decisions[1].reason.starts_with("tunnel_failed: relay response write: "),
+        "{}",
+        decisions[1].reason
+    );
 }

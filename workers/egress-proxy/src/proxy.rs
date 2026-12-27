@@ -9,11 +9,14 @@ use std::time::Duration;
 
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 
-use crate::mitm::relay::{Direction, LeakReport};
-use crate::report::{Decision, Reporter, Verdict};
+use crate::mitm::relay::{stop_for, Direction, Stop};
+use crate::report::{Reporter, Verdict};
 use crate::request_line::parse_connect;
 use crate::scanner::Scanner;
 use kastellan_net_classify::is_denied_range;
+
+mod decisions;
+use decisions::{allowed, blocked, classify_mitm_error, stop_block};
 
 /// DNS seam: real impl resolves via getaddrinfo; tests stub it.
 pub trait Resolve: Send + Sync {
@@ -121,8 +124,13 @@ pub struct MitmCtx<'a> {
 /// then branches: MITM-terminate (TLS ClientHello) or tunnel the bytes as they
 /// are. Both branches scan for the provisioned secrets, and the CONNECT line is
 /// scanned before anything is done with it. Always emits exactly one decision to
-/// `reporter` (after an allow, a leak or a pin mismatch emits an additional block,
-/// and a transport failure may emit an additional allowed-but-failed record).
+/// `reporter`; after an allow, a leak, a scan that cannot run or a pin mismatch
+/// emits an additional block, and a transport failure an additional
+/// allowed-but-failed record (`mitm_failed: …` or `tunnel_failed: …`).
+///
+/// **No byte is relayed that the audit log would not show.** A scan that cannot
+/// run refuses the connection (issue 1133), and so does an allow that could not
+/// be reported (issue 1134).
 pub fn handle_conn(
     mut client: UnixStream,
     worker: &str,
@@ -140,15 +148,14 @@ pub fn handle_conn(
     };
     // Before the parse: from here on the line's text reaches DNS (a suffix entry
     // allows any label) and, allowed or refused, `audit_log`. The block therefore
-    // names no host.
-    if let Some(hit) = Scanner::new(mitm.secret_hashes_path.as_deref()).feed(line.as_bytes()) {
-        let leak = LeakReport {
-            sha256_hex: hit.sha256_hex,
-            offset: hit.offset,
-            direction: Direction::Request,
-        };
-        let mut block = leak_block(worker, "", 0, None, false, leak);
-        block.reason = "credential leak in the CONNECT line".into();
+    // names no host, also when the scan could not run: the line was not scanned.
+    let scan = Scanner::new(mitm.secret_hashes_path.as_deref()).feed(line.as_bytes());
+    if let Some(stop) = stop_for(scan, Direction::Request) {
+        let in_line = matches!(stop, Stop::Leak(_));
+        let mut block = stop_block(worker, "", 0, None, false, stop);
+        if in_line {
+            block.reason = "credential leak in the CONNECT line".into();
+        }
         reporter.report(block);
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
         return;
@@ -174,12 +181,8 @@ pub fn handle_conn(
                 Ok(s) => s,
                 Err(e) => {
                     // Transport failure, not a policy verdict: decision was allowed.
-                    reporter.report(Decision {
-                        worker: worker.into(), host: host.clone(), port,
-                        resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
-                        reason: format!("connect_failed: {e}"), tls_intercepted: false,
-                        leak: None,
-                    });
+                    let reason = format!("connect_failed: {e}");
+                    reporter.report(allowed(worker, &host, port, ip, false, reason));
                     let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
                     return;
                 }
@@ -189,12 +192,8 @@ pub fn handle_conn(
                 // could deliver the 200. Still emit the allowed decision so the
                 // audit trail stays complete (slice #1 always logged an allowed
                 // Dial) — nothing was intercepted, so tls_intercepted is false.
-                reporter.report(Decision {
-                    worker: worker.into(), host: host.clone(), port,
-                    resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
-                    reason: "allowed_but_200_write_failed".into(), tls_intercepted: false,
-                    leak: None,
-                });
+                let reason = "allowed_but_200_write_failed";
+                reporter.report(allowed(worker, &host, port, ip, false, reason));
                 return;
             }
             // Peek the first tunnel byte (non-consuming). The CONNECT round-trip
@@ -208,45 +207,35 @@ pub fn handle_conn(
                 && peek_first_byte(&client)
                     .map(crate::mitm::looks_like_tls)
                     .unwrap_or(false);
+            reporter.report(allowed(worker, &host, port, ip, is_tls, allowed_reason(allow, &host)));
+            // The allow is the only record that this connection existed. If it
+            // could not be handed over, nothing is relayed: dropping both sockets
+            // here closes them (issue 1134).
+            if !reporter.can_report() {
+                return;
+            }
             if is_tls {
                 // MITM branch: the sync `upstream` proved reachability + the 502
                 // path; `intercept` re-dials a tokio stream itself, so close it
                 // now (`let _ =` would not): an origin that serves one connection
                 // at a time would wait on this one and never see the second.
                 drop(upstream);
-                reporter.report(Decision {
-                    worker: worker.into(), host: host.clone(), port,
-                    resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
-                    reason: allowed_reason(allow, &host).into(), tls_intercepted: true,
-                    leak: None,
-                });
                 run_mitm(client, ip, port, &host, mitm, worker, reporter);
             } else {
-                reporter.report(Decision {
-                    worker: worker.into(), host: host.clone(), port,
-                    resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
-                    reason: allowed_reason(allow, &host).into(), tls_intercepted: false,
-                    leak: None,
-                });
                 // Not terminated is not "not scanned" (issue 1124): see `tunnel`.
                 let secrets = mitm.secret_hashes_path.as_deref();
-                if let Some(report) = crate::tunnel::tunnel(client, upstream, secrets) {
-                    reporter.report(leak_block(worker, &host, port, Some(ip), false, report));
+                match crate::tunnel::tunnel(client, upstream, secrets) {
+                    Ok(None) => {} // clean tunnel; the allow decision is out.
+                    Ok(Some(stop)) => {
+                        reporter.report(stop_block(worker, &host, port, Some(ip), false, stop));
+                    }
+                    Err(e) => {
+                        let reason = format!("tunnel_failed: {e}");
+                        reporter.report(allowed(worker, &host, port, ip, false, reason));
+                    }
                 }
             }
         }
-    }
-}
-
-/// Classify an `intercept` error string into the decision it should produce.
-/// A pin mismatch (the verifier's marker) is a security *block*
-/// (`BlockedTlsPin` / `pin_mismatch`); anything else is a transport failure on
-/// an already-allowed CONNECT (`Allowed` / `mitm_failed: …`).
-fn classify_mitm_error(err: &str) -> (Verdict, String) {
-    if err.contains(crate::pins::PIN_MISMATCH_MARKER) {
-        (Verdict::BlockedTlsPin, "pin_mismatch".to_string())
-    } else {
-        (Verdict::Allowed, format!("mitm_failed: {err}"))
     }
 }
 
@@ -268,12 +257,8 @@ fn run_mitm(
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            reporter.report(Decision {
-                worker: worker.into(), host: host.into(), port,
-                resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
-                reason: format!("mitm_runtime_failed: {e}"), tls_intercepted: true,
-                leak: None,
-            });
+            let reason = format!("mitm_runtime_failed: {e}");
+            reporter.report(allowed(worker, host, port, ip, true, reason));
             return;
         }
     };
@@ -296,58 +281,15 @@ fn run_mitm(
     });
     match res {
         Ok(None) => {} // clean tunnel; the allow decision was already emitted.
-        Ok(Some(report)) => {
-            reporter.report(leak_block(worker, host, port, Some(ip), true, report));
+        Ok(Some(stop)) => {
+            reporter.report(stop_block(worker, host, port, Some(ip), true, stop));
         }
         Err(e) => {
             let (verdict, reason) = classify_mitm_error(&e);
-            reporter.report(Decision {
-                worker: worker.into(),
-                host: host.into(),
-                port,
-                resolved_ip: Some(ip.to_string()),
-                verdict,
-                reason,
-                tls_intercepted: true,
-                leak: None,
-            });
+            let mut decision = allowed(worker, host, port, ip, true, reason);
+            decision.verdict = verdict;
+            reporter.report(decision);
         }
-    }
-}
-
-/// The decision for a connection ended because `report`'s secret was seen on it.
-/// One function for both relays, so the audit row reads the same whether or not
-/// the TLS was terminated here (`tls_intercepted` says which).
-fn leak_block(
-    worker: &str,
-    host: &str,
-    port: u16,
-    ip: Option<IpAddr>,
-    tls_intercepted: bool,
-    report: LeakReport,
-) -> Decision {
-    let direction = report.direction.as_str();
-    Decision {
-        worker: worker.into(),
-        host: host.into(),
-        port,
-        resolved_ip: ip.map(|ip| ip.to_string()),
-        verdict: Verdict::BlockedCredentialLeak,
-        reason: format!("credential leak in {direction}"),
-        tls_intercepted,
-        leak: Some(crate::report::LeakDecision {
-            sha256: report.sha256_hex,
-            offset: report.offset,
-            direction: direction.to_string(),
-        }),
-    }
-}
-
-fn blocked(worker: &str, host: &str, port: u16, verdict: Verdict, reason: &str) -> Decision {
-    Decision {
-        worker: worker.into(), host: host.into(), port,
-        resolved_ip: None, verdict, reason: reason.into(), tls_intercepted: false,
-        leak: None,
     }
 }
 

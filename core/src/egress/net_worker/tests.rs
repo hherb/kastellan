@@ -245,7 +245,7 @@ fn provision_writes_secret_hashes_into_scratch() {
     let fps = vec![fingerprint_value(b"a-spawn-time-secret").unwrap()];
     provision_secret_hashes(dir.path(), &fps).expect("write");
     let s = std::fs::read_to_string(dir.path().join("secret_hashes.json")).unwrap();
-    assert_eq!(parse_hashes(&s), fps);
+    assert_eq!(parse_hashes(&s), Ok(fps));
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn provision_empty_writes_empty_list() {
     let dir = tempfile::tempdir().expect("scratch");
     provision_secret_hashes(dir.path(), &[]).expect("write");
     let s = std::fs::read_to_string(dir.path().join("secret_hashes.json")).unwrap();
-    assert!(parse_hashes(&s).is_empty());
+    assert_eq!(parse_hashes(&s), Ok(Vec::new()));
 }
 
 /// A backend that records each spawn attempt and then refuses. Lets a test

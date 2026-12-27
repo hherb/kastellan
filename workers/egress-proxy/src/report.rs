@@ -20,6 +20,11 @@ pub enum Verdict {
     /// SPKI pin for this host (slice #4). The connection is refused — a possible
     /// MITM of kastellan's own egress.
     BlockedTlsPin,
+    /// The leak scan could not run on this connection: the host's fingerprint
+    /// file is there and cannot be used (issue 1133). The connection is refused,
+    /// or ended if it was open. Read as "nothing to look for", such a file let a
+    /// secret out under a row that said `allowed` / `ok`.
+    BlockedScanUnavailable,
 }
 
 /// Leak detail attached to a [`Verdict::BlockedCredentialLeak`] decision. Carries
@@ -69,17 +74,43 @@ impl Decision {
 /// Sink for decisions. Production = stdout writer; tests = a Vec collector.
 pub trait Reporter {
     fn report(&mut self, decision: Decision);
+
+    /// False once a decision could not be handed over. From then on nothing this
+    /// proxy does reaches `audit_log`, so it must do nothing more: `handle_conn`
+    /// relays no byte of a connection whose allow was lost, and `main` stops
+    /// serving (issue 1134). Deliberately without a default, so that a new
+    /// reporter has to say what "lost" means for it.
+    fn can_report(&self) -> bool;
 }
 
 /// Writes one JSON line per decision to the provided writer (stdout in prod).
 pub struct LineReporter<W: std::io::Write> {
-    pub out: W,
+    out: W,
+    /// Set by the first write that failed, and never cleared: the core has
+    /// stopped reading (it does after a line it cannot accept), or is gone.
+    lost: bool,
+}
+
+impl<W: std::io::Write> LineReporter<W> {
+    pub fn new(out: W) -> Self {
+        LineReporter { out, lost: false }
+    }
 }
 
 impl<W: std::io::Write> Reporter for LineReporter<W> {
     fn report(&mut self, decision: Decision) {
-        // Best-effort: a broken stdout pipe must not crash the proxy mid-tunnel.
-        let _ = writeln!(self.out, "{}", decision.to_line());
+        // A failed write must not crash the proxy in the middle of a connection;
+        // it is remembered instead, and acted on by the caller (`can_report`).
+        // The flush matters when `out` buffers: an error must show here, not at
+        // some later line.
+        let written = writeln!(self.out, "{}", decision.to_line()).and_then(|()| self.out.flush());
+        if written.is_err() {
+            self.lost = true;
+        }
+    }
+
+    fn can_report(&self) -> bool {
+        !self.lost
     }
 }
 
@@ -119,13 +150,66 @@ mod tests {
         };
         assert!(mk(Verdict::BlockedAllowlist).to_line().contains("\"blocked_allowlist\""));
         assert!(mk(Verdict::BlockedSsrf).to_line().contains("\"blocked_ssrf\""));
+        // The core maps this word to `egress.blocked.scan_unavailable`
+        // (`core::egress::audit`); a line it does not know is not recorded.
+        assert!(mk(Verdict::BlockedScanUnavailable)
+            .to_line()
+            .contains("\"blocked_scan_unavailable\""));
+    }
+
+    /// A pipe whose reader is gone.
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Takes every byte and fails to pass them on, as a buffer over a closed pipe.
+    struct FailsOnFlush;
+    impl std::io::Write for FailsOnFlush {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    fn any_decision() -> Decision {
+        Decision {
+            worker: "w".into(), host: "h".into(), port: 1,
+            resolved_ip: None, verdict: Verdict::Allowed, reason: "ok".into(),
+            tls_intercepted: false, leak: None,
+        }
+    }
+
+    #[test]
+    fn a_reporter_that_wrote_its_line_can_report() {
+        let mut r = LineReporter::new(Vec::new());
+        assert!(r.can_report(), "before the first line");
+        r.report(any_decision());
+        assert!(r.can_report());
+    }
+
+    #[test]
+    fn a_decision_that_could_not_be_written_is_remembered() {
+        let mut r = LineReporter::new(Closed);
+        r.report(any_decision());
+        assert!(!r.can_report(), "a failed write");
+        let mut r = LineReporter::new(FailsOnFlush);
+        r.report(any_decision());
+        assert!(!r.can_report(), "a failed flush");
     }
 
     #[test]
     fn vec_reporter_collects() {
         let mut buf = Vec::new();
         {
-            let mut r = LineReporter { out: &mut buf };
+            let mut r = LineReporter::new(&mut buf);
             r.report(Decision {
                 worker: "w".into(), host: "h".into(), port: 1,
                 resolved_ip: None, verdict: Verdict::Allowed, reason: "ok".into(),

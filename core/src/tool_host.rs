@@ -99,7 +99,9 @@ pub enum ToolHostError {
     SecretRedemptionFailed(#[from] crate::secrets::SubstituteError),
 
     /// Egress slice #3b (#268). Dispatch-time leak-scanner provisioning failed
-    /// for a secret-bearing force-routed net worker. Fail-CLOSED: the worker is
+    /// for a secret-bearing force-routed net worker: the sidecar's fingerprint
+    /// file could not be read back or written, or a secret reference was gone
+    /// from the vault (issue 1135). Fail-CLOSED: the worker is
     /// never called, so a scannable secret can never reach a net worker the
     /// scanner cannot watch. The fail-closed audit row was already emitted before this
     /// error. Scheduler treats it like POLICY_DENIED (fail fast, no retry).
@@ -398,14 +400,16 @@ pub async fn dispatch_with_sink(
     // ── Egress slice #3b (#268): dispatch-time leak-scanner provisioning. ──
     //
     // If this worker has an egress sidecar (a force-routed net worker) and the
-    // call carries scannable secret refs, write each secret's value-fingerprint
+    // call carries secret refs, write each scannable secret's value-fingerprint
     // into the sidecar's `secret_hashes.json` BEFORE `worker.call` triggers any
     // egress, so the proxy's scanner can catch exfiltration.
     // `compute_provision` runs synchronously, releasing the `worker.egress`
-    // borrow before `worker.call`; `emit_provision` writes the audit rows and,
-    // on a write failure, returns Err — fail CLOSED (D1): a scannable secret never reaches
-    // a net worker the scanner cannot watch. No-op for non-net workers
-    // (`egress == None`) and for calls with no scannable secrets.
+    // borrow before `worker.call`; `emit_provision` writes the audit rows and
+    // returns Err — fail CLOSED (D1) — when the file cannot be read back or
+    // written, or when the vault no longer holds one of the refs (issue 1135):
+    // a scannable secret never reaches a net worker the scanner cannot watch.
+    // A secret of a length no scan looks for goes ahead and leaves a row. No-op
+    // for non-net workers (`egress == None`) and for calls with no secret refs.
     let provision =
         egress_provision::compute_provision(worker.egress.as_ref(), &req_for_audit, vault);
     egress_provision::emit_provision(sink, tool, provision).await?;

@@ -27,8 +27,7 @@ fn provisioned_file_round_trips_through_the_proxy_parser() {
     let body = std::fs::read_to_string(&path).expect("read provisioned file");
 
     // The proxy's parser recovers the exact fingerprints core wrote.
-    let recovered = parse_hashes(&body);
-    assert_eq!(recovered, fps);
+    assert_eq!(parse_hashes(&body), Ok(fps));
 }
 
 #[test]
@@ -36,7 +35,7 @@ fn empty_provisioning_is_safe_no_scanning() {
     let dir = tempfile::tempdir().expect("scratch");
     write_secret_hashes(dir.path(), &[]).expect("provision empty");
     let body = std::fs::read_to_string(dir.path().join(SECRET_HASHES_FILE_NAME)).unwrap();
-    assert!(parse_hashes(&body).is_empty(), "empty file => proxy scans nothing");
+    assert_eq!(parse_hashes(&body), Ok(Vec::new()), "empty file => proxy scans nothing");
 }
 
 /// The dispatch-time append (`merge_secret_hashes`, #268) accumulates the union
@@ -61,7 +60,7 @@ fn dispatch_append_union_round_trips_through_proxy_parser() {
 
     // The proxy reads the file with the same parser it uses per-connection.
     let s = std::fs::read_to_string(dir.path().join(SECRET_HASHES_FILE_NAME)).unwrap();
-    let got = parse_hashes(&s);
+    let got = parse_hashes(&s).expect("the proxy's parser reads what the core wrote");
     assert_eq!(got.len(), 2);
     assert!(got.contains(&a) && got.contains(&b));
 }

@@ -279,3 +279,42 @@ fn value_fingerprint_none_for_absent_or_short() {
     _test_insert(&vault, r.clone(), b"short".to_vec());
     assert!(vault.value_fingerprint(&r).is_none());
 }
+
+/// Issue 1135: the two reasons for "no fingerprint" call for opposite things
+/// (audit and go on; refuse), so they must not read the same.
+#[test]
+fn fingerprint_outcome_tells_a_value_no_scan_looks_for_from_one_that_is_gone() {
+    use kastellan_leak_scan::{MAX_SECRET_LEN, MIN_SECRET_LEN};
+    let vault = Vault::with_ttl(Duration::from_secs(60));
+    let at = |tail: &str| SecretRef::from_raw(format!("secret://{tail}"));
+
+    // Held, at each edge of the scannable range.
+    for (tail, len, scannable) in [
+        ("00000001", MIN_SECRET_LEN - 1, false),
+        ("00000002", MIN_SECRET_LEN, true),
+        ("00000003", MAX_SECRET_LEN, true),
+        ("00000004", MAX_SECRET_LEN + 1, false),
+    ] {
+        _test_insert(&vault, at(tail), vec![b'x'; len]);
+        let got = vault.fingerprint_outcome(&at(tail));
+        match scannable {
+            true => assert!(matches!(got, ValueFingerprint::Scannable(ref fp) if fp.len == len)),
+            false => assert_eq!(got, ValueFingerprint::Unscannable, "length {len}"),
+        }
+    }
+
+    // Never there.
+    assert_eq!(vault.fingerprint_outcome(&at("ffffffff")), ValueFingerprint::Gone);
+}
+
+#[test]
+fn fingerprint_outcome_is_gone_for_an_expired_ref_whatever_its_length() {
+    // Expired on arrival, and not yet dropped by a `redeem`.
+    let vault = Vault::with_ttl(Duration::ZERO);
+    for (tail, value) in [("0000000a", &b"an-ordinary-scannable-secret"[..]), ("0000000b", b"short")] {
+        let r = SecretRef::from_raw(format!("secret://{tail}"));
+        _test_insert(&vault, r.clone(), value.to_vec());
+        assert_eq!(vault.fingerprint_outcome(&r), ValueFingerprint::Gone);
+        assert!(vault.value_fingerprint(&r).is_none());
+    }
+}

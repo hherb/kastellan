@@ -23,7 +23,7 @@ use tokio::net::{TcpStream, UnixStream};
 
 use crate::ca::CaMaterial;
 use crate::leaf_cache::LeafCache;
-use crate::mitm::relay::{scan_relay, LeakReport};
+use crate::mitm::relay::{scan_relay, Stop};
 
 /// Bound on the re-origination TCP connect so an origin that becomes unreachable
 /// between the sync reachability check and this async re-dial cannot pin the MITM
@@ -59,7 +59,7 @@ pub async fn intercept(
     leaf_cache: &mut LeafCache,
     upstream_tls: Arc<rustls::ClientConfig>,
     secrets: Option<&Path>,
-) -> Result<Option<LeakReport>, String> {
+) -> Result<Option<Stop>, String> {
     // 1. Server-side: present a leaf for `host`, handshake with the worker.
     let server_cfg = leaf_cache.get_or_issue(ca, host)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);

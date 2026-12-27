@@ -20,6 +20,9 @@ use kastellan_tests_common::{
     workspace_target_binary,
 };
 
+#[path = "egress_proxy_e2e/fail_closed.rs"]
+mod fail_closed;
+
 /// Locate the built proxy binary; `[SKIP]` if absent.
 fn proxy_binary_or_skip() -> Option<std::path::PathBuf> {
     let p = workspace_target_binary("kastellan-worker-egress-proxy");
@@ -94,7 +97,7 @@ fn allowed_literal_origin_round_trips_and_blocks_off_allowlist() {
     let reader = BufReader::new(stdout);
     let mut actions = Vec::new();
     for line in reader.lines().map_while(Result::ok) {
-        if let Some(row) = decision_to_audit(&line) {
+        if let Ok(row) = decision_to_audit(&line) {
             actions.push(row.action);
         }
         if actions.len() >= 2 {

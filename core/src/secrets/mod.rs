@@ -28,7 +28,7 @@ pub use collect::collect_refs_in_params;
 pub use substitute::{
     substitute_refs_in_params, MissingReason, RedeemFromVault, RedemptionEvent, SubstituteError,
 };
-pub use vault::{RedeemResult, SecretRef, Vault, VaultError};
+pub use vault::{RedeemResult, SecretRef, ValueFingerprint, Vault, VaultError};
 
 use std::time::Duration;
 

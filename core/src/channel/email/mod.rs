@@ -211,8 +211,9 @@ fn email_backoff() -> RestartBackoff {
 /// credential-leak scanner, not coverage by it: this persistent-transport
 /// path (unlike `egress::net_worker`'s per-tool-call one) provisions no
 /// `secret_fingerprints`, so no `secret_hashes.json` ever lands in this
-/// sidecar's scratch dir and the proxy's `Scanner` finds none — it
-/// fails OPEN (scans nothing), not closed. With no anchor configured the
+/// sidecar's scratch dir. A file that is not there means "nothing
+/// provisioned" to the proxy's `Scanner`, so it scans for nothing here (a file
+/// that is there and unusable would refuse the connection). With no anchor configured the
 /// upstream leg is plain webpki, the same posture every other force-routed
 /// tool worker already has; the posture itself is never conditional on the
 /// anchor being present.
@@ -315,8 +316,8 @@ pub fn spawn_email_worker(
                 // precondition for the #3b credential-leak scanner, not
                 // coverage by it — this persistent-transport path provisions
                 // no secret_fingerprints (only net_worker.rs's per-tool-call
-                // path does), so the proxy finds no secret_hashes.json here
-                // and the proxy's Scanner fails OPEN (scans nothing). With no
+                // path does), so the proxy finds no secret_hashes.json here,
+                // which means "nothing provisioned": it scans for nothing. With no
                 // anchor the upstream leg is plain webpki — the same posture
                 // every force-routed tool worker has.
                 mitm: Mitm::Intercept {
