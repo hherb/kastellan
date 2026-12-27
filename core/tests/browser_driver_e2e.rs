@@ -10,8 +10,14 @@
 //! The allowlist/route-handler logic is covered hermetically by the Python unit
 //! tests (`workers/browser-driver/tests/test_render_drive.py`).
 //!
-//! `[SKIP]`s cleanly when PG, the supervisor, the venv shim, or a working
-//! sandbox is missing.
+//! `[SKIP]`s cleanly when PG, the supervisor, the venv shim, the egress-proxy
+//! binary (forced tests), or a working sandbox is missing. Each is asked
+//! through a REQUIRE knob, so a run with `--ignored` and the Postgres and
+//! sandbox knobs set fails instead: `bash scripts/run-e2e-gate.sh browser` is
+//! that run. A missing venv shim answers to the sandbox knob, like a worker
+//! binary that was not built, because it is the program this suite spawns
+//! under the sandbox. (Until issue 718 the shim's `[SKIP]` was written by hand
+//! and a missing proxy binary returned without a word, so neither could fail.)
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -25,9 +31,11 @@ use kastellan_core::egress::spawn::Mitm;
 use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{build_program_and_args, dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::browser_driver::{browser_driver_entry, BrowserDriverEnv};
+use kastellan_tests_common::sandbox::SANDBOX_KNOB;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    backend, bring_up_pg_cluster, egress_proxy_bin_or_skip, pg_bin_dir_or_skip,
+    skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary,
+    PgCluster,
 };
 
 /// Resolve the venv shim the way the host manifest does: the
@@ -35,24 +43,34 @@ use kastellan_tests_common::{
 /// `$HOME/.local/share/kastellan/workers/browser-driver/.venv` (never
 /// `KASTELLAN_DATA_DIR`, which names the Postgres cluster, #976). Returns the
 /// resolved `BrowserDriverEnv`, or `None` (with a `[SKIP]` line) if the shim
-/// isn't staged — run `scripts/workers/browser-driver/install.sh` first.
+/// isn't staged — run `scripts/workers/browser-driver/install.sh` first. Under
+/// `KASTELLAN_SANDBOX_REQUIRE_E2E` a missing shim is a failure: it is the
+/// program the sandboxed worker runs, so it is asked like a worker binary.
 fn resolve_browser_env() -> Option<BrowserDriverEnv> {
-    let venv_dir = std::env::var("KASTELLAN_BROWSER_DRIVER_VENV_DIR")
-        .map(PathBuf::from)
-        .or_else(|_| {
-            std::env::var("HOME").map(|h| {
-                kastellan_core::install::plan::assets_dir_for(Path::new(&h))
-                    .join("workers/browser-driver/.venv")
-            })
+    let located = std::env::var("KASTELLAN_BROWSER_DRIVER_VENV_DIR").map(PathBuf::from).or_else(|_| {
+        std::env::var("HOME").map(|h| {
+            kastellan_core::install::plan::assets_dir_for(Path::new(&h))
+                .join("workers/browser-driver/.venv")
         })
-        .ok()?;
+    });
+    // Neither variable set: this used to return `None` without a word, so the
+    // test passed having printed nothing at all.
+    let Ok(venv_dir) = located else {
+        return SANDBOX_KNOB.report_unmet(
+            SANDBOX_KNOB.action(),
+            "neither KASTELLAN_BROWSER_DRIVER_VENV_DIR nor HOME is set, so the browser-driver \
+             venv cannot be located",
+        );
+    };
     let script_path = venv_dir.join("bin").join("kastellan-worker-browser-driver");
     if !script_path.exists() {
-        eprintln!(
-            "\n[SKIP] browser-driver venv shim not found at {} — run scripts/workers/browser-driver/install.sh\n",
-            script_path.display()
+        return SANDBOX_KNOB.report_unmet(
+            SANDBOX_KNOB.action(),
+            &format!(
+                "browser-driver venv shim not found at {} — run scripts/workers/browser-driver/install.sh",
+                script_path.display()
+            ),
         );
-        return None;
     }
     // Bind the real interpreter prefix when the venv's python lives outside the
     // venv (pyenv/uv). This used to hand-roll the cascade; it now calls the
@@ -213,12 +231,6 @@ async fn render_in_jail(
         );
     }
     result
-}
-
-/// Locate the built proxy binary; `[SKIP]` if absent (mirrors `egress_proxy_e2e`).
-fn proxy_binary_or_skip() -> Option<PathBuf> {
-    let p = workspace_target_binary("kastellan-worker-egress-proxy");
-    p.exists().then_some(p)
 }
 
 /// Create a short `/tmp`-based scratch root and return it. Short on purpose:
@@ -459,7 +471,7 @@ fn forced_render_of_loopback_page_through_sidecar() {
         Some(e) => e,
         None => return,
     };
-    let Some(proxy) = proxy_binary_or_skip() else {
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
     let scratch_root = short_scratch_root(&format!("bd-fr-{}", unique_suffix()));
@@ -507,7 +519,7 @@ fn forced_off_allowlist_fails_closed_at_sidecar() {
         Some(e) => e,
         None => return,
     };
-    let Some(proxy) = proxy_binary_or_skip() else {
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
     let scratch_root = short_scratch_root(&format!("bd-fr-deny-{}", unique_suffix()));

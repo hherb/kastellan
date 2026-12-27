@@ -306,3 +306,49 @@ fn an_unterminated_string_literal_is_reported() {
         "an escaped quote does not close the literal"
     );
 }
+
+/// A `'"'` char literal is not the start of a string (issue 718).
+///
+/// The scanner took it for one, so everything after it read as a string: no
+/// helper call and no print macro below it was seen. Ten files of the workspace
+/// hold one (`trim_matches('"')` is the usual shape), which did not matter
+/// while the scan read `core/tests` only and matters for a census of the tree.
+#[test]
+fn a_quote_char_literal_does_not_open_a_string() {
+    assert!(!ends_inside_string_literal("let q = s.trim_matches('\"');\n"));
+    assert!(!ends_inside_string_literal("let q = '\\\"';\n"), "the escaped spelling too");
+    // Other char literals are left alone, and so is a lifetime.
+    assert!(!ends_inside_string_literal("fn f<'a>(x: &'a str, c: char) -> bool { c == '\\'' }\n"));
+
+    // What matters: the code after it is read again.
+    let src = "fn t() {\n    let q = '\"';\n    eprintln!(\"[SKIP] by hand\");\n    \
+               if skip_if_no_supervisor() {\n        return;\n    }\n}\n";
+    let found = bypassed_gates(src);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!((found[0].line, &found[0].kind), (3, &GateKind::HandWrittenSkip));
+    assert_eq!(found[1].kind, GateKind::Helper("skip_if_no_supervisor".to_string()));
+}
+
+/// A raw string ends at its own closing quote and hashes, not at the first
+/// `"` inside it, and a backslash in it escapes nothing (issue 718).
+#[test]
+fn a_raw_string_is_read_to_its_own_end() {
+    assert!(!ends_inside_string_literal("let j = r#\"{\"a\": \"b\"}\"#;\n"));
+    assert!(!ends_inside_string_literal("let j = r##\"a \"# b\"##;\n"), "fewer hashes do not close it");
+    assert!(!ends_inside_string_literal("let p = r\"C:\\dir\\\";\n"), "a backslash is a plain character");
+    assert!(!ends_inside_string_literal("let b = br#\"bytes \"quoted\"\"#;\n"), "a raw byte string too");
+    assert!(ends_inside_string_literal("let j = r#\"closed by a bare quote\";\n"), "the hashes must follow");
+    // A raw identifier is not a raw string.
+    assert!(!ends_inside_string_literal("let r#type = 1;\n"));
+
+    // Over several lines, with quotes inside; the helper named inside it is
+    // text, the one called after it is code.
+    let src = "fn t() {\n    let j = r#\"{\n        \"k\": \"skip_if_no_supervisor\"\n    }\"#;\n    \
+               if skip_if_sandbox_unavailable() {\n        return;\n    }\n}\n";
+    let found = bypassed_gates(src);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].line, &found[0].kind),
+        (5, &GateKind::Helper("skip_if_sandbox_unavailable".to_string()))
+    );
+}

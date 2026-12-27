@@ -178,8 +178,11 @@ bash scripts/run-e2e-gate.sh guard-tier      # run one profile as evidence
 The profiles today are `guard-tier`, `pg`, `pg-lib` (core's Postgres-backed
 unit tests, the notebook loop among them), `gliner`, `microvm` (Linux),
 `worker-report`, `mail-live` (run it as `scripts/mail/live-shape-gate.sh`,
-which finds the credentials first), `launchd` (macOS) and `container`
-(macOS). Run the script with `bash`, not `zsh`. It sets the profile's knobs,
+which finds the credentials first), `launchd` (macOS), `container`
+(macOS), `egress` (the suites that prove a worker's traffic leaves through
+the egress proxy) and `browser` (the browser-driver worker with a real
+Chromium; it needs `scripts/workers/browser-driver/install.sh` to have run).
+Run the script with `bash`, not `zsh`. It sets the profile's knobs,
 keeps the **whole** log under `~/.local/state/kastellan/gate-logs/`, and then
 checks, among other things:
 

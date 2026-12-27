@@ -38,6 +38,11 @@
 //! must appear in [`REQUIRE_AWARE`] — so a third preflight cannot be written
 //! without landing on both rosters.
 
+mod lexer;
+
+pub(crate) use lexer::ends_inside_string_literal;
+use lexer::strip_strings_and_comments;
+
 /// The preflight entry points a micro-VM suite gates on.
 ///
 /// One per backend. `skip_if_no_microvm` is Firecracker (Linux);
@@ -207,7 +212,9 @@ impl std::fmt::Display for GateKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GateKind::Helper(name) => write!(f, "{name}"),
-            GateKind::HandWrittenSkip => write!(f, "hand-written [SKIP]"),
+            // `write_str`, not `write!`: this very line would otherwise be a
+            // `[SKIP]` in a print macro, and `skip_census` would count it.
+            GateKind::HandWrittenSkip => f.write_str("hand-written [SKIP]"),
         }
     }
 }
@@ -320,66 +327,6 @@ pub(crate) fn is_skip_shaped(name: &str) -> bool {
         return false;
     }
     name.starts_with("skip_if_") || name.ends_with("_or_skip") || name == "skip_line"
-}
-
-/// Pure: blank out string-literal contents and comment tails, line by line,
-/// so the two rules read code rather than prose.
-///
-/// Rule 1 must not match a helper named inside an assertion message; rule 2
-/// must not count a parenthesis inside the very message it is reading. String
-/// state carries **across** lines, because a Rust literal continued with a
-/// trailing `\` spans them — which is exactly the shape rustfmt produces for a
-/// long `[SKIP]` message.
-///
-/// Block comments (`/* … */`) and `"`-bearing char literals are not handled.
-/// Neither occurs in this tree's test sources; the second would be a *silent*
-/// hole rather than a loud one, which is why
-/// [`ends_inside_string_literal`] exists and `call_site_tests` asserts it.
-fn strip_strings_and_comments(lines: &[&str]) -> (Vec<String>, bool) {
-    let mut out = Vec::with_capacity(lines.len());
-    let mut in_string = false;
-
-    for line in lines {
-        let mut kept = String::with_capacity(line.len());
-        let mut chars = line.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if in_string {
-                // An escape consumes the next char — including the `"` that
-                // would otherwise look like the end of the literal, and the
-                // line-continuation at end of line.
-                if ch == '\\' {
-                    chars.next();
-                    continue;
-                }
-                if ch == '"' {
-                    in_string = false;
-                }
-                continue;
-            }
-            match ch {
-                '"' => in_string = true,
-                '/' if chars.peek() == Some(&'/') => break,
-                _ => kept.push(ch),
-            }
-        }
-        out.push(kept);
-    }
-    (out, in_string)
-}
-
-/// Pure: does `src` leave [`strip_strings_and_comments`] mid-literal?
-///
-/// String state carries across lines, so a construct this scanner does not
-/// model — a `'"'` char literal, a `r#"…"#` raw string — blanks everything
-/// after it, and rule 1 then silently sees an empty file. That is the exact
-/// failure this guard exists to refuse, so `call_site_tests` asserts it for
-/// every real source it scans and names the file that broke.
-///
-/// Neither construct occurs in the tree's test sources today; this is here so
-/// that if one arrives, it arrives loudly.
-pub(crate) fn ends_inside_string_literal(src: &str) -> bool {
-    let lines: Vec<&str> = src.lines().collect();
-    strip_strings_and_comments(&lines).1
 }
 
 /// Pure: the identifiers on a stripped code line.

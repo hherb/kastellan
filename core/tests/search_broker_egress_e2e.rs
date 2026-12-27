@@ -25,8 +25,12 @@
 //!   the real wire. Needs a live SearxNG (e.g. on `127.0.0.1:8888`). Run with
 //!   `--ignored` after standing one up.
 //!
-//! `[SKIP]`s cleanly (never fails) when PG, the supervisor, either worker binary,
-//! or a working sandbox is missing — same posture as the sibling e2es.
+//! The live test `[SKIP]`s cleanly when PG, the supervisor, either worker
+//! binary, or a working sandbox is missing — same posture as the sibling e2es:
+//! each is asked through a helper that reads its REQUIRE knob, so a run with
+//! `--ignored` and the Postgres and sandbox knobs set fails instead. No gate
+//! profile selects this suite (its one sandboxed test needs a live SearxNG);
+//! `gate_script_tests::egress` holds its sources to that rule all the same.
 //!
 //! **The DGX force-routing gate:** on the production DGX daemon
 //! (`KASTELLAN_EGRESS_FORCE_ROUTING=1`) the worker is *also* force-routed, so its
@@ -47,8 +51,8 @@ use kastellan_core::worker_lifecycle::force_route::rewrite_policy_for_broker;
 use kastellan_core::workers::web_search::web_search_broker_entry;
 use kastellan_sandbox::Net;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    backend, bring_up_pg_cluster, built_binary_or_skip, pg_bin_dir_or_skip,
+    skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix, PgCluster,
 };
 
 /// SearxNG search endpoint the broker forwards to. Loopback http is accepted by
@@ -130,16 +134,8 @@ fn ready_or_skip(searx_endpoint: &str) -> Option<TestEnv> {
         return None;
     }
     let bin_dir = pg_bin_dir_or_skip()?;
-    let worker_path = workspace_target_binary("kastellan-worker-web-search");
-    if !worker_path.exists() {
-        eprintln!("\n[SKIP] web-search worker binary not built; run cargo build --workspace\n");
-        return None;
-    }
-    let broker_path = workspace_target_binary("kastellan-worker-search-broker");
-    if !broker_path.exists() {
-        eprintln!("\n[SKIP] search-broker binary not built; run cargo build --workspace\n");
-        return None;
-    }
+    let worker_path = built_binary_or_skip("kastellan-worker-web-search")?;
+    let broker_path = built_binary_or_skip("kastellan-worker-search-broker")?;
 
     let suffix = unique_suffix();
     let cluster = bring_up_pg_cluster(

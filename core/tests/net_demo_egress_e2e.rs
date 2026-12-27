@@ -4,8 +4,11 @@
 //! sidecar to a loopback self-signed TLS origin. Proves end-to-end TLS through the
 //! tunnel, many-calls-one-boot, and net.crash → 1:1 sidecar+worker respawn.
 //!
-//! Skip-as-pass if the net-demo / egress-proxy binaries are not built or the
-//! default OS sandbox is unavailable.
+//! `[SKIP]`s cleanly when the default OS sandbox is unavailable or the net-demo
+//! or egress-proxy binary is not built. Under `KASTELLAN_SANDBOX_REQUIRE_E2E`
+//! each of those is a failure, which is what `bash scripts/run-e2e-gate.sh
+//! egress` demands (issue 718: the three used to be `[SKIP]` lines written
+//! here by hand, which no knob could turn into a failure).
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::PathBuf;
@@ -16,20 +19,9 @@ use kastellan_core::egress::persistent_net::{spawn_net_transport, NetTransportSp
 use kastellan_core::egress::spawn::Mitm;
 use kastellan_core::worker_lifecycle::{PersistentFactory, PersistentTransport, PersistentWorker};
 use kastellan_sandbox::{Net, Profile, SandboxBackends, SandboxPolicy};
-
-/// Locate a built worker binary under the workspace target dir; `None` → skip.
-fn target_bin(name: &str) -> Option<PathBuf> {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.parent().unwrap().join("target"));
-    let bin = target.join("debug").join(name);
-    if bin.exists() {
-        Some(bin)
-    } else {
-        None
-    }
-}
+use kastellan_tests_common::{
+    built_binary_or_skip, egress_proxy_bin_or_skip, skip_if_sandbox_unavailable,
+};
 
 /// Loopback self-signed rustls TLS origin — the server-spawn is shared with the
 /// Firecracker e2e via [`kastellan_tests_common::tls_origin`] (#390); this module
@@ -72,36 +64,18 @@ fn short_scratch_root() -> PathBuf {
 
 #[test]
 fn net_demo_tls_probe_survives_respawn_under_default_backend() {
-    let net_demo = match target_bin("kastellan-worker-net-demo") {
-        Some(b) => b,
-        None => {
-            eprintln!("[SKIP] net-demo not built; run `cargo build -p kastellan-worker-net-demo`");
-            return;
-        }
-    };
-    let proxy_bin = match target_bin("kastellan-worker-egress-proxy") {
-        Some(b) => b,
-        None => {
-            eprintln!("[SKIP] egress-proxy not built; run `cargo build -p kastellan-worker-egress-proxy`");
-            return;
-        }
-    };
-    #[cfg(target_os = "linux")]
-    {
-        use kastellan_sandbox::linux_bwrap::LinuxBwrap;
-        if let Err(e) = LinuxBwrap::probe() {
-            eprintln!("[SKIP] bwrap probe failed: {e}");
-            return;
-        }
+    // The three preconditions, each through a helper that reads the sandbox
+    // knob: the per-OS backend's probe (bwrap or Seatbelt), then the two
+    // binaries this test spawns under it.
+    if skip_if_sandbox_unavailable() {
+        return;
     }
-    #[cfg(target_os = "macos")]
-    {
-        use kastellan_sandbox::macos_seatbelt::MacosSeatbelt;
-        if let Err(e) = MacosSeatbelt::probe() {
-            eprintln!("[SKIP] sandbox-exec probe failed: {e}");
-            return;
-        }
-    }
+    let Some(net_demo) = built_binary_or_skip("kastellan-worker-net-demo") else {
+        return;
+    };
+    let Some(proxy_bin) = egress_proxy_bin_or_skip() else {
+        return;
+    };
 
     // Loopback self-signed origin; its cert becomes the worker's extra_ca. The
     // proxy dials 127.0.0.1:<port>, so the operator allowlist carries that
