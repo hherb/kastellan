@@ -43,6 +43,9 @@ pub struct RollingMatcher {
     cap: usize,
     /// Total bytes fed so far. The most recent byte sits at absolute index `fed-1`.
     fed: u64,
+    /// Absolute index of the first byte this pattern set was fed: 0, or later
+    /// after [`Self::replace_patterns`]. No window starts before it.
+    first: u64,
 }
 
 impl RollingMatcher {
@@ -76,11 +79,34 @@ impl RollingMatcher {
             ring: vec![0u8; cap],
             cap,
             fed: 0,
+            first: 0,
         }
     }
 
-    /// True when there is nothing to scan for — the caller skips the scanning
-    /// relay entirely and uses the plain copy.
+    /// Scan for `patterns` from here on, in the middle of a stream. Offsets go on
+    /// counting from the start of the stream, and the bytes this matcher still
+    /// holds are scanned again, so a secret that both sets contain is found even
+    /// when it straddles this call. Returns a hit among those held bytes.
+    pub fn replace_patterns(&mut self, patterns: Vec<SecretFingerprint>) -> Option<LeakHit> {
+        // Without patterns nothing was stored (see `feed`).
+        let held = if self.is_empty() {
+            0
+        } else {
+            (self.fed - self.first).min(self.cap as u64)
+        };
+        let tail = match held {
+            0 => Vec::new(),
+            n => read_window(&self.ring, self.cap, self.fed - 1, n as usize),
+        };
+        let mut next = Self::new(patterns);
+        next.first = self.fed - held;
+        next.fed = next.first;
+        let hit = next.feed(&tail);
+        *self = next;
+        hit
+    }
+
+    /// True when there is nothing to scan for.
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
@@ -97,7 +123,7 @@ impl RollingMatcher {
             // Update each length group now that byte `i` has been stored.
             for g in &mut self.groups {
                 let l = g.len as u64;
-                if i + 1 < l {
+                if i + 1 - self.first < l {
                     continue; // window not yet full
                 }
                 if !g.primed {
@@ -223,6 +249,44 @@ mod tests {
         let mut m = RollingMatcher::new(vec![]);
         assert!(m.is_empty());
         assert!(m.feed(b"anything at all including secrets").is_none());
+    }
+
+    #[test]
+    fn replaced_patterns_go_on_where_the_stream_is() {
+        let (old, new) = (b"old-secret-value".as_slice(), b"new-and-longer-secret".as_slice());
+        // From nothing: offsets still count the bytes that went by unscanned.
+        let mut m = RollingMatcher::new(vec![]);
+        assert!(m.feed(b"0123456789").is_none());
+        assert!(m.replace_patterns(vec![fp(old)]).is_none());
+        assert_eq!(m.feed(old).expect("hit").offset, 10);
+
+        // From a set that stays: a secret cut in two by the call is found, also
+        // when the ring has wrapped, and when there are two calls inside it.
+        let mut m = RollingMatcher::new(vec![fp(old)]);
+        assert!(m.feed(&[b'x'; 100]).is_none());
+        assert!(m.feed(&old[..5]).is_none());
+        assert!(m.replace_patterns(vec![fp(old), fp(new)]).is_none());
+        assert!(m.feed(&old[5..9]).is_none());
+        assert!(m.replace_patterns(vec![fp(new), fp(old)]).is_none());
+        assert_eq!(m.feed(&old[9..]).expect("hit").offset, 100);
+    }
+
+    #[test]
+    fn replaced_patterns_do_not_match_bytes_that_were_not_held() {
+        // The ring starts out zeroed. A secret that begins with zero bytes must
+        // not match on zeros nobody sent.
+        let mut m = RollingMatcher::new(vec![]);
+        assert!(m.feed(b"0123456789").is_none());
+        assert!(m.replace_patterns(vec![fp(b"\0\0\0\0tail-of-it")]).is_none());
+        assert!(m.feed(b"tail-of-it").is_none());
+    }
+
+    #[test]
+    fn replaced_patterns_scan_the_bytes_still_held() {
+        let (long, short) = (b"a-much-longer-secret-string".as_slice(), b"short-one".as_slice());
+        let mut m = RollingMatcher::new(vec![fp(long)]);
+        assert!(m.feed(b"..short-one..").is_none());
+        assert_eq!(m.replace_patterns(vec![fp(long), fp(short)]).expect("hit").offset, 2);
     }
 
     #[test]

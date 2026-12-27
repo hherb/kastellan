@@ -1,12 +1,12 @@
 //! Host side of egress slice #3b: provision per-worker secret-value
-//! fingerprints into the sidecar scratch dir (the proxy lazily re-reads them)
+//! fingerprints into the sidecar scratch dir (the proxy re-reads them for every chunk it relays)
 //! and shape the provisioning audit row. The fingerprints themselves are
 //! computed by [`crate::secrets::vault::Vault::value_fingerprint`]; this module
 //! writes the `secret_hashes.json` file and builds the audit row.
 //!
-//! Spawn-wiring writes the file from the worker's known secret set (empty for
-//! today's egress workers); the dispatch-chokepoint live-append is the tracked
-//! follow-up.
+//! Spawn-wiring writes the fingerprints known at spawn (none in production).
+//! Each call's secrets are merged in before the call by [`merge_secret_hashes`],
+//! from the dispatch chokepoint.
 
 use std::io;
 use std::path::Path;
@@ -20,7 +20,7 @@ use super::audit::{EgressAuditRow, ACTOR};
 pub const SECRET_HASHES_FILE_NAME: &str = "secret_hashes.json";
 
 /// Atomically write `fps` to `<scratch>/secret_hashes.json`. Writes to a temp
-/// file in the same dir then renames, so the proxy's lazy per-connection read
+/// file in the same dir then renames, so the proxy, which reads it at any moment,
 /// never observes a torn file. An empty slice writes an empty list (the proxy
 /// treats that as "no scanning").
 pub fn write_secret_hashes(scratch: &Path, fps: &[SecretFingerprint]) -> io::Result<()> {

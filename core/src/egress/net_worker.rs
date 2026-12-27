@@ -246,21 +246,21 @@ where
     // Capture the proxy stdout for the ingest thread before the handle moves.
     let stdout = sidecar.stdout();
     // Provision the credential-leak scanner's fingerprints into the sidecar
-    // scratch dir (slice #3b). Best-effort: a provisioning write failure must
-    // not abort an otherwise-healthy worker — it only disables leak scanning,
-    // which is defense-in-depth, not a containment boundary. Today's callers
-    // pass an empty slice; the secrets of a call arrive with the call
-    // (`provision_dispatch_secrets`), and that write does fail closed.
+    // scratch dir (slice #3b). Best-effort: a write failure here must not abort
+    // an otherwise-healthy worker. It loses only the fingerprints known at spawn,
+    // and today's callers pass none. The secrets of a call arrive with the call
+    // (`provision_dispatch_secrets`), which creates the file if it is missing and
+    // refuses the call if it cannot.
     match sidecar.uds_path.parent() {
         Some(scratch_dir) => {
             if let Err(e) = provision_secret_hashes(scratch_dir, params.secret_fingerprints) {
-                tracing::warn!(error = %e, "egress leak-scan provisioning write failed; scanning disabled for this worker");
+                tracing::warn!(error = %e, "egress leak-scan provisioning write failed; the fingerprints known at spawn are not scanned for");
             }
         }
         None => {
             tracing::warn!(
                 uds = %sidecar.uds_path.display(),
-                "egress sidecar UDS path has no parent dir; leak-scan provisioning skipped, scanning disabled for this worker"
+                "egress sidecar UDS path has no parent dir; the fingerprints known at spawn are not scanned for"
             );
         }
     }

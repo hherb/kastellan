@@ -658,7 +658,8 @@ search that is not a declared local endpoint`, and does not contact the address.
 - With forced egress routing, a request that carries a secret the agent handed
   to the tool is stopped and recorded in the audit log
   (`egress.blocked.credential_leak`), over plain `http` as over `https`. A secret
-  the tool has encoded first is not recognised.
+  the tool has encoded first is not recognised, nor is one shorter than 8
+  characters or longer than 16 KiB.
 - You do not choose which pages on it are requested. The agent chooses the path
   and query, and it may fetch a local address it read on a public web page. Do
   not declare a service where merely requesting a page (a `GET`) changes or

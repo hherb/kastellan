@@ -312,7 +312,7 @@ impl Vault {
     /// Compute a one-way [`SecretFingerprint`] of the secret's value for the
     /// egress credential-leak scanner (slice #3b), **without exposing the
     /// plaintext**. Returns `None` if the ref is absent/expired or the value is
-    /// below `MIN_SECRET_LEN`. Takes the read lock and fingerprints in place; the
+    /// outside `MIN_SECRET_LEN..=MAX_SECRET_LEN`. Takes the read lock and fingerprints in place; the
     /// plaintext never leaves this method.
     pub fn value_fingerprint(&self, r: &SecretRef) -> Option<SecretFingerprint> {
         let now = Instant::now();

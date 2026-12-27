@@ -417,8 +417,8 @@ proxy (which *detects* and blocks leaks mid-stream) and the core (which
 *scrubs* python-exec output). It has no async, no I/O: a `RollingMatcher`
 (streaming, per-length Rabin rolling pre-filter + SHA-256 confirm) for the
 proxy, a `redact()` sibling for core's output scrub, and the
-`secret_hashes.json` wire codec. Secret values shorter than 8 bytes are
-unscannable by design.
+`secret_hashes.json` wire codec. Secret values shorter than 8 bytes
+or longer than 16 KiB are unscannable by design.
 
 ---
 

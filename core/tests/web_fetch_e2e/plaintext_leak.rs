@@ -57,16 +57,24 @@ fn a_secret_in_a_plain_http_request_is_stopped_at_the_sidecar() {
         tear_down(sworker, scratch_root);
         assert_eq!(row["worker"], "web-fetch", "{row}");
         assert_eq!(row["port"], origin.addr.port(), "{row}");
+        assert_eq!(row["host"], origin.addr.ip().to_string(), "{row}");
         assert_eq!(row["leak_direction"], "request", "{row}");
+        let sha256 = &kastellan_leak_scan::fingerprint_value(SECRET.as_bytes()).unwrap().sha256;
+        let sha256: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(row["leaked_sha256"], sha256, "the row names the secret: {row}");
         assert_eq!(row["tls_intercepted"], false, "{row}");
         assert!(!row.to_string().contains(SECRET), "the row repeats the secret");
         // The sidecar dials before it relays, so the origin does accept a second
         // connection. Not one byte of the request may have arrived on it: the
-        // origin records that as an empty head.
+        // origin records that as an empty head, on its own thread, so wait for it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while origin.heads().len() < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let heads = origin.heads();
-        let arrived: Vec<&String> = heads.iter().filter(|h| !h.is_empty()).collect();
-        assert_eq!(arrived.len(), 1, "only the clean request arrived: {heads:?}");
-        assert!(!arrived[0].contains(SECRET));
+        assert_eq!(heads.len(), 2, "one connection per call: {heads:?}");
+        assert!(!heads[0].is_empty() && !heads[0].contains(SECRET), "{heads:?}");
+        assert_eq!(heads[1], "", "bytes of the leaking request arrived");
 
         SANDBOX_KNOB.announce_demanded(
             "a secret in a plain-http request was stopped at the egress sidecar",

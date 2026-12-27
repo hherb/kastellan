@@ -14,17 +14,26 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use kastellan_leak_scan::{fingerprint_value, serialize_hashes};
+use kastellan_leak_scan::{fingerprint_value, serialize_hashes, SecretFingerprint};
 
 use super::*;
 
-const SECRET: &[u8] = b"sk-local-endpoint-secret-0001";
+pub(super) const SECRET: &[u8] = b"sk-local-endpoint-secret-0001";
 
 /// Longer than any step of these tests takes; reached only by a hang.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(super) const DEADLINE: Duration = Duration::from_secs(10);
+
+/// The origin's own read timeout. Longer than [`DEADLINE`], or the origin giving
+/// up would end a tunnel that the handler failed to end, and hide the hang.
+pub(super) const ORIGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A write that makes no progress for this long has filled every buffer between
+/// the two ends.
+const STALLED: Duration = Duration::from_millis(500);
 
 /// One CONNECT tunnel, established: the worker's end, and where the handler's
 /// decisions and the origin's record of what reached it will arrive.
@@ -32,8 +41,20 @@ struct Tunnel {
     worker: UnixStream,
     decisions: mpsc::Receiver<Vec<Decision>>,
     origin_saw: mpsc::Receiver<Vec<u8>>,
+    hashes: PathBuf,
     /// Holds the socket and `secret_hashes.json` for the test's length.
     _dir: tempfile::TempDir,
+}
+
+/// Replace the fingerprint file as the core does: a new file, renamed over it.
+pub(super) fn provision(hashes: &Path, fps: &[SecretFingerprint]) {
+    let tmp = hashes.with_extension("tmp");
+    std::fs::write(&tmp, serialize_hashes(fps)).unwrap();
+    std::fs::rename(&tmp, hashes).unwrap();
+}
+
+pub(super) fn secret_fp() -> SecretFingerprint {
+    fingerprint_value(SECRET).unwrap()
 }
 
 /// Start an origin that runs `serve`, a handler that knows `SECRET`, and a
@@ -42,21 +63,31 @@ fn open_tunnel(
     disable_mitm: bool,
     serve: impl FnOnce(TcpStream) -> Vec<u8> + Send + 'static,
 ) -> Tunnel {
+    open_tunnel_knowing(&[secret_fp()], disable_mitm, serve)
+}
+
+/// [`open_tunnel`], with a handler that knows `fps` when the tunnel opens.
+fn open_tunnel_knowing(
+    fps: &[SecretFingerprint],
+    disable_mitm: bool,
+    serve: impl FnOnce(TcpStream) -> Vec<u8> + Send + 'static,
+) -> Tunnel {
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = origin.local_addr().unwrap();
     let (saw_tx, origin_saw) = mpsc::channel();
     std::thread::spawn(move || {
         let (s, _) = origin.accept().unwrap();
-        s.set_read_timeout(Some(DEADLINE)).unwrap();
+        s.set_read_timeout(Some(ORIGIN_TIMEOUT)).unwrap();
         let _ = saw_tx.send(serve(s));
     });
 
     let dir = tempfile::tempdir().unwrap();
     let hashes = dir.path().join("secret_hashes.json");
-    std::fs::write(&hashes, serialize_hashes(&[fingerprint_value(SECRET).unwrap()])).unwrap();
+    provision(&hashes, fps);
     let sock = dir.path().join("egress.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let allow = eps(&[&addr.to_string()]);
+    let hashes_for_handler = hashes.clone();
     let (dec_tx, decisions) = mpsc::channel();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
@@ -68,7 +99,7 @@ fn open_tunnel(
             ca: &ca,
             leaf_cache: &mut cache,
             upstream_tls: webpki_upstream(),
-            secret_hashes_path: Some(hashes),
+            secret_hashes_path: Some(hashes_for_handler),
             disable_mitm,
         };
         handle_conn(conn, "web-fetch", &allow, &StdResolve, &mut reporter, &mut mitm);
@@ -81,7 +112,7 @@ fn open_tunnel(
     let mut head = [0u8; 39]; // "HTTP/1.1 200 Connection Established\r\n\r\n"
     worker.read_exact(&mut head).unwrap();
     assert!(head.starts_with(b"HTTP/1.1 200"));
-    Tunnel { worker, decisions, origin_saw, _dir: dir }
+    Tunnel { worker, decisions, origin_saw, hashes, _dir: dir }
 }
 
 impl Tunnel {
@@ -102,20 +133,38 @@ fn record_all(mut s: TcpStream) -> Vec<u8> {
     got
 }
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+/// Write until nothing more is taken: every buffer up to the far end is full, and
+/// the relay is blocked in its own write.
+macro_rules! fill {
+    ($stream:expr) => {{
+        $stream.set_write_timeout(Some(STALLED)).unwrap();
+        while $stream.write(&[b'x'; 64 * 1024]).is_ok() {}
+        $stream.set_write_timeout(None).unwrap();
+    }};
 }
 
-/// The last decision is the block, and says what a TLS leak's does except that
-/// no TLS was terminated. Exactly one allow comes before it.
-fn assert_leak(decisions: &[Decision], direction: &str, offset: u64) {
+/// The last decision is the block: of the connection that was allowed, naming
+/// the secret by its hash. Exactly one allow comes before it.
+pub(super) fn assert_leak(
+    decisions: &[Decision],
+    tls_intercepted: bool,
+    direction: &str,
+    offset: u64,
+) {
     assert_eq!(decisions.len(), 2, "one allow, one block: {decisions:?}");
-    assert_eq!(decisions[0].verdict, Verdict::Allowed);
-    let block = &decisions[1];
+    let (allow, block) = (&decisions[0], &decisions[1]);
+    assert_eq!(allow.verdict, Verdict::Allowed);
     assert_eq!(block.verdict, Verdict::BlockedCredentialLeak);
-    assert!(!block.tls_intercepted, "no TLS was terminated on this tunnel");
+    assert_eq!(block.tls_intercepted, tls_intercepted);
+    assert_eq!(block.reason, format!("credential leak in {direction}"));
     assert!(block.resolved_ip.is_some());
+    assert_eq!(
+        (&block.worker, &block.host, block.port, &block.resolved_ip),
+        (&allow.worker, &allow.host, allow.port, &allow.resolved_ip),
+    );
     let leak = block.leak.as_ref().expect("a leak block carries its detail");
+    let sha256: String = secret_fp().sha256.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(leak.sha256, sha256, "the row names the secret that leaked");
     assert_eq!(leak.direction, direction);
     assert_eq!(leak.offset, offset);
 }
@@ -128,7 +177,7 @@ fn a_secret_in_a_plain_http_request_never_reaches_the_origin() {
     req.extend_from_slice(b" HTTP/1.1\r\n\r\n");
     t.worker.write_all(&req).unwrap();
 
-    assert_leak(&t.decisions(), "request", 10);
+    assert_leak(&t.decisions(), false, "request", 10);
     assert_eq!(t.origin_saw(), b"", "the chunk that holds the secret is not forwarded");
 }
 
@@ -148,7 +197,7 @@ fn a_secret_split_over_two_writes_is_not_completed() {
     t.worker.read_exact(&mut ack).unwrap();
     t.worker.write_all(&SECRET[9..]).unwrap();
 
-    assert_leak(&t.decisions(), "request", 0);
+    assert_leak(&t.decisions(), false, "request", 0);
     assert_eq!(t.origin_saw(), &SECRET[..9], "the half that completes it is held back");
 }
 
@@ -167,8 +216,10 @@ fn a_secret_in_a_plain_http_response_never_reaches_the_worker() {
 
     let mut got = Vec::new();
     let _ = t.worker.read_to_end(&mut got);
-    assert!(!contains(&got, SECRET), "the worker read the secret");
-    assert_leak(&t.decisions(), "response", 6);
+    // The origin's two writes may arrive as one chunk, which is then held back
+    // whole.
+    assert!(b"token=".starts_with(&got[..]), "the worker read {} bytes", got.len());
+    assert_leak(&t.decisions(), false, "response", 6);
 }
 
 #[test]
@@ -177,7 +228,7 @@ fn a_transparent_tunnel_is_scanned_too() {
     let mut t = open_tunnel(true, record_all);
     t.worker.write_all(SECRET).unwrap();
 
-    assert_leak(&t.decisions(), "request", 0);
+    assert_leak(&t.decisions(), false, "request", 0);
     assert_eq!(t.origin_saw(), b"");
 }
 
@@ -190,7 +241,7 @@ fn a_transparent_tunnel_is_scanned_behind_a_tls_looking_first_byte() {
     bytes.extend_from_slice(SECRET);
     t.worker.write_all(&bytes).unwrap();
 
-    assert_leak(&t.decisions(), "request", 1);
+    assert_leak(&t.decisions(), false, "request", 1);
     assert_eq!(t.origin_saw(), b"");
 }
 
@@ -236,5 +287,96 @@ fn a_worker_that_finishes_sending_still_gets_its_answer() {
     t.worker.read_to_end(&mut got).unwrap();
     assert_eq!(got, b"answer");
     assert_eq!(t.origin_saw(), b"request");
+    assert_eq!(t.decisions().len(), 1);
+}
+
+#[test]
+fn a_secret_provisioned_after_the_tunnel_opened_is_caught() {
+    // A compromised worker can open its tunnel before a call hands it a secret.
+    // The core writes the fingerprint before it hands over the value.
+    for disable_mitm in [false, true] {
+        let mut t = open_tunnel_knowing(&[], disable_mitm, |mut s| {
+            let mut got = vec![0u8; 1];
+            s.read_exact(&mut got).unwrap();
+            s.write_all(b"+").unwrap();
+            got.extend(record_all(s));
+            got
+        });
+        t.worker.write_all(b"G").unwrap();
+        let mut ack = [0u8; 1];
+        t.worker.read_exact(&mut ack).unwrap();
+
+        provision(&t.hashes, &[secret_fp()]);
+        t.worker.write_all(SECRET).unwrap();
+
+        assert_leak(&t.decisions(), false, "request", 1);
+        assert_eq!(t.origin_saw(), b"G", "disable_mitm: {disable_mitm}");
+    }
+}
+
+#[test]
+fn a_request_leak_ends_a_tunnel_whose_worker_does_not_read() {
+    // The response direction is blocked writing to the worker when the leak is
+    // seen. It must be woken, or the block is never reported.
+    let (full_tx, full) = mpsc::channel();
+    let mut t = open_tunnel(false, move |mut s| {
+        let mut first = [0u8; 1];
+        s.read_exact(&mut first).unwrap();
+        fill!(s);
+        full_tx.send(()).unwrap();
+        record_all(s)
+    });
+    t.worker.write_all(b"G").unwrap();
+    full.recv_timeout(DEADLINE).unwrap();
+    t.worker.write_all(SECRET).unwrap();
+
+    assert_leak(&t.decisions(), false, "request", 1);
+    assert_eq!(t.origin_saw(), b"");
+}
+
+#[test]
+fn a_response_leak_ends_a_tunnel_whose_origin_does_not_read() {
+    // The mirror case: the request direction is blocked writing to the origin.
+    let (full_tx, full) = mpsc::channel::<()>();
+    let (done_tx, done) = mpsc::channel::<()>();
+    let mut t = open_tunnel(false, move |mut s| {
+        full.recv_timeout(DEADLINE).unwrap();
+        s.write_all(SECRET).unwrap();
+        let _ = done.recv_timeout(ORIGIN_TIMEOUT); // open, and unread
+        Vec::new()
+    });
+    fill!(t.worker);
+    full_tx.send(()).unwrap();
+
+    assert_leak(&t.decisions(), false, "response", 0);
+    drop(done_tx);
+}
+
+#[test]
+fn an_origin_that_half_closes_without_reading_ends_the_tunnel() {
+    let (full_tx, full) = mpsc::channel::<()>();
+    let (done_tx, done) = mpsc::channel::<()>();
+    let mut t = open_tunnel(false, move |s| {
+        full.recv_timeout(DEADLINE).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = done.recv_timeout(ORIGIN_TIMEOUT); // open, and unread
+        Vec::new()
+    });
+    fill!(t.worker);
+    full_tx.send(()).unwrap();
+
+    assert_eq!(t.decisions().len(), 1);
+    drop(done_tx);
+}
+
+#[test]
+fn a_worker_that_goes_away_ends_the_tunnel_while_the_origin_still_sends() {
+    let mut t = open_tunnel(false, |mut s| {
+        while s.write(&[b'x'; 64 * 1024]).is_ok() {}
+        Vec::new()
+    });
+    t.worker.write_all(b"G").unwrap();
+    t.worker.shutdown(std::net::Shutdown::Both).unwrap();
+
     assert_eq!(t.decisions().len(), 1);
 }

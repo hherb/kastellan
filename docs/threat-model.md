@@ -91,7 +91,7 @@ the best containment available without entitlements.
 | Worker-side sandbox (Landlock + seccomp-bpf) | Second, finer kernel filter installed by the worker on itself via [`kastellan-worker-prelude`](../workers/prelude/). One-way: cannot be relaxed once `restrict_self`/`apply_filter` returns. `clone` is admitted only without namespace flags and `clone3` answers `ENOSYS`, so every spelling of "new namespace" is refused, not just `unshare`; Landlock is per-thread, so networked workers construct their transports *after* lockdown (`serve_stdio_with`) and a missing profile or an unenforceable ruleset is an error, never a silent skip (all 2026-09-02). |
 | **Optional separate-kernel micro-VM** (opt-in, Linux: Firecracker `FirecrackerVm`; macOS: Apple `container`) | A throwaway **guest kernel** — under KVM on Linux, under Virtualization.framework on macOS. **What it replaces vs. what it keeps (slice 1):** the micro-VM is a worker's *parent-side* sandbox backend — it is selected *instead of* the bwrap/Seatbelt row for that one worker (a worker carries exactly one backend), so for a VM-mode worker bwrap is **not** also applied. It does **not** replace the *worker-side* row **on the Linux Firecracker path**: there the unchanged worker still installs its own seccomp-bpf on itself inside the guest. Net effect is stronger than bwrap: VM-grade isolation **+** the worker self-filter, with `mem_mb` enforced by the hypervisor (closing the macOS-Seatbelt memory gap and adding a blast wall on Linux). A kernel-level escape in the worker-side seccomp layer still has to cross the guest-kernel/VM boundary. ⚠️ **On the Linux Firecracker path the worker-side LANDLOCK half is absent, and that is a deliberate, stated exception rather than an oversight:** the pinned guest kernel is built without `CONFIG_SECURITY_LANDLOCK`, so no ruleset can be created there at all, and [`linux_firecracker::plan`](../sandbox/src/linux_firecracker/plan.rs) therefore sets `KASTELLAN_LANDLOCK_PROFILE=none` for the guest — the opt-out the worker-side row's own fail-closed rule demands of any host that cannot enforce it. This is the **only** production setter of that variable, and because it is injected inside the backend — after `tool_host::warn_lockdown_overrides` has inspected the derived policy — the backend emits its own WARN per spawn so the downgrade is not silent. Seccomp is unaffected (`CONFIG_SECCOMP_FILTER=y`). What is lost is the FS rules **and** Landlock's ABI-v6 scoping of abstract UNIX sockets and signals. What stands in for it is the guest's own: a purpose-built rootfs holding only the worker and its interpreter, read-only drives for everything it must not write, and the VM boundary under all of it. Restoring the layer means moving the guest-kernel pin to one built with Landlock; until then, a **VM-mode worker on Linux has one fewer worker-side layer than the same worker under bwrap**, which is the honest trade and is why the two rows are not simply ordered. (Stacking the VM *on top of* host bwrap — VM-in-bwrap — is a later slice; today it is VM-instead-of-bwrap.) **Opt-in per worker, not the default** — `python-exec`, `web-fetch`, `web-search`, `web-research` and `browser-driver` each opt in via `KASTELLAN_{PYTHON_EXEC,WEB_FETCH,WEB_SEARCH,WEB_RESEARCH,BROWSER_DRIVER}_USE_MICROVM=1` (Linux). Net egress works inside the VM: a networked VM worker reaches its force-routed egress sidecar over a vsock transport, so VM mode is no longer `Net::Deny`-only. **The macOS `container` arm is weaker still, and differently:** `verify_pinned_kernel` has exactly one caller (`sandbox::linux_firecracker`), so nothing pins Apple's guest kernel, and the worker-side row does not survive there at all for gliner-relex — its `container_mode_entry` carries `lockdown_shim: None` and runs a Python console script, so no Rust prelude runs and **neither** seccomp nor Landlock is installed inside that guest. python-exec container mode does bake the Rust worker, but nothing in this tree establishes whether Apple's guest kernel offers either LSM; if it lacks Landlock it would hit the same fail-closed refusal Firecracker hit, with no equivalent opt-out in `sandbox::macos_container`. Treat the macOS arm as VM isolation plus an unverified worker-side layer. **On Linux** the guest kernel is sha256-pinned and re-verified at **every VM boot** ([`sandbox::guest_kernel_pin`](../sandbox/src/guest_kernel_pin.rs), fail-closed). Applied by [`sandbox::linux_firecracker`](../sandbox/src/linux_firecracker.rs) / `sandbox::macos_container`. Scope is unchanged for non-opted workers (still bwrap/Seatbelt). |
 | Resource caps (Linux: cgroup v2 via `systemd-run --user --scope`) | Hard `MemoryMax` + `MemorySwapMax=0` from `policy.mem_mb`; defense-in-depth `CPUQuota=200%` and `TasksMax=64` defaults. Wraps `bwrap` so the cgroup is in place before the worker namespace is created. Applied by [`sandbox::linux_cgroup`](../sandbox/src/linux_cgroup.rs). |
-| Egress proxy       | Per-worker host:port allowlist, SSRF/IP-pinning, TLS-intercept leak scan, SPKI pinning, audit-log every request. **All four slices built** (`workers/egress-proxy`) and **force-routed by default** in the supervised deployment (`KASTELLAN_EGRESS_FORCE_ROUTING=1`) — see "Network egress" below. |
+| Egress proxy       | Per-worker host:port allowlist, SSRF/IP-pinning, TLS interception, credential-leak scan (also of traffic it does not decrypt), SPKI pinning, audit-log every request. **All four slices built** (`workers/egress-proxy`) and **force-routed by default** in the supervised deployment (`KASTELLAN_EGRESS_FORCE_ROUTING=1`) — see "Network egress" below. |
 | Postgres role isolation | Workers cannot reach Postgres at all; only the core has the DB connection |
 | Append-only audit log   | Every tool call, LLM call, channel message, memory write |
 
@@ -179,9 +179,13 @@ built, and force-routing is **on by default** in the supervised deployment:
   not terminate (plain `http`, any other non-TLS bytes, a worker whose TLS is
   left alone) is scanned as it passes, in both directions
   ([`tunnel.rs`](../workers/egress-proxy/src/tunnel.rs)), so a compromised worker
-  cannot skip the scan by not speaking TLS. What is looked for is each secret a
-  tool call hands the worker as a `secret://` ref: `tool_host` writes its
-  fingerprint to the sidecar before the call, and refuses the call if it cannot.
+  cannot skip the scan by not speaking TLS. The CONNECT line is scanned before
+  the name in it is resolved or audited. What is looked for is each secret of 8
+  bytes to 16 KiB that a tool call hands the worker as a `secret://` ref:
+  `tool_host` writes its fingerprint to the sidecar before the call, and refuses
+  the call if that write fails. A shorter or longer value is not looked for, and
+  the call goes ahead. The sidecar reads the fingerprints again for every chunk,
+  so a connection opened before the call is covered too.
 - **Slice #4 — SPKI cert pinning.** `KASTELLAN_EGRESS_PROXY_PINS` pins upstream
   origins by SPKI hash (`PinningVerifier`, on the re-origination leg). No pins
   are provisioned by default; unset means standard webpki validation.
@@ -297,7 +301,8 @@ transport, or route the browser through the `MacosContainer` VM-netns backend).
 **Residual risks, stated honestly.** The credential-leak scan sees only
 cleartext crossing the proxy and matches **verbatim contiguous bytes** — an
 encoded, split, or worker-side-encrypted secret evades it. It looks only for
-secrets that tool calls handed the worker as `secret://` refs. TLS intercept
+secrets of 8 bytes to 16 KiB that tool calls handed the worker as `secret://`
+refs. TLS intercept
 applies only where the worker trusts the proxy CA: the browser-driver's
 Chromium and the **Matrix** channel worker ride their sidecars as
 **transparent tunnels** (no MITM) — still force-routed and
@@ -305,8 +310,9 @@ allowlist/SSRF-enforced, but their TLS payload is not inspected. The `email-in`
 channel worker is **intercepted, but not leak-scanned**: its sidecar terminates
 the TLS (so `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` does apply to it), but a channel
 worker is not driven by tool calls, no fingerprints are provisioned for it, and
-the scan has nothing to look for. The same holds for Matrix. `Net::ProxyEgress` is the policy variant the proxy itself runs
-under.
+the scan has nothing to look for. The same holds for Matrix (both:
+[#501](https://github.com/hherb/kastellan/issues/501)). `Net::ProxyEgress` is the
+policy variant the proxy itself runs under.
 
 ## Communication channel (adversary #5)
 

@@ -12,8 +12,9 @@ pub enum Verdict {
     Allowed,
     BlockedAllowlist,
     BlockedSsrf,
-    /// A materialized secret's verbatim bytes were detected in this connection's
-    /// MITM-terminated plaintext (slice #3b). The connection is killed.
+    /// A materialized secret's verbatim bytes were detected on this connection
+    /// (slice #3b): in its CONNECT line, in TLS the proxy terminated, or in bytes
+    /// it relayed as they were. The connection is killed.
     BlockedCredentialLeak,
     /// The re-originated upstream cert did not match the operator's configured
     /// SPKI pin for this host (slice #4). The connection is refused — a possible

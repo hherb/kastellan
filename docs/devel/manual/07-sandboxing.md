@@ -161,8 +161,8 @@ namespace follows from it together with `proxy_uds`:
 supervised core unit by default. Every `Net::Allowlist` worker then gets its
 own egress-proxy sidecar at spawn: the worker has no direct route, and the
 proxy enforces the host:port allowlist, resolves DNS itself, refuses
-private/loopback/link-local addresses (SSRF), scans intercepted TLS for the
-worker's own secrets, and checks certificate pins. Opting in is fail-closed —
+private/loopback/link-local addresses (SSRF), scans the traffic (decrypting
+TLS where the worker trusts its CA) for the secrets handed to the worker, and checks certificate pins. Opting in is fail-closed —
 if the proxy binary cannot be found, the daemon refuses to start rather than
 run network workers unrouted. On macOS the Seatbelt profile denies all outbound
 traffic except that one socket. Under the Firecracker backend the worker

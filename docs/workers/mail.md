@@ -228,9 +228,8 @@ because it asks localmail to filter by nothing.
    openssl x509 -in <cert.pem> -noout -text | grep -A1 'Basic Constraints'
    ```
 
-   This covers the mail **tool**'s MITM'd egress sidecar only; the email
-   *channel*'s (`email-in`) force-routed sidecar is a transparent tunnel, which
-   `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` does not affect.
+   The setting applies to the email *channel* (`email-in`) as well: its
+   force-routed sidecar intercepts TLS as the mail **tool**'s does.
 
 ## Behaviour notes
 

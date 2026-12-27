@@ -1,5 +1,5 @@
 //! The on-disk `secret_hashes.json` provisioning shape. `core` writes it into
-//! the sidecar scratch dir; the proxy lazily re-reads it per connection. The
+//! the sidecar scratch dir; the proxy re-reads it for every chunk it relays. The
 //! hex string encoding for `fp64`/`sha256` avoids JSON `u64`-precision pitfalls
 //! and keeps the file human-auditable.
 
@@ -82,7 +82,8 @@ fn hex32(bytes: &[u8; 32]) -> String {
 }
 
 fn dehex32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
+    // ASCII first: slicing below is by byte, and would panic inside a character.
+    if s.len() != 64 || !s.is_ascii() {
         return None;
     }
     let mut out = [0u8; 32];
@@ -96,6 +97,16 @@ fn dehex32(s: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
     use crate::fingerprint::fingerprint_value;
+
+    #[test]
+    fn a_non_ascii_hash_is_skipped_not_a_panic() {
+        let sha256 = format!("a{}a", "é".repeat(31)); // 64 bytes, no even boundary
+        assert_eq!(sha256.len(), 64);
+        let s = format!(
+            r#"{{"version":1,"secrets":[{{"len":9,"fp64":"0000000000000001","sha256":"{sha256}"}}]}}"#
+        );
+        assert!(parse_hashes(&s).is_empty());
+    }
 
     #[test]
     fn round_trips() {

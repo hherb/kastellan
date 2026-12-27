@@ -95,7 +95,7 @@ async fn mitm_terminates_and_reoriginates_a_real_tls_session() {
             &ca_for_proxy,
             &mut cache,
             upstream_tls,
-            &[],
+            None,
         )
         .await
     });
@@ -124,7 +124,7 @@ async fn mitm_terminates_and_reoriginates_a_real_tls_session() {
         String::from_utf8_lossy(&resp)
     );
     // Cleanly close the worker's TLS write half (sends a TLS close_notify).
-    // `copy_bidirectional` inside `intercept` only completes once BOTH directions
+    // `scan_relay` inside `intercept` only completes once BOTH directions
     // hit EOF: the origin already half-closed (giving us PONG), but the
     // worker→origin direction stays open until the worker closes. A real
     // `Connection: close` client closes after the exchange; `shutdown()` is the
@@ -253,7 +253,7 @@ async fn run_intercept_with_upstream(
             &ca_for_proxy,
             &mut cache,
             upstream_tls,
-            &[],
+            None,
         )
         .await
     });

@@ -38,8 +38,8 @@ pub(crate) enum Provision {
 /// Decide + perform the file write synchronously. `egress` is the worker's
 /// optional sidecar bundle; `req_for_audit` is the pre-substitution params
 /// snapshot (so the `secret://` refs are still present). Secrets are
-/// fingerprinted via the vault **without exposing plaintext**; sub-`MIN_SECRET_LEN`
-/// values yield `None` and are skipped (not a failure — unscannable by design).
+/// fingerprinted via the vault **without exposing plaintext**; values outside
+/// `MIN_SECRET_LEN..=MAX_SECRET_LEN` yield `None` and are skipped (not a failure — unscannable by design).
 pub(crate) fn compute_provision(
     egress: Option<&EgressSidecar>,
     req_for_audit: &serde_json::Value,
@@ -49,8 +49,8 @@ pub(crate) fn compute_provision(
         return Provision::Noop;
     };
     // Pair each scannable secret ref with its value-fingerprint. The vault
-    // fingerprints in place (no plaintext exposure); sub-MIN_SECRET_LEN values
-    // yield None and are skipped (unscannable by design, not a failure).
+    // fingerprints in place (no plaintext exposure); values outside
+    // MIN_SECRET_LEN..=MAX_SECRET_LEN yield None and are skipped (unscannable by design, not a failure).
     let pairs: Vec<ProvisionedSecret> = collect_refs_in_params(req_for_audit)
         .into_iter()
         .filter_map(|r| {
