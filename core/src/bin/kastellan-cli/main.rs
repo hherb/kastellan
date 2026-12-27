@@ -195,6 +195,14 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
+    // Before the first setting is read (issue 1126): a `KASTELLAN_*` value that
+    // is not valid UTF-8 would be read as if its key were not set, here and in
+    // every library call below. Exit 2, like a usage error: it is the caller's
+    // environment that has to change, and nothing was done.
+    if let Err(message) = kastellan_core::settings_text::check_environment("kastellan-cli") {
+        eprintln!("{message}");
+        return ExitCode::from(2);
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("{}", help_text());

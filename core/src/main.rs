@@ -250,6 +250,12 @@ async fn main() -> Result<()> {
         "kastellan core starting"
     );
 
+    // Before the first setting is read (issue 1126): a `KASTELLAN_*` value that
+    // is not valid UTF-8 would be read as if its key were not set, and
+    // `KASTELLAN_EGRESS_FORCE_ROUTING` as off. Stop, naming the keys. No audit
+    // row: the database's own settings are among those not read yet.
+    kastellan_core::settings_text::check_environment("kastellan").map_err(anyhow::Error::msg)?;
+
     // Confirm the operator overlay actually took effect (#531). Logged ahead of
     // every tuned setting the daemon reads EXCEPT the log filter itself, which
     // is necessarily read above to build the subscriber that emits this line —

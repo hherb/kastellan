@@ -21,8 +21,13 @@
 //! operator overlay) whole (measured, systemd 255, 2026-12-26); the launchd
 //! backend reads the files as text when it installs, and fails. A daemon
 //! started any other way inherits its parent's environment as bytes: by hand
-//! from a shell, by a script, by another service manager. Most of the daemon's
-//! other settings have the same fault and no fix yet (issue 1126).
+//! from a shell, by a script, by another service manager.
+//!
+//! Since issue 1126 the daemon stops before it reads a setting when any
+//! `KASTELLAN_*` key holds such a value (`crate::settings_text`), so this
+//! check no longer meets one in a running daemon. It stays for what that one
+//! does not cover: a key without the prefix that a manifest reads, and a
+//! registry built by anything that did not make that check first.
 //!
 //! # The fix
 //!
@@ -36,14 +41,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 
-/// True iff the environment holds `value` and it is not valid UTF-8: the case
-/// `std::env::var(key).ok()` cannot tell from "not set". Pure; the caller
-/// passes `std::env::var_os(key).as_deref()`.
-pub(super) fn is_not_text(value: Option<&OsStr>) -> bool {
-    value.is_some_and(|v| v.to_str().is_none())
-}
+/// The test for one value, shared with the check both programs make at their
+/// start; defined and tested in [`crate::settings_text`].
+pub(super) use crate::settings_text::is_not_text;
 
 /// A `get_env` that remembers every key it was asked for.
 ///
@@ -103,16 +104,6 @@ pub(super) fn refusal(tool: &str, not_text_keys: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
-
-    #[test]
-    fn only_a_set_value_that_is_not_utf8_is_not_text() {
-        assert!(is_not_text(Some(OsStr::from_bytes(b"/home/h\xf6rb/bin"))), "Latin-1 o-umlaut");
-        assert!(is_not_text(Some(OsStr::from_bytes(b"\xff"))));
-        assert!(!is_not_text(Some(OsStr::new("/home/hörb/bin"))), "the same path in UTF-8");
-        assert!(!is_not_text(Some(OsStr::new(""))), "an empty value is text");
-        assert!(!is_not_text(None), "a key that is not set is not a fault");
-    }
 
     #[test]
     fn the_recorder_reads_through_and_lists_what_was_read() {
