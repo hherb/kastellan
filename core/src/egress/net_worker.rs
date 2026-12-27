@@ -401,14 +401,16 @@ where
 {
     std::thread::spawn(move || {
         let Some(stdout) = stdout else { return };
-        ingest_decisions_into(BufReader::new(stdout), &worker, on_decision);
+        // How the stream ended is logged where it is read (`IngestEnd::log`).
+        let _ = ingest_decisions_into(BufReader::new(stdout), &worker, on_decision);
     })
 }
 
 /// Build the live decision sink: persist each row to `audit_log` via the
 /// runtime pool, running the async insert on `handle` (the scheduler runtime)
 /// from the ingest thread. Best-effort — an insert error is logged, not fatal
-/// (a dropped audit row must never kill the worker). The proxy itself never
+/// (a dropped audit row must never kill the worker); the log line repeats the
+/// whole row, see [`super::audit::lost_decision_message`]. The proxy itself never
 /// touches Postgres (core-only-DB invariant); decisions flow proxy → core
 /// stdout-ingest → PG here.
 ///
@@ -429,9 +431,15 @@ pub fn pg_decision_sink(
             action,
             payload,
         } = row;
-        let res = handle.block_on(kastellan_db::audit::insert(&pool, actor, &action, payload));
+        // The payload is kept back for the log line: should the insert fail,
+        // that line is all that is left of the row (issue 1134).
+        let res =
+            handle.block_on(kastellan_db::audit::insert(&pool, actor, &action, payload.clone()));
         if let Err(e) = res {
-            tracing::warn!(error = %e, %action, "egress decision audit insert failed");
+            tracing::error!(
+                "{}",
+                super::audit::lost_decision_message(&action, &payload, &e.to_string())
+            );
         }
     }
 }

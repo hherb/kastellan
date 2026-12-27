@@ -13,7 +13,9 @@ use crate::report::{Decision, Reporter, Verdict};
 
 mod connect_line_scan;
 mod plaintext_scan;
+mod scan_unavailable;
 mod tls_scan;
+mod transport;
 
 /// rustls needs a process-default CryptoProvider before any ClientConfig/ServerConfig
 /// builder runs. Idempotent across the test binary.
@@ -52,6 +54,28 @@ impl Resolve for StubResolve {
 struct VecReporter(Vec<Decision>);
 impl Reporter for VecReporter {
     fn report(&mut self, d: Decision) { self.0.push(d); }
+    fn can_report(&self) -> bool { true }
+}
+
+/// A reporter whose reader is gone: it is handed every decision and can pass
+/// none of them on.
+#[derive(Default)]
+struct LostReporter(Vec<Decision>);
+impl Reporter for LostReporter {
+    fn report(&mut self, d: Decision) { self.0.push(d); }
+    fn can_report(&self) -> bool { false }
+}
+
+/// What a test reporter was handed, for the harnesses that run the handler on
+/// another thread and send its decisions back.
+trait Recorded: Reporter + Default + Send + 'static {
+    fn decisions(self) -> Vec<Decision>;
+}
+impl Recorded for VecReporter {
+    fn decisions(self) -> Vec<Decision> { self.0 }
+}
+impl Recorded for LostReporter {
+    fn decisions(self) -> Vec<Decision> { self.0 }
 }
 
 #[test]

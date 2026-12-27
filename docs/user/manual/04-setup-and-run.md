@@ -659,7 +659,10 @@ search that is not a declared local endpoint`, and does not contact the address.
   to the tool is stopped and recorded in the audit log
   (`egress.blocked.credential_leak`), over plain `http` as over `https`. A secret
   the tool has encoded first is not recognised, nor is one shorter than 8
-  characters or longer than 16 KiB.
+  characters or longer than 16 KiB (the audit log has an
+  `egress.secret_hash.unscannable` row for each call that hands the tool such a
+  secret). A service that drops the connection shows as an `egress.allowed` row
+  whose reason begins `tunnel_failed:`.
 - You do not choose which pages on it are requested. The agent chooses the path
   and query, and it may fetch a local address it read on a public web page. Do
   not declare a service where merely requesting a page (a `GET`) changes or

@@ -181,9 +181,11 @@ configure that.
 The honest limits: the scanner recognises a secret only when it appears
 exactly as stored — an encoded or split-up secret slips past — and cutting
 the connection is best-effort, since some bytes may already have gone. It does
-not look for a secret shorter than 8 characters or longer than 16 KiB, and it
+not look for a secret shorter than 8 characters or longer than 16 KiB (the
+audit log records each time such a secret is handed to a web tool), and it
 does not protect the browser or the chat-channel connections (see "What
-Kastellan does not protect against").
+Kastellan does not protect against"). If the scanner cannot tell what to look
+for, it refuses the connection and does not let it through unchecked.
 
 ### Threat 7 — A worker reaches a machine on your private network
 

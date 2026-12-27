@@ -309,20 +309,54 @@ impl Vault {
         RedeemResult::Expired
     }
 
-    /// Compute a one-way [`SecretFingerprint`] of the secret's value for the
-    /// egress credential-leak scanner (slice #3b), **without exposing the
-    /// plaintext**. Returns `None` if the ref is absent/expired or the value is
-    /// outside `MIN_SECRET_LEN..=MAX_SECRET_LEN`. Takes the read lock and fingerprints in place; the
-    /// plaintext never leaves this method.
-    pub fn value_fingerprint(&self, r: &SecretRef) -> Option<SecretFingerprint> {
+    /// What the egress credential-leak scanner (slice #3b) can do with the value
+    /// behind `r`, found **without exposing the plaintext**: the read lock is
+    /// taken and the value fingerprinted in place; it never leaves this method.
+    ///
+    /// The two "no" answers are kept apart on purpose (issue 1135). They used to
+    /// be one `None`, and the caller that provisions the scanner dropped both
+    /// without a word, although they call for opposite things:
+    /// [`ValueFingerprint::Unscannable`] is a fact about the secret that will be
+    /// as true at the next call, so the call goes ahead and the fact is audited;
+    /// [`ValueFingerprint::Gone`] means the vault no longer vouches for a value
+    /// that may already be in the call's params, so the call is refused.
+    pub fn fingerprint_outcome(&self, r: &SecretRef) -> ValueFingerprint {
         let now = Instant::now();
         let map = self.map.read().expect("vault map poisoned");
-        let entry = map.get(r)?;
-        if now >= entry.expires_at {
-            return None;
+        match map.get(r) {
+            Some(entry) if now < entry.expires_at => match fingerprint_value(&entry.plaintext) {
+                Some(fp) => ValueFingerprint::Scannable(fp),
+                None => ValueFingerprint::Unscannable,
+            },
+            // Absent, or past its TTL and not yet dropped by a `redeem`.
+            _ => ValueFingerprint::Gone,
         }
-        fingerprint_value(&entry.plaintext)
     }
+
+    /// The fingerprint of the value behind `r` when there is one to scan for,
+    /// else `None`. For a caller to which the reason does not matter (the result
+    /// scrub, which can only redact what it has a fingerprint for); the egress
+    /// provisioning asks [`Self::fingerprint_outcome`] instead.
+    pub fn value_fingerprint(&self, r: &SecretRef) -> Option<SecretFingerprint> {
+        match self.fingerprint_outcome(r) {
+            ValueFingerprint::Scannable(fp) => Some(fp),
+            ValueFingerprint::Unscannable | ValueFingerprint::Gone => None,
+        }
+    }
+}
+
+/// What [`Vault::fingerprint_outcome`] found for one secret reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueFingerprint {
+    /// The value's one-way fingerprint: the scanner can look for it.
+    Scannable(SecretFingerprint),
+    /// The value is held, and its length is outside
+    /// `MIN_SECRET_LEN..=MAX_SECRET_LEN`: no scan looks for it. Which side of
+    /// the range is deliberately not said, here or in any audit row: "shorter
+    /// than 8 bytes" would tell a reader of the log how little there is to guess.
+    Unscannable,
+    /// The vault does not hold the reference: never there, expired, or removed.
+    Gone,
 }
 
 impl Default for Vault {

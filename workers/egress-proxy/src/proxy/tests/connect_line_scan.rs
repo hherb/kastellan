@@ -3,7 +3,9 @@
 //! written to `audit_log` whether or not it is allowed, so it is scanned before
 //! anything is done with it.
 
-use super::plaintext_scan::{provision, secret_fp, SECRET};
+use kastellan_leak_scan::serialize_hashes;
+
+use super::plaintext_scan::{secret_fp, SECRET};
 use super::*;
 
 /// A resolver that must not be reached: asking it is already the leak.
@@ -16,9 +18,14 @@ impl Resolve for NoResolve {
 
 /// What the handler answers to `line`, and its decisions.
 fn connect(line: &str) -> (String, Vec<Decision>) {
+    connect_with(&serialize_hashes(&[secret_fp()]), line)
+}
+
+/// [`connect`], with `hashes_text` as the whole of the fingerprint file.
+pub(super) fn connect_with(hashes_text: &str, line: &str) -> (String, Vec<Decision>) {
     let dir = tempfile::tempdir().unwrap();
     let hashes = dir.path().join("secret_hashes.json");
-    provision(&hashes, &[secret_fp()]);
+    std::fs::write(&hashes, hashes_text).unwrap();
     let (mut worker, conn) = UnixStream::pair().unwrap();
     write!(worker, "{line}\r\n\r\n").unwrap();
     let mut reporter = VecReporter::default();

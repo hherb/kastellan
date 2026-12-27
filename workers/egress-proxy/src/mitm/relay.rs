@@ -3,7 +3,8 @@
 //! *before* the bytes are forwarded, so the chunk that completes a secret is
 //! never relayed. A confirmed hit aborts the relay (best-effort block — earlier
 //! bytes may already have been forwarded; the kill denies completion + the
-//! response round-trip).
+//! response round-trip). So does a fingerprint file that cannot be used: a relay
+//! that cannot scan does not relay ([`Stop`]).
 //!
 //! The two directions are independent futures driven concurrently: a `write_all`
 //! flushing one half never stalls reads on the other (unlike a single
@@ -15,7 +16,9 @@ use std::path::Path;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::scanner::Scanner;
+use kastellan_leak_scan::HashesError;
+
+use crate::scanner::{Scan, Scanner};
 
 /// Which half of the tunnel a leak was found on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,12 +46,41 @@ pub struct LeakReport {
     pub direction: Direction,
 }
 
+/// Why a relay ended a connection **itself**, as opposed to a peer closing it or
+/// the transport failing. Both relays (this one and `crate::tunnel`) and the
+/// CONNECT line produce it, and `proxy::decisions::stop_block` turns it into the
+/// one decision that reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// A provisioned secret was seen; the chunk that completes it was not sent on.
+    Leak(LeakReport),
+    /// The leak scan could not run, because the fingerprint file is there and
+    /// cannot be used (issue 1133). Nothing of the chunk in hand was sent on.
+    ScanUnavailable(HashesError),
+}
+
+/// What a relay does with the scan of one chunk: `None` is "send it on", `Some`
+/// is "end the connection, and this is why". One function for the three places
+/// that scan, so that none of them can come to forward a chunk the others stop.
+pub fn stop_for(scan: Scan, direction: Direction) -> Option<Stop> {
+    match scan {
+        Scan::Clean => None,
+        Scan::Leak(hit) => Some(Stop::Leak(LeakReport {
+            sha256_hex: hit.sha256_hex,
+            offset: hit.offset,
+            direction,
+        })),
+        Scan::Unavailable(why) => Some(Stop::ScanUnavailable(why)),
+    }
+}
+
 /// One read of either relay (this one and `crate::tunnel`).
 pub const RELAY_BUF: usize = 16 * 1024;
 
 /// Relay `client` ↔ `upstream`, scanning both directions for the secrets in the
 /// file `secrets`.
-/// Returns `Ok(Some(report))` on a confirmed leak (caller kills the connection),
+/// Returns `Ok(Some(stop))` when the relay itself ended the connection (a
+/// confirmed leak, or a scan that could not run; the caller reports the block),
 /// `Ok(None)` on clean EOF of both directions, `Err` on a transport error.
 ///
 /// Each direction is an independent [`pump`] future; both are driven by one
@@ -60,7 +92,7 @@ pub async fn scan_relay<C, U>(
     client: C,
     upstream: U,
     secrets: Option<&Path>,
-) -> Result<Option<LeakReport>, String>
+) -> Result<Option<Stop>, String>
 where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
@@ -78,11 +110,11 @@ where
     while !(req_done && resp_done) {
         tokio::select! {
             r = &mut req, if !req_done => match r? {
-                Some(report) => return Ok(Some(report)),
+                Some(stop) => return Ok(Some(stop)),
                 None => req_done = true,
             },
             r = &mut resp, if !resp_done => match r? {
-                Some(report) => return Ok(Some(report)),
+                Some(stop) => return Ok(Some(stop)),
                 None => resp_done = true,
             },
         }
@@ -91,15 +123,15 @@ where
 }
 
 /// Pump one direction: read → scan-before-forward → write, until EOF (`Ok(None)`,
-/// after a half-close shutdown of the write side) or a confirmed leak
-/// (`Ok(Some(report))`, leaving the completing chunk unforwarded). A transport
-/// error on either half is `Err`.
+/// after a half-close shutdown of the write side) or a [`Stop`] (`Ok(Some)`,
+/// leaving the chunk in hand unforwarded). A transport error on either half is
+/// `Err`.
 async fn pump<R, W>(
     mut r: R,
     mut w: W,
     mut scanner: Scanner,
     direction: Direction,
-) -> Result<Option<LeakReport>, String>
+) -> Result<Option<Stop>, String>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -115,12 +147,8 @@ where
             let _ = w.shutdown().await;
             return Ok(None);
         }
-        if let Some(hit) = scanner.feed(&buf[..n]) {
-            return Ok(Some(LeakReport {
-                sha256_hex: hit.sha256_hex,
-                offset: hit.offset,
-                direction,
-            }));
+        if let Some(stop) = stop_for(scanner.feed(&buf[..n]), direction) {
+            return Ok(Some(stop));
         }
         w.write_all(&buf[..n])
             .await
@@ -184,10 +212,36 @@ mod tests {
         drop(client_peer);
         drop(upstream_peer);
 
-        let report = relay.await.unwrap().unwrap();
-        assert!(report.is_some(), "expected a leak report");
-        let report = report.unwrap();
-        assert_eq!(report.direction, Direction::Request);
+        match relay.await.unwrap().unwrap() {
+            Some(Stop::Leak(report)) => assert_eq!(report.direction, Direction::Request),
+            other => panic!("expected a leak report, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fingerprint_file_that_cannot_be_used_stops_the_relay_before_a_byte_is_sent() {
+        // Read as "nothing provisioned", this file let everything through (issue 1133).
+        let (client, mut client_peer) = tokio::io::duplex(4096);
+        let (upstream, mut upstream_peer) = tokio::io::duplex(4096);
+        let patterns = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(&patterns, r#"{"version":2,"secrets":[]}"#).unwrap();
+
+        let relay =
+            tokio::spawn(async move { scan_relay(client, upstream, Some(patterns.path())).await });
+        client_peer.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+
+        // With a deadline: a relay that went on would wait for more bytes, and
+        // this test would hang where it should fail.
+        let stop = tokio::time::timeout(std::time::Duration::from_secs(10), relay)
+            .await
+            .expect("the relay went on although it could not scan")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop, Some(Stop::ScanUnavailable(HashesError::UnknownVersion(2))));
+        // The relay is gone, so the origin's end reads the end of the stream.
+        let mut got = Vec::new();
+        upstream_peer.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"", "nothing may be relayed unscanned");
     }
 
     #[tokio::test]

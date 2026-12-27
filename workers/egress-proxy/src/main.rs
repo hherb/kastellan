@@ -3,7 +3,13 @@
 //! IP. For TLS tunnels it MITM-terminates with a per-instance CA leaf and
 //! re-originates a validated TLS session to the origin (slice #3a inspection);
 //! any other tunnel is relayed as it is. Both are scanned for the secrets the
-//! host provisioned, and ended when one is seen (slice #3b, issue 1124). The
+//! host provisioned, and ended when one is seen (slice #3b, issue 1124).
+//!
+//! **It serves nothing that `audit_log` could not show.** A connection is
+//! refused, or ended, while the host's fingerprint file is there and cannot be
+//! used (issue 1133: nobody knows what to look for). And the proxy stops
+//! altogether once a decision cannot be written to its stdout (issue 1134: the
+//! core no longer reads them). The
 //! public CA cert is exported as `ca.pem` next to the UDS for the host to inject
 //! into the worker's trust store.
 //! Design: docs/superpowers/specs/2026-06-10-egress-proxy-boundary-enforcement-design.md
@@ -36,7 +42,7 @@ use std::os::unix::net::UnixListener;
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 
 use proxy::{handle_conn, MitmCtx, StdResolve};
-use report::LineReporter;
+use report::{LineReporter, Reporter as _};
 
 fn main() -> anyhow::Result<()> {
     // rustls 0.23: install the ring provider as the process default (needed by
@@ -146,9 +152,9 @@ fn main() -> anyhow::Result<()> {
         let cache = &mut cache;
         let secret_hashes_path = &secret_hashes_path;
         // One thread per connection; the proxy is SingleUse + short-lived.
-        std::thread::scope(|s| {
+        let can_report = std::thread::scope(|s| {
             s.spawn(|| {
-                let mut reporter = LineReporter { out: std::io::stdout().lock() };
+                let mut reporter = LineReporter::new(std::io::stdout().lock());
                 let mut mitm = MitmCtx {
                     ca: ca.as_ref(),
                     leaf_cache: cache,
@@ -157,8 +163,25 @@ fn main() -> anyhow::Result<()> {
                     disable_mitm,
                 };
                 handle_conn(conn, &worker, allow, &resolver, &mut reporter, &mut mitm);
-            });
+                reporter.can_report()
+            })
+            .join()
+            // A handler that panicked is not a reason to serve on: let it through.
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
         });
+        // Issue 1134: a decision that could not be written means the core has
+        // stopped reading them (it does after a line it cannot accept), or is
+        // gone. Serving on would be egress that no audit row records, so stop.
+        // The core sees the exit; the worker loses its only way out.
+        if !can_report {
+            anyhow::bail!(STOPPED_UNAUDITED);
+        }
     }
     Ok(())
 }
+
+/// What the proxy says on stderr as it stops because its decisions are no longer
+/// read. (`core/tests/egress_proxy_e2e/fail_closed.rs` holds that it does stop.)
+const STOPPED_UNAUDITED: &str =
+    "a decision could not be written: the core no longer reads them, so this proxy stops \
+     serving rather than relay traffic that no audit row would record";

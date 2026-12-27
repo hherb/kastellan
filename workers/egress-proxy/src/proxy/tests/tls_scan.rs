@@ -5,6 +5,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 
 use rustls::pki_types::pem::PemObject;
@@ -25,6 +26,17 @@ fn trusting(cert: CertificateDer<'static>) -> Arc<rustls::ClientConfig> {
 /// the harder case: a session opened with nothing to look for is scanned too.
 #[test]
 fn a_secret_provisioned_after_the_tls_session_opened_is_blocked_and_reported() {
+    let (decisions, origin_saw) =
+        tls_session(|hashes| provision(hashes, &[secret_fp()]), SECRET);
+    assert_leak(&decisions, true, "request", 1);
+    assert_eq!(origin_saw, b"G");
+}
+
+/// One TLS session through [`handle_conn`], opened with an empty fingerprint
+/// file. The worker sends `G` and has the origin's answer to it; then `change`
+/// is run on the fingerprint file and the worker sends `then`. Returns the
+/// handler's decisions and every byte the origin read inside the session.
+pub(super) fn tls_session(change: impl FnOnce(&Path), then: &[u8]) -> (Vec<Decision>, Vec<u8>) {
     install_provider();
     let key = rcgen::KeyPair::generate().unwrap();
     let params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
@@ -94,10 +106,9 @@ fn a_secret_provisioned_after_the_tls_session_opened_is_blocked_and_reported() {
     let mut ack = [0u8; 1];
     tls.read_exact(&mut ack).unwrap();
 
-    provision(&hashes, &[secret_fp()]);
-    tls.write_all(SECRET).unwrap();
+    change(&hashes);
+    tls.write_all(then).unwrap();
 
     let decisions = decisions.recv_timeout(DEADLINE).expect("the handler never returned");
-    assert_leak(&decisions, true, "request", 1);
-    assert_eq!(origin_saw.recv_timeout(DEADLINE).unwrap(), b"G");
+    (decisions, origin_saw.recv_timeout(DEADLINE).unwrap())
 }

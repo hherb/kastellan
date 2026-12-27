@@ -183,9 +183,20 @@ built, and force-routing is **on by default** in the supervised deployment:
   the name in it is resolved or audited. What is looked for is each secret of 8
   bytes to 16 KiB that a tool call hands the worker as a `secret://` ref:
   `tool_host` writes its fingerprint to the sidecar before the call, and refuses
-  the call if that write fails. A shorter or longer value is not looked for, and
-  the call goes ahead. The sidecar reads the fingerprints again for every chunk,
-  so a connection opened before the call is covered too.
+  the call if that write fails, if the fingerprints written so far cannot be
+  read back, or if the vault no longer holds the reference. A shorter or longer
+  value is not looked for, and the call goes ahead; an
+  `egress.secret_hash.unscannable` row says that it did (by the reference's
+  hash, never the length). The sidecar reads the fingerprints again for every
+  chunk, so a connection opened before the call is covered too.
+  **The scan fails closed:** a fingerprint file that is there and that the
+  sidecar cannot read or understand refuses the connection, or ends one that is
+  open (`egress.blocked.scan_unavailable`); only a file that is not there means
+  "nothing to look for". And a sidecar whose decisions the core no longer reads
+  relays nothing more and exits, so there is no egress without an audit row. A
+  transport failure on a connection the sidecar does not terminate is recorded
+  as the TLS path's is (`egress.allowed` with `tunnel_failed: …`, beside
+  `mitm_failed: …`).
 - **Slice #4 — SPKI cert pinning.** `KASTELLAN_EGRESS_PROXY_PINS` pins upstream
   origins by SPKI hash (`PinningVerifier`, on the re-origination leg). No pins
   are provisioned by default; unset means standard webpki validation.
@@ -302,7 +313,8 @@ transport, or route the browser through the `MacosContainer` VM-netns backend).
 cleartext crossing the proxy and matches **verbatim contiguous bytes** — an
 encoded, split, or worker-side-encrypted secret evades it. It looks only for
 secrets of 8 bytes to 16 KiB that tool calls handed the worker as `secret://`
-refs. TLS intercept
+refs (a secret outside that range still reaches the worker; the audit log says
+so, the scan does not look for it). TLS intercept
 applies only where the worker trusts the proxy CA: the browser-driver's
 Chromium and the **Matrix** channel worker ride their sidecars as
 **transparent tunnels** (no MITM) — still force-routed and
