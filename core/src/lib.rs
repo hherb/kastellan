@@ -37,6 +37,9 @@ pub mod sandbox_health;
 pub mod scheduler;
 // NEW — Item 31 (HANDOVER) opaque secret refs slice 1
 pub mod secrets;
+/// Every `KASTELLAN_*` setting must be text: the check both programs make
+/// before they read one (issue 1126).
+pub mod settings_text;
 pub(crate) mod sidecar_ready;
 pub mod tool_host;
 /// One definition of the dangerous-character class in untrusted text, shared

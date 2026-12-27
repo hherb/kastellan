@@ -300,6 +300,16 @@ fn the_extra_ca_key_is_read_only_for_a_tool_it_could_concern() {
 
 /// Everything `f` logs, as text. Scoped to this thread, so tests running
 /// beside it are not caught in it.
+///
+/// ⚠️ **The second subscriber is load-bearing.** `tracing` decides once per
+/// callsite, for the whole process, whether anyone wants its events, and keeps
+/// the answer. While exactly one subscriber is registered it takes a shortcut
+/// (`tracing-core`, `callsite.rs`, `Rebuilder::JustOne`): it asks the
+/// subscriber of the thread that reaches the callsite first. When that thread
+/// is another test's, which has none, the answer kept is "never", and the line
+/// is lost for this thread too: the log came back empty, now and then. With
+/// two registered, every subscriber is asked. So `_second` does nothing except
+/// exist for as long as the scoped one does.
 pub(super) fn logged(f: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -318,9 +328,28 @@ pub(super) fn logged(f: impl FnOnce()) -> String {
         .with_writer(move || writer.clone())
         .with_ansi(false)
         .finish();
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     tracing::subscriber::with_default(subscriber, f);
     let bytes = sink.0.lock().expect("sink mutex").clone();
     String::from_utf8(bytes).expect("the log is text")
+}
+
+/// [`logged`] hears a line even when a thread without its subscriber reached
+/// the line's callsite first, which is what every other registry test running
+/// beside it is. Run alone this failed every time before the fix; in a full
+/// run it failed now and then, as the two tests below did (seen once, in the
+/// sweep of issue 1126: an empty log).
+#[test]
+fn logged_hears_a_line_another_thread_reached_first() {
+    fn say() {
+        tracing::error!("said for the test of `logged`");
+    }
+    let log = logged(|| {
+        std::thread::spawn(say).join().expect("the other thread");
+        say();
+    });
+
+    assert!(log.contains("said for the test of `logged`"), "the log: {log:?}");
 }
 
 /// A refusal is worth what the operator reads of it. The words are tested

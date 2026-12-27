@@ -78,10 +78,13 @@ the same subset, so one overlay behaves identically on both platforms:
 > such a file. `file kastellan.env.local` answers `ASCII text` or `UTF-8 text`
 > for a file that is safe.
 >
-> A daemon started by hand inherits whatever its shell holds. There, a tool
-> that reads such a setting is refused when the tool registry is built
-> (`worker misconfigured; skipping`, naming the key), and most other settings
-> with such a value are read as if the key were not set ([#1126]).
+> A daemon started by hand, and `kastellan-cli` always, inherit whatever their
+> shell holds. Both stop at once when any `KASTELLAN_*` key there has such a
+> value, before they read a setting, and name the keys on stderr ([#1126]):
+> the daemon exits 1, `kastellan-cli` exits 2 whatever it was asked to do.
+> Write the value as UTF-8 or `unset` the key. This holds for a key nothing
+> reads any more, and for a path: a directory whose name is not UTF-8 cannot
+> be given in a setting.
 
 [#552]: https://github.com/hherb/kastellan/issues/552
 [#1126]: https://github.com/hherb/kastellan/issues/1126
