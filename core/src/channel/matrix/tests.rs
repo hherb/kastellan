@@ -334,3 +334,50 @@ fn matrix_driver_audit_hands_every_hook_to_the_driver() {
     );
     assert!(audit.ack_only.is_none(), "Matrix has no ack cursor");
 }
+
+/// Issue 1124, item 8: what is compared before the Matrix worker starts in a
+/// micro-VM. The image is the one the VM policy names, the worker inside it is
+/// the program the VM runs, and the host's copy is beside the daemon.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_vm_image_question_names_the_image_a_spawn_boots_and_the_copy_beside_the_daemon() {
+    use crate::workers::rootfs_freshness::BakedWorker;
+    let cfg = |vm: &'static str| {
+        parse_daemon_spawn_config(
+            daemon_get(&[
+                ("KASTELLAN_MATRIX_HOMESERVER_URL", "https://m"),
+                ("KASTELLAN_MATRIX_USER", "@b:m"),
+                ("KASTELLAN_MATRIX_USE_MICROVM", vm),
+                // The host sandbox's binary: no image is built from it, and
+                // the question below is not given it.
+                ("KASTELLAN_MATRIX_WORKER_BIN", "/opt/other/worker"),
+            ]),
+            Some(std::path::Path::new("/exe")),
+            Some(std::path::Path::new("/st/matrix/store")),
+        )
+        .expect("config")
+    };
+    let exe_dir = Some(std::path::Path::new("/exe"));
+    let asked =
+        vm_baked_worker(cfg("1").use_microvm, "/srv/images".to_string(), exe_dir, &|_| false);
+    assert_eq!(
+        asked,
+        Some(BakedWorker {
+            image: PathBuf::from("/srv/images/matrix.ext4"),
+            in_image: "/usr/local/bin/kastellan-worker-matrix".to_string(),
+            host_copy: Some(PathBuf::from("/exe/kastellan-worker-matrix")),
+        })
+    );
+    // The image is the one the VM policy boots.
+    let policy =
+        build_matrix_vm_policy("m", 443, "/srv/images".to_string(), PathBuf::from("/s.ext4"));
+    assert_eq!(
+        kastellan_sandbox::linux_firecracker::resolve_image(&policy.env).rootfs_path,
+        asked.unwrap().image
+    );
+    // In the host sandbox there is no image to ask about.
+    assert_eq!(
+        vm_baked_worker(cfg("0").use_microvm, "/srv/images".to_string(), exe_dir, &|_| false),
+        None
+    );
+}

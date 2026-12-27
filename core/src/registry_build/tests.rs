@@ -1038,4 +1038,5 @@ fn web_research_with_a_declared_endpoint_advertises_it_end_to_end() {
 }
 
 mod env_entries;
+mod stale_rootfs;
 mod unusable_settings;

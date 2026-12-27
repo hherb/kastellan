@@ -105,6 +105,19 @@ pub fn build_matrix_policy(
     }
 }
 
+/// The two settings that tell the Firecracker backend which rootfs image the
+/// Matrix worker boots from: the shared image directory and this worker's file
+/// in it. One producer, for the policy below and for the check that reads the
+/// worker out of that image before the first spawn
+/// (`super::vm_baked_worker`, issue 1124 item 8), so the image that is checked
+/// is the image that runs.
+pub(crate) fn matrix_vm_image_env(image_dir: String) -> Vec<(String, String)> {
+    vec![
+        ("KASTELLAN_MICROVM_DIR".to_string(), image_dir),
+        ("KASTELLAN_MICROVM_ROOTFS".to_string(), "matrix.ext4".to_string()),
+    ]
+}
+
 /// VM-mode (5b-4b) Matrix policy. Unlike the bwrap `build_matrix_policy`, the
 /// worker binary AND the OS CA trust store are BAKED INTO the rootfs
 /// (`build-matrix-rootfs.sh`), so `fs_read` is empty — there are no host paths to
@@ -128,10 +141,7 @@ pub fn build_matrix_vm_policy(
         profile: Profile::WorkerMatrixClient,
         cpu_quota_pct: None,
         tasks_max: None,
-        env: vec![
-            ("KASTELLAN_MICROVM_DIR".to_string(), image_dir),
-            ("KASTELLAN_MICROVM_ROOTFS".to_string(), "matrix.ext4".to_string()),
-        ],
+        env: matrix_vm_image_env(image_dir),
         proxy_uds: None,
         broker_uds: None,
         persistent_store: Some(PersistentStore {

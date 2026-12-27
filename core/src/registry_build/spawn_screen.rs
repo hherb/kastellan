@@ -34,6 +34,14 @@
 //! `web.research`, which reach public hosts too, now "mix" and can never
 //! spawn.
 //!
+//! # A micro-VM image that holds another worker (issue 1124, item 8)
+//!
+//! A micro-VM runs the worker that was copied into its rootfs image when the
+//! image was built, not the one beside the daemon. After an upgrade that did
+//! not rebuild the images, the VM would run the old worker. The registry reads
+//! the worker out of the image and compares it with the host's copy; the rule
+//! and its reasons are in [`crate::workers::rootfs_freshness`].
+//!
 //! # One rule, asked twice
 //!
 //! This module holds no copy of the extra-CA rule. It asks
@@ -44,12 +52,14 @@
 //! `an_empty_allowlist_without_proxy_uds_is_rejected_too`.
 
 use std::net::SocketAddr;
+use std::path::Path;
 
 use kastellan_net_classify::local_endpoint::LOCAL_ENDPOINTS_ENV;
 use kastellan_sandbox::Net;
 
 use crate::egress::upstream_ca::UpstreamCaMap;
 use crate::worker_manifest::ResolveCtx;
+use crate::workers::rootfs_freshness;
 use crate::worker_lifecycle::force_route::{
     self, ENV_ENABLE, ENV_UPSTREAM_EXTRA_CA,
 };
@@ -69,16 +79,23 @@ pub(super) struct Screened {
 }
 
 /// Every screen a resolved tool passes before it is registered, in order: the
-/// broker binary, the micro-VM without a proxy, the dead-entry screen of the net
-/// allowlist, the extra-CA rule. `None` means refused; each refusal logs its own
-/// error, in its own words, before returning.
+/// broker binary, the micro-VM without a proxy, the micro-VM image that holds
+/// another worker, the dead-entry screen of the net allowlist, the extra-CA
+/// rule. `None` means refused; each refusal logs its own error, in its own
+/// words, before returning.
 ///
 /// One function, so that everything the registration of a tool reads from the
 /// daemon's environment after `resolve()` is read in one place.
+///
+/// `baked_worker` is the one read of the host a screen asks for: does this
+/// micro-VM image hold the host's copy of the worker
+/// ([`rootfs_freshness::compare`] in the daemon)? It is called for a tool that
+/// runs in a micro-VM only.
 pub(super) fn screen(
     name: &str,
     entry: &crate::scheduler::tool_dispatch::ToolEntry,
     ctx: &ResolveCtx<'_>,
+    baked_worker: &dyn Fn(&Path, &str, &Path) -> rootfs_freshness::Compared,
 ) -> Option<Screened> {
     // #459 residual: a broker-declaring worker whose broker binary
     // is not discoverable would register, be advertised to the
@@ -106,6 +123,30 @@ pub(super) fn screen(
     if let Some(detail) = vm_without_proxy_refusal(name, is_vm, &entry.policy.net, ctx.get_env) {
         tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
         return None;
+    }
+    // Issue 1124, item 8. After the screen above, which needs no read of the
+    // host, and before the ones below: correcting a host on the allowlist does
+    // not help a VM whose worker is of another build.
+    match stale_rootfs_verdict(name, entry, ctx, baked_worker) {
+        None | Some(rootfs_freshness::Verdict::Fresh) => {}
+        Some(rootfs_freshness::Verdict::Unchecked { why }) => {
+            tracing::warn!(tool = name, %why, "micro-VM image not compared; registering");
+        }
+        Some(rootfs_freshness::Verdict::Refused { detail }) => {
+            tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
+            return None;
+        }
+        // Not "misconfigured": nothing is known to be wrong. The registry is
+        // built once, so the next start of the daemon is the next time this
+        // is asked.
+        Some(rootfs_freshness::Verdict::Unanswered { detail }) => {
+            tracing::error!(
+                tool = name,
+                %detail,
+                "micro-VM image could not be looked at; skipping the worker until the daemon is restarted"
+            );
+            return None;
+        }
     }
     // #459 generic guard: a force-routed worker whose
     // Net::Allowlist carries `localhost` NAMES is statically dead
@@ -194,13 +235,36 @@ fn vm_without_proxy_refusal(
     }
     // Every tool's micro-VM switch is named after the tool; a test holds the
     // name built here against each manifest that has one.
-    let vm_switch = format!("KASTELLAN_{}_USE_MICROVM", tool.replace('-', "_").to_uppercase());
+    let vm_switch = rootfs_freshness::vm_switch(tool);
     Some(format!(
         "{vm_switch} puts {tool} in a micro-VM, which reaches the network only through the \
          egress proxy, and the proxy runs only with {ENV_ENABLE}=1. As it is, no call could \
          boot the VM, so the tool is not registered. Set {ENV_ENABLE}=1, or remove {vm_switch} \
          to run {tool} in the host sandbox."
     ))
+}
+
+/// What the image of a tool that runs in a micro-VM holds, judged
+/// ([`rootfs_freshness::Verdict`]); `None` for a tool that does not run in one
+/// (issue 1124, item 8).
+///
+/// The image is the one a spawn would boot (`super::vm_rootfs`). The worker
+/// inside it is `entry.binary`: for a micro-VM tool that is the path **in the
+/// image** that the VM is told to run. The host's copy is the file of that
+/// name beside the daemon ([`rootfs_freshness::host_copy`]). Pure but for
+/// `baked_worker`, which does the reading.
+fn stale_rootfs_verdict(
+    tool: &str,
+    entry: &crate::scheduler::tool_dispatch::ToolEntry,
+    ctx: &ResolveCtx<'_>,
+    baked_worker: &dyn Fn(&Path, &str, &Path) -> rootfs_freshness::Compared,
+) -> Option<rootfs_freshness::Verdict> {
+    let baked = rootfs_freshness::BakedWorker {
+        image: super::vm_rootfs(entry)?,
+        in_image: entry.binary.display().to_string(),
+        host_copy: rootfs_freshness::host_copy(ctx.exe_dir, &entry.binary, ctx.is_dir),
+    };
+    Some(rootfs_freshness::check(tool, &rootfs_freshness::vm_switch(tool), &baked, baked_worker))
 }
 
 /// `Some(detail)` iff every spawn of `tool` would be refused because of the

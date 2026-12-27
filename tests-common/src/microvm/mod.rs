@@ -69,9 +69,11 @@ const LAUNCHER_PROFILES: [&str; 2] = ["release", "debug"];
 
 mod container;
 mod container_images;
+mod ext4_image;
 mod freshness;
 mod images;
 mod require;
+pub use ext4_image::tiny_ext4_image;
 pub use freshness::{
     freshness, stale_reason, unusable_reason, unverified_reason, BakedDigest, Freshness, Missing,
     Unverified,
@@ -372,8 +374,7 @@ pub fn release_binary_path(target_dir: &Path, name: &str) -> PathBuf {
 /// The single producer of the digest format in this crate, which is why no
 /// newtype is needed to keep the two sides comparable.
 fn digest_of(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    kastellan_sandbox::ext4_read::sha256_hex(bytes)
 }
 
 /// sha256 of the working tree's copy of a binary.
@@ -391,108 +392,36 @@ fn target_digest(path: &Path) -> Result<String, Missing> {
     }
 }
 
-/// The `debugfs` invocation that reads `in_image` out of `image`.
-///
-/// Pure so the argv is unit-testable on any host. It is worth pinning: with
-/// the argv inline, mutating `-R` to `-Rx` or `cat` to `dump` left the whole
-/// suite green while the check silently stopped checking (#680 review).
-///
-/// `cat` writes the file to **stdout**, which is what makes this safe. The
-/// first version used `dump <path> <outfile>` into `$TMPDIR`, and `debugfs`
-/// hands the `-R` string to libss, which splits it on whitespace — so a
-/// `$TMPDIR` containing a space silently produced a malformed request and a
-/// permanent `Indeterminate` for every image on that host. There is no
-/// second path to quote now, and no temp file to create, race or clean up.
-pub fn debugfs_argv(image: &Path, in_image: &str) -> Vec<String> {
-    vec!["-R".to_string(), format!("cat {in_image}"), image.display().to_string()]
-}
-
 /// sha256 of a file *inside* an ext4 image, read without mounting it.
 ///
-/// `debugfs -R "cat <path>"` walks the inode and writes the file's blocks to
-/// stdout, so this costs one read of the file against an image that may be a
-/// gigabyte, and needs no root and no loop device. `debugfs` ships with
-/// `e2fsprogs`, which is already a hard prerequisite for *building* any of
-/// these images (`mkfs.ext4`), so a host that can produce a rootfs can read
-/// one back. Verified on the DGX that `cat` round-trips binary content
-/// byte-for-byte, CR/LF and NUL included.
+/// The reader itself is [`kastellan_sandbox::ext4_read::file_sha256`] (how it
+/// reads, and why every failure of `debugfs` looks alike, is written there).
+/// It moved to the sandbox crate when the daemon came to ask the same
+/// question at boot (issue 1124, item 8), so that the test gate and the daemon
+/// read an image with the same code. This function only names the two ways it
+/// can fail in this module's words:
 ///
-/// Every failure mode of `debugfs` exits **0** with empty stdout — a missing
-/// path, an image that is not ext4, an unopenable image, a symlink — so the
-/// exit status carries nothing and the emptiness of the output is the signal.
-/// None of the baked binaries is zero bytes, so empty output always means the
-/// read failed.
-///
-/// The two causes are then separated *structurally*, never by matching on
-/// `debugfs`'s wording: failing to spawn it with `NotFound` is
-/// [`Missing::NoImageReader`] (benign — no image on this host can be read),
-/// and anything else is [`Missing::Unreadable`] carrying `debugfs`'s own
-/// stderr (**not** benign — a working reader could not read *this* image).
+/// * no `debugfs` on the host is [`Missing::NoImageReader`] (benign: no image
+///   on this host can be read), and
+/// * anything else is [`Missing::Unreadable`] with the reader's own words
+///   (**not** benign: a reader that works could not read *this* image). A
+///   reader that gave no answer (it hung, or could not be started) is of
+///   this second kind here, on purpose: read as "no reader", a stuck read
+///   would pass every image on the host, and a test gate has nobody to try
+///   again for it. The daemon keeps the two apart (`rootfs_freshness`).
 fn image_digest(image: &Path, in_image: &str) -> Result<String, Missing> {
-    // Bounded (#690). ⚠️ A `debugfs` that never answers used to stall the whole
-    // sweep with no message at all — this runs inside a *preflight*, so there
-    // is no test output to blame it on. **Measured on the DGX:** reading the
-    // 398 032-byte init back out takes ≤ 0.01 s even from the 1.3 GB
-    // browser-driver image, so `PROBE_BUDGET` is ~1000x headroom and cannot
-    // fire on a working host; it exists only to convert *forever* into a
-    // sentence.
-    let mut cmd = std::process::Command::new("debugfs");
-    cmd.args(debugfs_argv(image, in_image));
-    let output = match kastellan_sandbox::bounded_command::probe_output(
-        &mut cmd,
-        kastellan_sandbox::bounded_command::PROBE_BUDGET,
-    ) {
-        Ok(o) => o,
-        // A reader that is not installed is benign: no image on this host can
-        // be read, so no image can be checked. Unchanged by #690.
-        Err(kastellan_sandbox::bounded_command::ProbeFailure::Spawn(e))
-            if e.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Err(Missing::NoImageReader)
-        }
-        Err(
-            kastellan_sandbox::bounded_command::ProbeFailure::Spawn(e)
-            | kastellan_sandbox::bounded_command::ProbeFailure::Unread(e),
-        ) => return Err(Missing::Unreadable { detail: format!("debugfs: {e}") }),
-        // ⚠️ A wedge is NOT benign and must not become `NoImageReader`: a
-        // reader that exists and hangs says nothing about whether the image is
-        // correct, and folding it into "this host has no reader" would let a
-        // stuck read certify every image on the host.
-        Err(kastellan_sandbox::bounded_command::ProbeFailure::Wedged(t)) => {
-            return Err(Missing::Unreadable {
-                detail: kastellan_sandbox::bounded_command::timed_out_reason(
-                    "debugfs -R cat",
-                    &t,
-                    "the image may be on an unresponsive filesystem, or corrupt enough to stall \
-                     the inode walk",
-                ),
-            })
-        }
-    };
-    if output.stdout.is_empty() {
-        return Err(Missing::Unreadable { detail: debugfs_complaint(&output.stderr) });
-    }
-    Ok(digest_of(&output.stdout))
+    kastellan_sandbox::ext4_read::file_sha256(image, in_image).map_err(missing_for)
 }
 
-/// The last meaningful line of `debugfs`'s stderr, for the operator.
-///
-/// `debugfs` always announces its own version first, so the banner is
-/// dropped; what is left is the actual complaint (`"File not found by
-/// ext2_lookup"`, `"Filesystem not open"`). Never matched on — this is
-/// operator-facing prose, and the verdict is decided structurally above.
-///
-/// The banner test is deliberately version-agnostic: `"debugfs 1.47.0 (…)"`
-/// separates the name from the version with a **space**, while `debugfs`'s
-/// own diagnostics use a **colon** (`"debugfs: …"`). Matching the version
-/// digits would let a future e2fsprogs banner become somebody's diagnosis.
-fn debugfs_complaint(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty() && !l.starts_with("debugfs ") && !l.starts_with("Using EXT2FS"))
-        .unwrap_or("no output and no diagnostic from debugfs")
-        .to_string()
+/// The reader's failure in this gate's words (see [`image_digest`]). Pure.
+fn missing_for(failure: kastellan_sandbox::ext4_read::ReadFailure) -> Missing {
+    use kastellan_sandbox::ext4_read::ReadFailure;
+    match failure {
+        ReadFailure::NoReader => Missing::NoImageReader,
+        ReadFailure::NoAnswer { detail } | ReadFailure::Unreadable { detail } => {
+            Missing::Unreadable { detail }
+        }
+    }
 }
 
 /// Read every baked binary's digest from both ends and return the verdict.

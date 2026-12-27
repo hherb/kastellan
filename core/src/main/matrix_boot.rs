@@ -60,6 +60,47 @@ fn classify_homeserver(homeserver_url: &str, forced: bool) -> Option<BootOutcome
         .map(|detail| BootOutcome::Fatal(anyhow::anyhow!("{detail}")))
 }
 
+/// Pure: what the check on the Matrix worker's micro-VM image
+/// (`channel::matrix::vm_image_verdict`) means for this boot attempt.
+///
+/// * An image that holds another worker than the host's, or none that could be
+///   read, is **fatal**, like a homeserver that can never be reached: it will
+///   not mend by trying again, and each try would log the same refusal.
+/// * A reader that gave no answer (it hung, or could not be started) says
+///   nothing about the image, and may answer the next time:
+///   [`BootOutcome::Retry`]. The worker is not started meanwhile.
+/// * An image that could not be compared is a warning, and the boot goes on.
+/// * `None` (no micro-VM) and a fresh image say nothing.
+/// * The check runs on a blocking thread (it reads files and waits for a
+///   program). If that thread panicked or was cancelled, nothing is known
+///   about the image, and a later attempt may find out: [`BootOutcome::Retry`],
+///   as for a panicked worker spawn.
+fn classify_vm_image(
+    asked: Result<
+        Option<kastellan_core::workers::rootfs_freshness::Verdict>,
+        tokio::task::JoinError,
+    >,
+) -> Option<BootOutcome> {
+    use kastellan_core::workers::rootfs_freshness::Verdict;
+    let verdict = match asked {
+        Ok(verdict) => verdict?,
+        Err(join_err) => {
+            return Some(BootOutcome::Retry(anyhow::anyhow!(
+                "the check on the matrix worker's micro-VM image did not finish: {join_err}"
+            )))
+        }
+    };
+    match verdict {
+        Verdict::Fresh => None,
+        Verdict::Unchecked { why } => {
+            tracing::warn!(%why, "matrix: micro-VM image not compared; starting the worker");
+            None
+        }
+        Verdict::Refused { detail } => Some(BootOutcome::Fatal(anyhow::anyhow!("{detail}"))),
+        Verdict::Unanswered { detail } => Some(BootOutcome::Retry(anyhow::anyhow!("{detail}"))),
+    }
+}
+
 /// The Matrix sink's channel (#807): its refused rows are thinned and counted
 /// as Matrix's, its `[audit-lost]` lines name `matrix`, and its `SinkKind`
 /// follows — the driver audits every reply still queued as it exits
@@ -240,9 +281,10 @@ async fn attempt(
     force_routing: Option<Arc<ForceRoutingConfig>>,
     outbox: Arc<kastellan_core::channel::outbox::ChannelOutbox>,
 ) -> BootOutcome {
-    let Some(spawn_cfg) = kastellan_core::channel::matrix::daemon_spawn_config_from_env(
-        std::env::current_exe().ok().as_deref().and_then(|p| p.parent()),
-    ) else {
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(|p| p.parent());
+    let Some(spawn_cfg) = kastellan_core::channel::matrix::daemon_spawn_config_from_env(exe_dir)
+    else {
         return BootOutcome::NotConfigured;
     };
 
@@ -256,6 +298,23 @@ async fn attempt(
         classify_homeserver(&spawn_cfg.homeserver_url, force_routing.is_some() || vm_mode)
     {
         return fatal;
+    }
+
+    // Issue 1124, item 8: a micro-VM runs the worker that is inside its image,
+    // which is of another build than this daemon when the images were not
+    // built again after an upgrade. Asked before anything is spawned, and on
+    // a blocking thread: it hashes the worker binary and waits for `debugfs`,
+    // and this function runs again whenever the channel is restarted.
+    let image_asked = {
+        let use_microvm = spawn_cfg.use_microvm;
+        let exe_dir = exe_dir.map(std::path::Path::to_path_buf);
+        tokio::task::spawn_blocking(move || {
+            kastellan_core::channel::matrix::vm_image_verdict(use_microvm, exe_dir.as_deref())
+        })
+        .await
+    };
+    if let Some(outcome) = classify_vm_image(image_asked) {
+        return outcome;
     }
 
     // Worker backend: Firecracker VM when the operator opted in

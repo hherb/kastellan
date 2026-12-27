@@ -689,7 +689,8 @@ search that is not a declared local endpoint`, and does not contact the address.
 - If the web tools run in micro-VMs, rebuild their images first
   (`bash scripts/build-release.sh`, then
   `bash scripts/workers/microvm/rebuild-all-rootfs.sh`); an older image holds
-  the older worker.
+  the older worker, and the daemon does not register a tool whose image holds
+  another worker than the installed one (see "Stronger cells" below).
 
 ### The mail tool
 
@@ -758,7 +759,29 @@ per worker:
   installed and the worker's image built.
 
 Without the setup, the micro-VM backend refuses to start and the worker
-stays in its ordinary sandbox. The details are in the developer manual,
+stays in its ordinary sandbox.
+
+**After every upgrade, build the images again (Linux).** A virtual machine
+runs the copy of the worker that is inside its image, not the one you just
+installed. So at start the daemon reads the worker out of each image and
+compares it with the installed one:
+
+- If they differ, or the image cannot be read, the tool is not offered to the
+  agent. The log has an ERROR line `worker misconfigured; skipping` that names
+  the image and the two ways out: build the images again, or remove the
+  `KASTELLAN_<WORKER>_USE_MICROVM` setting to run that worker in the ordinary
+  sandbox. For Matrix the line is `CHANNEL DISABLED`, and the channel stays
+  off until you restart the daemon.
+- If the `debugfs` program is there and gives no answer (a disk that does
+  not respond, for one), the log has an ERROR line
+  `micro-VM image could not be looked at`. Nothing is known to be wrong with
+  the image: restart the daemon to ask again. Matrix tries again by itself.
+- If the daemon cannot compare them at all, it logs a WARN line with
+  `was not compared` and starts the worker anyway. This happens when the
+  `debugfs` program is missing (install the package `e2fsprogs`), and for the
+  browser driver, whose worker inside the image is not a single program.
+
+The details are in the developer manual,
 [Chapter 7 — Sandboxing](../../devel/manual/07-sandboxing.md).
 
 ---

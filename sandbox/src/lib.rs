@@ -20,6 +20,11 @@ pub mod guest_kernel_pin;
 // here is plain `std` and its unit tests run everywhere (#690).
 pub mod bounded_command;
 
+// Same reasoning again: reading a file out of an ext4 image is one host
+// command and a hash, asked by the test harness and by the daemon. Its pure
+// half is unit-tested on every host (issue 1124, item 8).
+pub mod ext4_read;
+
 /// Where a Linux guest lists the LSMs it actually has enabled.
 ///
 /// `securityfs`, so it exists only when the kernel was built with it — and its

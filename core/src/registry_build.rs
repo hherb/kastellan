@@ -74,6 +74,38 @@ fn entry_is_vm(_entry: &crate::scheduler::tool_dispatch::ToolEntry) -> bool {
     false
 }
 
+/// The rootfs image a spawn of this entry would boot; `None` for an entry that
+/// does not run in a micro-VM. Asked of the sandbox's own
+/// `linux_firecracker::resolve_image`, the function the spawn uses, so the
+/// image the registry reads at boot is the image that runs (issue 1124,
+/// item 8). Non-Linux builds have no micro-VM image of this kind.
+#[cfg(target_os = "linux")]
+fn vm_rootfs(entry: &crate::scheduler::tool_dispatch::ToolEntry) -> Option<std::path::PathBuf> {
+    entry_is_vm(entry).then(|| {
+        kastellan_sandbox::linux_firecracker::resolve_image(&entry.policy.env).rootfs_path
+    })
+}
+#[cfg(not(target_os = "linux"))]
+fn vm_rootfs(_entry: &crate::scheduler::tool_dispatch::ToolEntry) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// What the assembly asks of the host that [`ResolveCtx`] does not carry. Both
+/// come in from the caller, so the assembly itself stays pure: the daemon
+/// passes the real ones ([`build_tool_registry`]), a test passes fakes.
+pub struct HostProbes<'a> {
+    /// "Is `key` set to a value that is not valid UTF-8?" `ctx.get_env` cannot
+    /// say so itself: it returns `None` for such a value, exactly as for a key
+    /// that is not set (issue 1124, item 6; `registry_build/env_text.rs`).
+    pub env_is_not_text: &'a dyn Fn(&str) -> bool,
+    /// "Does this micro-VM image hold the host's copy of this worker?" The
+    /// arguments are the image, the worker's path inside it, and the host's
+    /// copy; in the daemon it is
+    /// [`crate::workers::rootfs_freshness::compare`] (issue 1124, item 8).
+    pub baked_worker:
+        &'a dyn Fn(&std::path::Path, &str, &std::path::Path) -> crate::workers::rootfs_freshness::Compared,
+}
+
 /// Build the registry of tools the scheduler may dispatch by resolving every
 /// [`WORKER_MANIFESTS`] entry against the host environment. Pre-fetches each
 /// manifest's argv allowlist from the `tool_allowlists` DB table (the only
@@ -135,7 +167,16 @@ pub async fn build_tool_registry(
     //    valid UTF-8, as for a key that is not set; the third argument is how
     //    the assembly tells the two apart and refuses the tool that read it.
     let env_is_not_text = |k: &str| env_text::is_not_text(std::env::var_os(k).as_deref());
-    Ok(assemble_registry_checking_env(WORKER_MANIFESTS, &ctx, &env_is_not_text))
+    //    The fourth is the one read of the host the assembly asks for: the
+    //    worker inside a micro-VM image, held against the host's copy.
+    let probes = HostProbes {
+        env_is_not_text: &env_is_not_text,
+        // Blocks (a file read and a bounded `debugfs` per micro-VM tool), on
+        // this async task. Deliberate: this runs once, at boot, before
+        // anything is served, as the container-image probe after it does.
+        baked_worker: &crate::workers::rootfs_freshness::compare,
+    };
+    Ok(assemble_registry_probing(WORKER_MANIFESTS, &ctx, &probes))
 }
 
 /// Pure assembly: iterate a worker-manifest list against a fully-built
@@ -165,11 +206,31 @@ pub fn assemble_registry(
 /// UTF-8?". `ctx.get_env` cannot say so itself: it returns `None` for such a
 /// value, exactly as for a key that is not set. Still pure: both come in from
 /// the caller.
+///
+/// This is [`assemble_registry_probing`] with a host on which every micro-VM
+/// image holds the host's worker: what a test that is not about images wants.
 pub fn assemble_registry_checking_env(
     manifests: &[&dyn WorkerManifest],
     ctx: &ResolveCtx<'_>,
     env_is_not_text: &dyn Fn(&str) -> bool,
 ) -> (ToolRegistry, Vec<LoadedToolRecord>, Vec<AdvertisedTool>) {
+    use crate::workers::rootfs_freshness::Compared;
+    let probes = HostProbes { env_is_not_text, baked_worker: &|_image, _in_image, _host| Compared::Same };
+    assemble_registry_probing(manifests, ctx, &probes)
+}
+
+/// [`assemble_registry_checking_env`], and a tool that runs in a micro-VM is
+/// registered only if its image holds the worker this host would run (issue
+/// 1124, item 8; the reasons are in `workers/rootfs_freshness.rs`).
+///
+/// Everything the assembly needs to know of the host beyond `ctx` comes in
+/// through `probes`, so it is still pure.
+pub fn assemble_registry_probing(
+    manifests: &[&dyn WorkerManifest],
+    ctx: &ResolveCtx<'_>,
+    probes: &HostProbes<'_>,
+) -> (ToolRegistry, Vec<LoadedToolRecord>, Vec<AdvertisedTool>) {
+    let env_is_not_text = probes.env_is_not_text;
     let mut reg = ToolRegistry::new();
     let mut loaded: Vec<LoadedToolRecord> = Vec::new();
     // Planner-facing tool descriptions, collected ONLY for tools that register
@@ -201,7 +262,9 @@ pub fn assemble_registry_checking_env(
         // too and the check below must come after the last read: it consumes
         // the recorder, so a later use of `ctx` does not compile.
         let screened = match &resolution {
-            Resolution::Register(entry) => spawn_screen::screen(name, entry, ctx),
+            Resolution::Register(entry) => {
+                spawn_screen::screen(name, entry, ctx, probes.baked_worker)
+            }
             _ => None,
         };
         if let Some(detail) = env_text::refusal(name, &recorder.into_not_text(env_is_not_text)) {
