@@ -132,8 +132,8 @@ secrets are never:
   substitution, and redemption rows carry only a hash of the reference.
 - Sent to the LLM — the worker's result and error message are scrubbed of the
   secrets materialized into that call before anyone sees them.
-- Sent out of a force-routed network worker unnoticed — the egress proxy scans
-  intercepted TLS traffic for that worker's own secrets.
+- Sent out of a force-routed network worker verbatim and unnoticed — the egress
+  proxy scans its traffic, plain or intercepted TLS, for the secrets handed to it.
 
 If you are building a feature that uses credentials, take a `secret://`
 reference in the tool's parameters and let the chokepoint substitute it. Do not

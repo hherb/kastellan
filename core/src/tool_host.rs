@@ -100,8 +100,8 @@ pub enum ToolHostError {
 
     /// Egress slice #3b (#268). Dispatch-time leak-scanner provisioning failed
     /// for a secret-bearing force-routed net worker. Fail-CLOSED: the worker is
-    /// never called, so a secret can never reach a net worker the scanner
-    /// cannot watch. The fail-closed audit row was already emitted before this
+    /// never called, so a scannable secret can never reach a net worker the
+    /// scanner cannot watch. The fail-closed audit row was already emitted before this
     /// error. Scheduler treats it like POLICY_DENIED (fail fast, no retry).
     #[error("tool_host: egress leak-scanner provisioning failed: {0}")]
     EgressProvisionFailed(String),
@@ -400,10 +400,10 @@ pub async fn dispatch_with_sink(
     // If this worker has an egress sidecar (a force-routed net worker) and the
     // call carries scannable secret refs, write each secret's value-fingerprint
     // into the sidecar's `secret_hashes.json` BEFORE `worker.call` triggers any
-    // egress, so the proxy's per-connection scanner can catch exfiltration.
+    // egress, so the proxy's scanner can catch exfiltration.
     // `compute_provision` runs synchronously, releasing the `worker.egress`
     // borrow before `worker.call`; `emit_provision` writes the audit rows and,
-    // on a write failure, returns Err — fail CLOSED (D1): a secret never reaches
+    // on a write failure, returns Err — fail CLOSED (D1): a scannable secret never reaches
     // a net worker the scanner cannot watch. No-op for non-net workers
     // (`egress == None`) and for calls with no scannable secrets.
     let provision =

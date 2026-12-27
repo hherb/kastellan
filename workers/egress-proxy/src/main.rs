@@ -2,8 +2,10 @@
 //! worker's host allowlist + SSRF/IP defense per CONNECT, tunnels to the pinned
 //! IP. For TLS tunnels it MITM-terminates with a per-instance CA leaf and
 //! re-originates a validated TLS session to the origin (slice #3a inspection);
-//! plaintext tunnels pass through untouched. The public CA cert is exported as
-//! `ca.pem` next to the UDS for the host to inject into the worker's trust store.
+//! any other tunnel is relayed as it is. Both are scanned for the secrets the
+//! host provisioned, and ended when one is seen (slice #3b, issue 1124). The
+//! public CA cert is exported as `ca.pem` next to the UDS for the host to inject
+//! into the worker's trust store.
 //! Design: docs/superpowers/specs/2026-06-10-egress-proxy-boundary-enforcement-design.md
 //!
 //! Env contract (set by the host-side `core::egress::spawn_sidecar`):
@@ -16,7 +18,8 @@
 //!   KASTELLAN_EGRESS_PROXY_DISABLE_MITM — `"1"` ⇒ never MITM; transparently
 //!       tunnel even a TLS ClientHello. For a worker that does its own
 //!       end-to-end TLS and can't trust our per-instance CA (the browser,
-//!       egress slice #2). Allowlist + SSRF at CONNECT are unaffected.
+//!       egress slice #2). Allowlist + SSRF at CONNECT are unaffected, and the
+//!       leak scan still runs, over ciphertext wherever the worker speaks TLS.
 
 mod ca;
 mod leaf_cache;
@@ -25,6 +28,8 @@ mod pins;
 mod proxy;
 mod report;
 mod request_line;
+mod scanner;
+mod tunnel;
 
 use std::os::unix::net::UnixListener;
 

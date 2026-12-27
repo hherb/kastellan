@@ -259,8 +259,8 @@ What works today:
   with no direct route out. The proxy:
   - enforces a host allowlist, resolves DNS itself, and rejects
     private/loopback/link-local IPs (SSRF);
-  - intercepts TLS and scans the cleartext for the worker's own secrets (the
-    credential-leak scanner);
+  - intercepts TLS and scans the cleartext, and any traffic that is not TLS, for
+    the secrets handed to the worker (the credential-leak scanner);
   - pins server certificates;
   - audits every allow and block decision.
 

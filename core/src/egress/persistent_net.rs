@@ -84,7 +84,7 @@ pub struct NetTransportSpawn<'a> {
     /// Visible is the precondition for the #3b credential-leak scanner, NOT
     /// coverage by it: this transport provisions no `secret_fingerprints` (only
     /// `super::net_worker`'s per-tool-call path does), so no `secret_hashes.json`
-    /// ever lands in the sidecar's scratch and the proxy's `load_patterns` fails
+    /// ever lands in the sidecar's scratch and the proxy's `Scanner` fails
     /// OPEN — nothing on this path is scanned today.
     pub mitm: Mitm<'a>,
     /// A **worker-side** origin cert, appended to `fs_read` so a VM RO-share

@@ -216,6 +216,13 @@ jobs:
           cargo test -p kastellan-llm-router --lib props_url --locked
           cargo test -p kastellan-llm-router --test props_e2e --locked
 
+      # The credential-leak scan and the proxy that applies it. Loopback
+      # sockets only: no Postgres, no sandbox, no internet. The e2e tests
+      # above them skip on a host without those, so this is the only place
+      # where CI sees a leak get past the proxy.
+      - name: cargo test (egress proxy + leak scan — hermetic)
+        run: cargo test -p kastellan-worker-egress-proxy -p kastellan-leak-scan --locked
+
   # `uv.lock` is the one committed lockfile in this repo with NO drift gate.
   # Every cargo step above passes `--locked`, so a `Cargo.toml` edit that was
   # not followed by a `cargo` run fails the build instead of silently rewriting

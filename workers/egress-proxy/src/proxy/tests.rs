@@ -11,6 +11,10 @@ use kastellan_worker_web_common::allowlist::HostAllowlist;
 use super::*;
 use crate::report::{Decision, Reporter, Verdict};
 
+mod connect_line_scan;
+mod plaintext_scan;
+mod tls_scan;
+
 /// rustls needs a process-default CryptoProvider before any ClientConfig/ServerConfig
 /// builder runs. Idempotent across the test binary.
 fn install_provider() {

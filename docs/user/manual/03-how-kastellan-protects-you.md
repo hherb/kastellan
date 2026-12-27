@@ -172,15 +172,17 @@ handles an opaque *reference* to one. The real value is filled in by the core
 for a single call at the last moment, and it is **never** written to the
 audit log's record of the request, **never** sent to the AI model, and
 scrubbed out of the worker's reply before that reply is logged or shown to
-the AI. On the network side, the egress proxy opens up each tool's encrypted
-(HTTPS) traffic, looks for that tool's own secrets in it, and cuts the
-connection if it finds one. It can also pin a site to a known certificate,
-if you configure that.
+the AI. On the network side, the egress proxy looks through each tool's
+traffic for the secrets the agent handed to that tool, and cuts the connection
+if it finds one. It opens up encrypted (HTTPS) traffic to do so, and reads
+plain `http` as it is. It can also pin a site to a known certificate, if you
+configure that.
 
 The honest limits: the scanner recognises a secret only when it appears
 exactly as stored — an encoded or split-up secret slips past — and cutting
-the connection is best-effort, since some bytes may already have gone. The
-browser and the chat-channel connections are not scanned at all (see "What
+the connection is best-effort, since some bytes may already have gone. It does
+not look for a secret shorter than 8 characters or longer than 16 KiB, and it
+does not protect the browser or the chat-channel connections (see "What
 Kastellan does not protect against").
 
 ### Threat 7 — A worker reaches a machine on your private network
@@ -331,7 +333,9 @@ stands today:
 - **Some traffic is checked for destination only.** The headless browser
   and the chat-channel connections (Matrix, and the email channel's link to
   your mail archive) go through the egress proxy, which enforces where they
-  may connect, but their contents are not scanned for leaked secrets.
+  may connect. The secret scan does not protect them: the browser's and
+  Matrix's traffic is encrypted end to end past the doorway, and the channel
+  connections are given no list of secrets to look for.
 - **Two helper services are trusted.** The small brokers that connect
   workers to the embedding model and to the search engine are not yet
   routed through an egress proxy of their own, so a compromised broker

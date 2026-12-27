@@ -19,6 +19,8 @@
 //! is written with brackets in a URL and without them in an address, and every
 //! layer between the two has to agree. They need no internet. The origin and
 //! the spawn helpers live in `web_local/mod.rs`, shared with `web_research_e2e`.
+//! `web_fetch_e2e/plaintext_leak.rs` sends a vault secret to such an endpoint and
+//! proves that the sidecar stops it.
 //!
 //! `[SKIP]`s cleanly when PG, the supervisor, the worker binary, the proxy
 //! binary (force-routed leg), or a working sandbox is missing — same posture as
@@ -48,6 +50,9 @@ use web_local::{
     assert_allowed_connect_audited, built_binary_or_skip, serve_or_skip, spawn_in, tear_down,
     Origin, Reply, BOTH_EGRESS, LOOPBACK_BINDS,
 };
+
+#[path = "web_fetch_e2e/plaintext_leak.rs"]
+mod plaintext_leak;
 
 async fn probe_and_pool(conn_spec: &kastellan_db::conn::ConnectSpec) -> sqlx::PgPool {
     kastellan_db::probe::run(

@@ -1,18 +1,21 @@
-//! Scanning bidirectional relay for the MITM path. Replaces a plain
-//! `copy_bidirectional` when secret fingerprints are provisioned: each
-//! direction is scanned with its own [`RollingMatcher`] *before* the bytes are
-//! forwarded, so the chunk that completes a secret is never relayed. A confirmed
-//! hit aborts the relay (best-effort block — earlier bytes may already have been
-//! forwarded; the kill denies completion + the response round-trip).
+//! Scanning bidirectional relay for the MITM path, in the place of a plain
+//! `copy_bidirectional`: each direction is scanned with its own [`Scanner`]
+//! *before* the bytes are forwarded, so the chunk that completes a secret is
+//! never relayed. A confirmed hit aborts the relay (best-effort block — earlier
+//! bytes may already have been forwarded; the kill denies completion + the
+//! response round-trip).
 //!
 //! The two directions are independent futures driven concurrently: a `write_all`
 //! flushing one half never stalls reads on the other (unlike a single
 //! select-on-`read` loop, where the in-arm `write_all` would block the peer
 //! direction — a head-of-line stall for full-duplex tunnels). Each pump owns its
-//! own half-streams + matcher and shares nothing with the other.
+//! own half-streams + scanner and shares nothing with the other.
 
-use kastellan_leak_scan::{RollingMatcher, SecretFingerprint};
+use std::path::Path;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::scanner::Scanner;
 
 /// Which half of the tunnel a leak was found on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +43,11 @@ pub struct LeakReport {
     pub direction: Direction,
 }
 
-const RELAY_BUF: usize = 16 * 1024;
+/// One read of either relay (this one and `crate::tunnel`).
+pub const RELAY_BUF: usize = 16 * 1024;
 
-/// Relay `client` ↔ `upstream`, scanning both directions for `patterns`.
+/// Relay `client` ↔ `upstream`, scanning both directions for the secrets in the
+/// file `secrets`.
 /// Returns `Ok(Some(report))` on a confirmed leak (caller kills the connection),
 /// `Ok(None)` on clean EOF of both directions, `Err` on a transport error.
 ///
@@ -54,7 +59,7 @@ const RELAY_BUF: usize = 16 * 1024;
 pub async fn scan_relay<C, U>(
     client: C,
     upstream: U,
-    patterns: &[SecretFingerprint],
+    secrets: Option<&Path>,
 ) -> Result<Option<LeakReport>, String>
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -63,9 +68,9 @@ where
     let (cr, cw) = tokio::io::split(client);
     let (ur, uw) = tokio::io::split(upstream);
     // worker → origin (the exfil vector) and origin → worker, each with its own
-    // matcher (the two share no state).
-    let req = pump(cr, uw, RollingMatcher::new(patterns.to_vec()), Direction::Request);
-    let resp = pump(ur, cw, RollingMatcher::new(patterns.to_vec()), Direction::Response);
+    // scanner (the two share no state).
+    let req = pump(cr, uw, Scanner::new(secrets), Direction::Request);
+    let resp = pump(ur, cw, Scanner::new(secrets), Direction::Response);
     tokio::pin!(req, resp);
     let mut req_done = false;
     let mut resp_done = false;
@@ -92,7 +97,7 @@ where
 async fn pump<R, W>(
     mut r: R,
     mut w: W,
-    mut matcher: RollingMatcher,
+    mut scanner: Scanner,
     direction: Direction,
 ) -> Result<Option<LeakReport>, String>
 where
@@ -110,7 +115,7 @@ where
             let _ = w.shutdown().await;
             return Ok(None);
         }
-        if let Some(hit) = matcher.feed(&buf[..n]) {
+        if let Some(hit) = scanner.feed(&buf[..n]) {
             return Ok(Some(LeakReport {
                 sha256_hex: hit.sha256_hex,
                 offset: hit.offset,
@@ -120,17 +125,43 @@ where
         w.write_all(&buf[..n])
             .await
             .map_err(|e| format!("relay {dir} write: {e}"))?;
+        // A TLS stream may take the bytes and still hold them. Without this the
+        // end of a message can wait for the next one, which never comes.
+        w.flush()
+            .await
+            .map_err(|e| format!("relay {dir} write: {e}"))?;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kastellan_leak_scan::fingerprint_value;
+    use kastellan_leak_scan::{fingerprint_value, serialize_hashes};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn fp(v: &[u8]) -> SecretFingerprint {
-        fingerprint_value(v).unwrap()
+    /// A fingerprint file that names `v`.
+    fn secrets(v: &[u8]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(&file, serialize_hashes(&[fingerprint_value(v).unwrap()])).unwrap();
+        file
+    }
+
+    #[tokio::test]
+    async fn a_message_is_flushed_without_waiting_for_the_next_one() {
+        // `BufWriter` stands in for a TLS stream: it takes bytes and keeps them.
+        let (client, mut client_peer) = tokio::io::duplex(4096);
+        let (upstream, mut upstream_peer) = tokio::io::duplex(4096);
+        let upstream = tokio::io::BufWriter::new(upstream);
+        tokio::spawn(async move { scan_relay(client, upstream, None).await });
+
+        client_peer.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        let read = upstream_peer.read_exact(&mut got);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .expect("the relay kept the message")
+            .unwrap();
+        assert_eq!(&got, b"ping");
     }
 
     #[tokio::test]
@@ -139,9 +170,10 @@ mod tests {
         // client<->upstream wired with in-memory duplex pipes.
         let (client, mut client_peer) = tokio::io::duplex(4096);
         let (upstream, upstream_peer) = tokio::io::duplex(4096);
-        let patterns = vec![fp(secret)];
+        let patterns = secrets(secret);
 
-        let relay = tokio::spawn(async move { scan_relay(client, upstream, &patterns).await });
+        let relay =
+            tokio::spawn(async move { scan_relay(client, upstream, Some(patterns.path())).await });
 
         // Worker side writes a request body carrying the secret.
         client_peer
@@ -162,8 +194,9 @@ mod tests {
     async fn clean_traffic_relays_without_report() {
         let (client, mut client_peer) = tokio::io::duplex(4096);
         let (upstream, mut upstream_peer) = tokio::io::duplex(4096);
-        let patterns = vec![fp(b"never-sent-secret-9")];
-        let relay = tokio::spawn(async move { scan_relay(client, upstream, &patterns).await });
+        let patterns = secrets(b"never-sent-secret-9");
+        let relay =
+            tokio::spawn(async move { scan_relay(client, upstream, Some(patterns.path())).await });
 
         client_peer.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         // Upstream side: drain the relayed request then answer.
@@ -189,8 +222,9 @@ mod tests {
         let big = vec![b'A'; 256 * 1024];
         let (client, client_peer) = tokio::io::duplex(8 * 1024);
         let (upstream, upstream_peer) = tokio::io::duplex(8 * 1024);
-        let patterns = vec![fp(b"never-present-secret-x")];
-        let relay = tokio::spawn(async move { scan_relay(client, upstream, &patterns).await });
+        let patterns = secrets(b"never-present-secret-x");
+        let relay =
+            tokio::spawn(async move { scan_relay(client, upstream, Some(patterns.path())).await });
 
         // Peers each both send a large payload and drain the relayed one.
         let req = big.clone();

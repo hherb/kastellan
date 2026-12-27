@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use kastellan_worker_web_common::allowlist::HostAllowlist;
 
+use crate::mitm::relay::{Direction, LeakReport};
 use crate::report::{Decision, Reporter, Verdict};
 use crate::request_line::parse_connect;
+use crate::scanner::Scanner;
 use kastellan_net_classify::is_denied_range;
 
 /// DNS seam: real impl resolves via getaddrinfo; tests stub it.
@@ -103,21 +105,24 @@ pub struct MitmCtx<'a> {
     pub leaf_cache: &'a mut crate::leaf_cache::LeafCache,
     pub upstream_tls: std::sync::Arc<rustls::ClientConfig>,
     /// Path to the host-provisioned `secret_hashes.json` (slice #3b). Re-read
-    /// per MITM connection so dispatch-time additions are picked up. `None`
-    /// disables scanning entirely.
+    /// for every chunk of a connection so dispatch-time additions are picked up
+    /// (`crate::scanner`). `None` disables scanning entirely.
     pub secret_hashes_path: Option<std::path::PathBuf>,
     /// When true, never MITM — always transparently tunnel, even a TLS
     /// ClientHello. Set for workers that do their own end-to-end TLS and cannot
     /// trust our per-instance CA (the browser; egress slice #2). The allowlist +
-    /// SSRF check at CONNECT still apply; only inspection is skipped.
+    /// SSRF check at CONNECT still apply, and so does the leak scan, which then
+    /// sees ciphertext wherever the worker does speak TLS.
     pub disable_mitm: bool,
 }
 
 /// Handle one accepted UDS connection end-to-end. Reads the CONNECT line,
 /// decides, and on `Dial` pins the IP, replies 200, peeks the first tunnel byte,
-/// then branches: MITM-terminate (TLS ClientHello) or plaintext pass-through.
-/// Always emits exactly one decision to `reporter` (transport failures after an
-/// allow may emit an additional allowed-but-failed record).
+/// then branches: MITM-terminate (TLS ClientHello) or tunnel the bytes as they
+/// are. Both branches scan for the provisioned secrets, and the CONNECT line is
+/// scanned before anything is done with it. Always emits exactly one decision to
+/// `reporter` (after an allow, a leak or a pin mismatch emits an additional block,
+/// and a transport failure may emit an additional allowed-but-failed record).
 pub fn handle_conn(
     mut client: UnixStream,
     worker: &str,
@@ -133,6 +138,21 @@ pub fn handle_conn(
             return;
         }
     };
+    // Before the parse: from here on the line's text reaches DNS (a suffix entry
+    // allows any label) and, allowed or refused, `audit_log`. The block therefore
+    // names no host.
+    if let Some(hit) = Scanner::new(mitm.secret_hashes_path.as_deref()).feed(line.as_bytes()) {
+        let leak = LeakReport {
+            sha256_hex: hit.sha256_hex,
+            offset: hit.offset,
+            direction: Direction::Request,
+        };
+        let mut block = leak_block(worker, "", 0, None, false, leak);
+        block.reason = "credential leak in the CONNECT line".into();
+        reporter.report(block);
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+        return;
+    }
     let (host, port) = match parse_connect(&line) {
         Ok(hp) => hp,
         Err(e) => {
@@ -179,7 +199,7 @@ pub fn handle_conn(
             }
             // Peek the first tunnel byte (non-consuming). The CONNECT round-trip
             // guarantees the worker only sends after the 200, so this is the
-            // first tunnel byte. EOF / error → treat as pass-through.
+            // first tunnel byte. EOF / error → relayed as it is (still scanned).
             // When disable_mitm is set (e.g. the browser worker which does its
             // own end-to-end TLS), always tunnel transparently regardless of
             // what the byte looks like — the allowlist + SSRF check above still
@@ -190,8 +210,10 @@ pub fn handle_conn(
                     .unwrap_or(false);
             if is_tls {
                 // MITM branch: the sync `upstream` proved reachability + the 502
-                // path; `intercept` re-dials a tokio stream itself, so drop it.
-                let _ = upstream;
+                // path; `intercept` re-dials a tokio stream itself, so close it
+                // now (`let _ =` would not): an origin that serves one connection
+                // at a time would wait on this one and never see the second.
+                drop(upstream);
                 reporter.report(Decision {
                     worker: worker.into(), host: host.clone(), port,
                     resolved_ip: Some(ip.to_string()), verdict: Verdict::Allowed,
@@ -206,7 +228,11 @@ pub fn handle_conn(
                     reason: allowed_reason(allow, &host).into(), tls_intercepted: false,
                     leak: None,
                 });
-                tunnel(client, upstream);
+                // Not terminated is not "not scanned" (issue 1124): see `tunnel`.
+                let secrets = mitm.secret_hashes_path.as_deref();
+                if let Some(report) = crate::tunnel::tunnel(client, upstream, secrets) {
+                    reporter.report(leak_block(worker, &host, port, Some(ip), false, report));
+                }
             }
         }
     }
@@ -252,7 +278,7 @@ fn run_mitm(
         }
     };
     let upstream_tls = std::sync::Arc::clone(&mitm.upstream_tls);
-    let patterns = load_patterns(&mitm.secret_hashes_path);
+    let secrets = mitm.secret_hashes_path.clone();
     let res = rt.block_on(async move {
         client.set_nonblocking(true).map_err(|e| format!("client nonblocking: {e}"))?;
         let client = tokio::net::UnixStream::from_std(client)
@@ -264,27 +290,14 @@ fn run_mitm(
             mitm.ca,
             mitm.leaf_cache,
             upstream_tls,
-            &patterns,
+            secrets.as_deref(),
         )
         .await
     });
     match res {
         Ok(None) => {} // clean tunnel; the allow decision was already emitted.
         Ok(Some(report)) => {
-            reporter.report(Decision {
-                worker: worker.into(),
-                host: host.into(),
-                port,
-                resolved_ip: Some(ip.to_string()),
-                verdict: Verdict::BlockedCredentialLeak,
-                reason: format!("credential leak in {}", report.direction.as_str()),
-                tls_intercepted: true,
-                leak: Some(crate::report::LeakDecision {
-                    sha256: report.sha256_hex,
-                    offset: report.offset,
-                    direction: report.direction.as_str().to_string(),
-                }),
-            });
+            reporter.report(leak_block(worker, host, port, Some(ip), true, report));
         }
         Err(e) => {
             let (verdict, reason) = classify_mitm_error(&e);
@@ -302,13 +315,31 @@ fn run_mitm(
     }
 }
 
-/// Lazily load the provisioned secret fingerprints for this connection. A
-/// missing/unreadable/empty file degrades to "no scanning" (never an error).
-fn load_patterns(path: &Option<std::path::PathBuf>) -> Vec<kastellan_leak_scan::SecretFingerprint> {
-    let Some(p) = path else { return Vec::new() };
-    match std::fs::read_to_string(p) {
-        Ok(s) => kastellan_leak_scan::parse_hashes(&s),
-        Err(_) => Vec::new(),
+/// The decision for a connection ended because `report`'s secret was seen on it.
+/// One function for both relays, so the audit row reads the same whether or not
+/// the TLS was terminated here (`tls_intercepted` says which).
+fn leak_block(
+    worker: &str,
+    host: &str,
+    port: u16,
+    ip: Option<IpAddr>,
+    tls_intercepted: bool,
+    report: LeakReport,
+) -> Decision {
+    let direction = report.direction.as_str();
+    Decision {
+        worker: worker.into(),
+        host: host.into(),
+        port,
+        resolved_ip: ip.map(|ip| ip.to_string()),
+        verdict: Verdict::BlockedCredentialLeak,
+        reason: format!("credential leak in {direction}"),
+        tls_intercepted,
+        leak: Some(crate::report::LeakDecision {
+            sha256: report.sha256_hex,
+            offset: report.offset,
+            direction: direction.to_string(),
+        }),
     }
 }
 
@@ -350,7 +381,7 @@ fn read_request_line(client: &mut UnixStream) -> std::io::Result<String> {
 /// Non-consuming peek of the first tunnel byte via `recv(MSG_PEEK)` on the raw
 /// fd (std's `UnixStream::peek` is still unstable). Blocks until ≥1 byte is
 /// available or the peer half-closes. Returns `Some(byte)` on a 1-byte peek,
-/// `None` on EOF / a genuine error (caller treats that as plaintext pass-through).
+/// `None` on EOF / a genuine error (the caller then relays the bytes as they are).
 ///
 /// A blocking `recv` can be interrupted by a signal (`EINTR`) before any byte is
 /// observed; we **retry** rather than fall through to `None`, so a TLS flow can't
@@ -376,31 +407,8 @@ fn peek_first_byte(client: &UnixStream) -> Option<u8> {
         if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue; // EINTR: signal interrupted the peek before a byte — retry.
         }
-        return None; // EOF (n == 0) or a genuine error → plaintext pass-through.
+        return None; // EOF (n == 0) or a genuine error → relayed as it is.
     }
-}
-
-/// Bidirectional copy between the client UDS and the upstream TCP stream until
-/// either side closes. One thread per direction.
-fn tunnel(client: UnixStream, upstream: TcpStream) {
-    let (c_read, c_write) = (client.try_clone(), client);
-    let (u_read, u_write) = (upstream.try_clone(), upstream);
-    let (Ok(mut cr), Ok(mut ur)) = (c_read, u_read) else { return };
-    let mut cw = c_write;
-    let mut uw = u_write;
-    let up = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut cr, &mut uw);
-        // Half-close upstream's write side so the origin sees EOF on the client
-        // direction while still draining its own response back to us.
-        let _ = uw.shutdown(std::net::Shutdown::Write);
-    });
-    let _ = std::io::copy(&mut ur, &mut cw);
-    // Upstream closed → tear down both client halves, then reap the up thread.
-    // The asymmetry (Write above, Both here) is intentional: the spawned copy
-    // can still be blocked reading the client, and `join` waits only as long as
-    // the peer keeps its write side open — bounded for a SingleUse worker.
-    let _ = cw.shutdown(std::net::Shutdown::Both);
-    let _ = up.join();
 }
 
 #[cfg(test)]

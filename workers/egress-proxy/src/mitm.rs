@@ -7,19 +7,19 @@ pub mod relay;
 
 /// True iff `first_byte` is the TLS record ContentType for `handshake` (0x16),
 /// i.e. the first byte of a ClientHello. Anything else is treated as an
-/// already-plaintext tunnel (plain-HTTP-over-CONNECT) and passed through.
+/// already-plaintext tunnel (plain-HTTP-over-CONNECT) and relayed as it is, still
+/// scanned (`crate::tunnel`).
 pub fn looks_like_tls(first_byte: u8) -> bool {
     first_byte == 0x16
 }
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use tokio::net::{TcpStream, UnixStream};
-
-use kastellan_leak_scan::SecretFingerprint;
 
 use crate::ca::CaMaterial;
 use crate::leaf_cache::LeafCache;
@@ -45,8 +45,8 @@ fn upstream_server_name(host: &str) -> Result<ServerName<'static>, String> {
 
 /// Terminate the worker's TLS (presenting a CA-signed leaf for `host`) and
 /// re-originate a validated TLS session to the already-resolved `upstream_addr`,
-/// then relay plaintext both ways — scanning for `patterns` when any are
-/// provisioned (slice #3b), or plain copy when empty.
+/// then relay plaintext both ways, scanning for the secrets in the file `secrets`
+/// (slice #3b), those added while the session is open included.
 ///
 /// `upstream_tls` is the trust config for the **real origin** — production wires
 /// `webpki-roots`; tests wire a test-origin CA. Taking it as a parameter keeps
@@ -58,14 +58,12 @@ pub async fn intercept(
     ca: &CaMaterial,
     leaf_cache: &mut LeafCache,
     upstream_tls: Arc<rustls::ClientConfig>,
-    patterns: &[SecretFingerprint],
+    secrets: Option<&Path>,
 ) -> Result<Option<LeakReport>, String> {
-    use tokio::io::copy_bidirectional;
-
     // 1. Server-side: present a leaf for `host`, handshake with the worker.
     let server_cfg = leaf_cache.get_or_issue(ca, host)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
-    let mut client_tls = acceptor
+    let client_tls = acceptor
         .accept(worker_side)
         .await
         .map_err(|e| format!("worker TLS handshake: {e}"))?;
@@ -77,21 +75,14 @@ pub async fn intercept(
         .map_err(|e| format!("dial origin {upstream_addr}: {e}"))?;
     let connector = tokio_rustls::TlsConnector::from(upstream_tls);
     let sni = upstream_server_name(host)?;
-    let mut upstream_tls_stream = connector
+    let upstream_tls_stream = connector
         .connect(sni, upstream_tcp)
         .await
         .map_err(|e| format!("origin TLS handshake: {e}"))?;
 
-    // 3. Plaintext flows here. With no provisioned secrets, use the plain copy
-    //    (zero scan overhead); otherwise scan both directions (slice #3b).
-    if patterns.is_empty() {
-        copy_bidirectional(&mut client_tls, &mut upstream_tls_stream)
-            .await
-            .map_err(|e| format!("tunnel copy: {e}"))?;
-        Ok(None)
-    } else {
-        scan_relay(client_tls, upstream_tls_stream, patterns).await
-    }
+    // 3. Plaintext flows here. Always the scanning relay, also while there is
+    //    nothing to look for: a secret can be provisioned after this point.
+    scan_relay(client_tls, upstream_tls_stream, secrets).await
 }
 
 #[cfg(test)]

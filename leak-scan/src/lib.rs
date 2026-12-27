@@ -1,5 +1,5 @@
 //! Pure, dependency-light credential-leak scanner shared by the egress proxy
-//! (which *detects* leaks on MITM-terminated plaintext) and `core` (which
+//! (which *detects* leaks in the traffic it relays) and `core` (which
 //! *provisions* the per-worker secret-value fingerprints).
 //!
 //! Single source of truth: the fingerprint algorithm here MUST stay identical

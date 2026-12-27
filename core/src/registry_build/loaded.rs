@@ -72,7 +72,7 @@ pub struct NetGrant {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entries: Option<Vec<String>>,
     /// The entries that are declared local endpoints: the ones the tool may
-    /// reach over plain `http`, unscanned and unpinned. Empty, and then
+    /// reach over plain `http`, with no certificate to pin. Empty, and then
     /// absent, for a tool with none, and left out with `entries`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub local_endpoints: Vec<String>,
