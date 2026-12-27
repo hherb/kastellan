@@ -15,25 +15,21 @@ use kastellan_core::egress::audit::decision_to_audit;
 use kastellan_core::egress::leak_provision::{write_secret_hashes, SECRET_HASHES_FILE_NAME};
 use kastellan_core::egress::spawn::{spawn_sidecar, Mitm, SidecarHandle, SidecarSpawn};
 use kastellan_tests_common::egress_forcing::short_scratch_root;
-use kastellan_tests_common::skip::skip_line;
-use kastellan_tests_common::{backend, skip_if_sandbox_unavailable, unique_suffix};
-
-use super::proxy_binary_or_skip;
+use kastellan_tests_common::{
+    backend, egress_proxy_bin_or_skip, skip_if_sandbox_unavailable, unique_suffix,
+};
 
 /// Longer than any step here takes; reached only by a hang.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 /// A sidecar that allows the loopback origin at `port` and nothing else, in a
 /// scratch dir of its own. `None` (after a `[SKIP]` line) where the sandbox or
-/// the binary is missing.
+/// the binary is missing; a failure where the sandbox knob demanded the run.
 fn sidecar(topic: &str, port: u16) -> Option<(SidecarHandle, PathBuf)> {
     if skip_if_sandbox_unavailable() {
         return None;
     }
-    let Some(binary) = proxy_binary_or_skip() else {
-        eprint!("{}", skip_line("egress-proxy binary not built"));
-        return None;
-    };
+    let binary = egress_proxy_bin_or_skip()?;
     // Short, or `<scratch>/egress.sock` overflows `sun_path` on macOS.
     let scratch = short_scratch_root(&format!("{topic}-{}", unique_suffix()));
     std::fs::create_dir_all(&scratch).unwrap();

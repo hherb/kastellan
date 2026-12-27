@@ -55,13 +55,12 @@ use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_research::{web_research_entry, web_research_entry_with_embed};
 use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, PgCluster,
+    backend, bring_up_pg_cluster, built_binary_or_skip, pg_bin_dir_or_skip,
+    skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix, PgCluster,
 };
 
 #[path = "web_local/mod.rs"]
 mod web_local;
-use web_local::built_binary_or_skip;
 
 // The hermetic local-search round trip, in its own file to keep this one short.
 #[path = "web_research_e2e/local_search.rs"]

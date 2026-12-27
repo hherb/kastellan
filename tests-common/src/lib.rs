@@ -127,8 +127,9 @@ pub mod watchdog;
 pub use allowlist::seed_tool_allowlist;
 pub use audit::NoopAuditSink;
 pub use binaries::{
-    cli_binary, cli_command, core_binary, egress_proxy_bin_or_reason, egress_proxy_bin_or_skip,
-    shell_exec_worker_binary, workspace_binary_or_reason, workspace_target_binary,
+    built_binary_or_skip, cli_binary, cli_command, core_binary, egress_proxy_bin_or_reason,
+    egress_proxy_bin_or_skip, shell_exec_worker_binary, workspace_binary_or_reason,
+    workspace_target_binary,
 };
 pub use daemon::{
     assert_cli_failure, assert_cli_success, bring_up_daemon, guard_tier_boot_payload,

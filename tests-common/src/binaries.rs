@@ -8,12 +8,17 @@
 //! the runtime crates.
 //!
 //! All binaries are `cargo build --workspace` artifacts; callers
-//! `[SKIP]` cleanly when `exists()` returns `false` (i.e. the binary
-//! was not built yet — common on a freshly-cloned tree before the
-//! first `cargo build`).
+//! `[SKIP]` cleanly when one was not built yet (common on a freshly-cloned
+//! tree before the first `cargo build`). A suite that spawns one under the
+//! sandbox asks through [`built_binary_or_skip`], so that a run which
+//! *demanded* the sandboxed tier fails on a missing binary instead of
+//! skipping.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::require::UnmetAction;
+use crate::sandbox::SANDBOX_KNOB;
 
 /// Returns the path to `<workspace_root>/target/debug/<name>`,
 /// honouring `CARGO_TARGET_DIR` if set.
@@ -48,8 +53,9 @@ pub fn cli_binary() -> PathBuf {
     workspace_target_binary("kastellan-cli")
 }
 
-/// Path to the egress-proxy sidecar binary, or `None` with a `[SKIP]` line when
-/// it has not been built.
+/// Path to the egress-proxy sidecar binary, or `None` after a `[SKIP]` line
+/// when it has not been built. Under a truthy `KASTELLAN_SANDBOX_REQUIRE_E2E`
+/// the miss is a failure instead (see [`built_binary_or_skip`]).
 ///
 /// Deliberately **debug-only** (via [`workspace_target_binary`]): every forced-
 /// egress e2e that spawns a real sidecar is itself a `cargo test` debug build, so
@@ -57,13 +63,70 @@ pub fn cli_binary() -> PathBuf {
 /// release fallback would reintroduce the stale-binary trap that has already cost
 /// this repo a false leak finding — `locate_microvm_run` prefers `target/release`
 /// and silently ran an old launcher.
+///
+/// # Panics
+///
+/// Under a truthy `KASTELLAN_SANDBOX_REQUIRE_E2E`, naming it and the binary.
 pub fn egress_proxy_bin_or_skip() -> Option<PathBuf> {
-    match egress_proxy_bin_or_reason() {
-        Ok(p) => Some(p),
-        Err(reason) => {
-            eprint!("{}", crate::skip::skip_line(&reason));
-            None
-        }
+    sandboxed_binary_or_skip_to(
+        egress_proxy_bin_or_reason(),
+        SANDBOX_KNOB.action(),
+        &mut std::io::stderr(),
+    )
+}
+
+/// A `cargo build --workspace` artifact that a sandboxed e2e spawns (a worker,
+/// a sidecar), or `None` after one `[SKIP]` line when it has not been built.
+///
+/// # Why this answers to the sandbox knob
+///
+/// A suite that spawns a real worker under the real sandbox cannot run without
+/// the worker's binary, so "not built" is an unmet precondition of the
+/// *sandboxed* tier, exactly like a failed backend probe. Before this helper
+/// each suite wrote its own `eprintln!("[SKIP] … not built")`, and a line
+/// written by hand cannot be turned into a failure by any knob: with
+/// `KASTELLAN_SANDBOX_REQUIRE_E2E=1` a tree whose proxy was never built still
+/// reported every egress test green (issue 1124, item 3). Routed through
+/// [`SANDBOX_KNOB`], the same miss fails a demanded run, which is what allows
+/// the `egress` gate profile to refuse any `[SKIP]` at all.
+///
+/// It prints no `[E2E]` line when the binary is there. The tier's evidence is
+/// the line `skip_if_sandbox_unavailable` prints, and a suite that spawns under
+/// the sandbox calls that too.
+///
+/// # Panics
+///
+/// Under a truthy `KASTELLAN_SANDBOX_REQUIRE_E2E`, naming it and the binary.
+pub fn built_binary_or_skip(name: &str) -> Option<PathBuf> {
+    built_binary_or_skip_to(name, SANDBOX_KNOB.action(), &mut std::io::stderr())
+}
+
+/// [`built_binary_or_skip`] with the knob's decision supplied and the skip
+/// line written to `out`, so a unit test can check both arms without setting
+/// the process environment or printing a real `[SKIP]` line into a run's log.
+pub fn built_binary_or_skip_to(
+    name: &str,
+    action: UnmetAction,
+    out: &mut dyn std::io::Write,
+) -> Option<PathBuf> {
+    sandboxed_binary_or_skip_to(workspace_binary_or_reason(name), action, out)
+}
+
+/// The one place a binary lookup's result becomes a verdict: the path when it
+/// was found, otherwise a `[SKIP]` line (`action` is [`UnmetAction::Skip`]) or
+/// a panic that names the sandbox knob and `reason` ([`UnmetAction::Fail`]).
+///
+/// Takes the lookup's result, not a name, so that a caller with a reason of
+/// its own (the egress proxy's names the one package to build) shares the
+/// verdict instead of copying it.
+pub fn sandboxed_binary_or_skip_to(
+    found: Result<PathBuf, String>,
+    action: UnmetAction,
+    out: &mut dyn std::io::Write,
+) -> Option<PathBuf> {
+    match found {
+        Ok(path) => Some(path),
+        Err(reason) => SANDBOX_KNOB.report_unmet_to(action, &reason, out),
     }
 }
 
@@ -123,9 +186,70 @@ pub fn cli_command(data_dir: &Path, user: &str) -> Command {
 
 #[cfg(test)]
 mod tests {
-    use super::{egress_proxy_bin_or_reason, workspace_binary_or_reason, workspace_target_binary};
+    use super::{
+        built_binary_or_skip_to, egress_proxy_bin_or_reason, sandboxed_binary_or_skip_to,
+        workspace_binary_or_reason, workspace_target_binary,
+    };
     use crate::env::{env_lock, EnvVarGuard};
+    use crate::require::UnmetAction;
+    use crate::sandbox::SANDBOX_REQUIRE_ENV;
+    use crate::skip::skip_line;
     use std::path::PathBuf;
+
+    /// A binary nobody builds, so the lookup misses on every host.
+    const ABSENT: &str = "kastellan-worker-does-not-exist";
+
+    /// Where no run was demanded, a missing binary is exactly one `[SKIP]` line
+    /// that names the binary and the command that builds it, and `None`, so
+    /// the calling test returns.
+    #[test]
+    fn a_missing_binary_is_one_skip_line_where_no_run_was_demanded() {
+        let mut sink = Vec::new();
+        let got = built_binary_or_skip_to(ABSENT, UnmetAction::Skip, &mut sink);
+        assert_eq!(got, None);
+        let reason = format!("{ABSENT} not built; run `cargo build --workspace`");
+        assert_eq!(String::from_utf8(sink).expect("utf8"), skip_line(&reason));
+    }
+
+    /// Under the sandbox knob the same miss is a failure that names the knob
+    /// (so the operator reads it as their own demand) and the binary (so they
+    /// know what to build). This is what lets a gate profile cap `[SKIP]` at 0.
+    #[test]
+    fn a_missing_binary_fails_a_demanded_sandboxed_run_by_name() {
+        let err = std::panic::catch_unwind(|| {
+            built_binary_or_skip_to(ABSENT, UnmetAction::Fail, &mut Vec::new())
+        })
+        .expect_err("a demanded run must not skip");
+        let msg = err.downcast_ref::<String>().map(String::as_str).expect("String payload");
+        assert!(msg.contains(SANDBOX_REQUIRE_ENV), "names the knob: {msg}");
+        assert!(msg.contains(ABSENT), "names the binary: {msg}");
+        assert!(msg.contains("cargo build --workspace"), "names the remedy: {msg}");
+    }
+
+    /// A binary that is there is handed back untouched, with nothing written,
+    /// whether or not the run was demanded: a `[SKIP]` beside a found binary
+    /// would fail a gate that caps them at 0.
+    #[test]
+    fn a_built_binary_is_handed_back_and_nothing_is_written() {
+        for action in [UnmetAction::Skip, UnmetAction::Fail] {
+            let mut sink = Vec::new();
+            let path = PathBuf::from("/some/target/debug/a-worker");
+            let got = sandboxed_binary_or_skip_to(Ok(path.clone()), action, &mut sink);
+            assert_eq!(got, Some(path), "{action:?}");
+            assert!(sink.is_empty(), "{action:?} wrote {sink:?}");
+        }
+    }
+
+    /// The reason a caller found is the one that is printed: the egress
+    /// proxy's names the command that builds that one package.
+    #[test]
+    fn the_skip_line_carries_the_reason_the_lookup_gave() {
+        let mut sink = Vec::new();
+        let reason = "egress-proxy not built; run `cargo build -p kastellan-worker-egress-proxy`";
+        let got = sandboxed_binary_or_skip_to(Err(reason.to_string()), UnmetAction::Skip, &mut sink);
+        assert_eq!(got, None);
+        assert_eq!(String::from_utf8(sink).expect("utf8"), skip_line(reason));
+    }
 
     /// A missing artifact yields a reason that names BOTH the binary and the
     /// command that produces it. Under `KASTELLAN_MICROVM_REQUIRE_E2E` this

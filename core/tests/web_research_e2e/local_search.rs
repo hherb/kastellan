@@ -7,11 +7,12 @@ use std::net::{SocketAddr, TcpListener};
 use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::dispatch;
 use kastellan_core::workers::web_research::web_research_entry;
+use kastellan_tests_common::egress_proxy_bin_or_skip;
 use kastellan_tests_common::sandbox::SANDBOX_KNOB;
 
 use super::web_local::{
-    assert_allowed_connect_audited, built_binary_or_skip, serve_or_skip, spawn_in, tear_down,
-    Egress, Origin, Reply, BOTH_EGRESS,
+    assert_allowed_connect_audited, serve_or_skip, spawn_in, tear_down, Egress, Origin, Reply,
+    BOTH_EGRESS,
 };
 use super::{dispatch_runtime, probe_and_pool, ready_or_skip};
 
@@ -54,7 +55,7 @@ fn serve_search_and_page(undeclared: SocketAddr) -> Option<Origin> {
 
 #[test]
 fn a_local_search_and_its_pages_round_trip_without_a_row() {
-    let Some(proxy) = built_binary_or_skip("kastellan-worker-egress-proxy") else {
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
     // The endpoint is filled in per leg; the content allowlist stays empty —

@@ -18,7 +18,9 @@
 //! - (d) the live `pg_decision_sink` persists decisions to `audit_log` (PG-gated).
 //!
 //! `[SKIP]`s cleanly when the sandbox / proxy binary / Postgres are missing —
-//! same skip-as-pass posture as `egress_proxy_e2e.rs`. Compiled on Linux + macOS
+//! same skip-as-pass posture as `egress_proxy_e2e.rs`, and like it a failure
+//! under the sandbox and Postgres knobs, which `bash scripts/run-e2e-gate.sh
+//! egress` sets. Compiled on Linux + macOS
 //! (the coupling is cross-platform); the no-direct-route assertion is Linux-only
 //! (`getent` + netns semantics; the macOS Seatbelt twin is `seatbelt_uds_probe`).
 
@@ -27,7 +29,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,17 +38,11 @@ use kastellan_core::tool_host::WorkerSpec;
 
 use kastellan_sandbox::{Net, SandboxPolicy};
 use kastellan_tests_common::{
-    backend, skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary,
+    backend, egress_proxy_bin_or_skip, skip_if_sandbox_unavailable, unique_suffix,
 };
 use kastellan_tests_common::egress_forcing::{
     assert_connect_established, minted_uds, short_scratch_root,
 };
-
-/// Locate the built proxy binary; `[SKIP]` if absent (mirrors `egress_proxy_e2e`).
-fn proxy_binary_or_skip() -> Option<PathBuf> {
-    let p = workspace_target_binary("kastellan-worker-egress-proxy");
-    p.exists().then_some(p)
-}
 
 /// A minimal force-routable worker policy: `Net::Allowlist` (the only net mode
 /// the auto-flip force-routes) over the given allowlist. The coupling rewrites
@@ -67,8 +62,7 @@ fn forced_coupling_enforces_allowlist_and_ingests_decisions() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(proxy) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
 
@@ -210,8 +204,7 @@ fn forced_coupling_worker_has_no_direct_route() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(proxy) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
 
@@ -337,8 +330,7 @@ fn real_mitm_fetch_through_sidecar() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(proxy) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(proxy) = egress_proxy_bin_or_skip() else {
         return;
     };
     let scratch_root = short_scratch_root(&format!("mitm-{}", unique_suffix()));

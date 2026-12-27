@@ -40,8 +40,8 @@ use kastellan_tests_common::mock_localmail::{
     CANNED_MESSAGE_ID_HEADER,
 };
 use kastellan_tests_common::{
-    backend, egress_proxy_bin_or_skip, skip_if_sandbox_unavailable, unique_suffix,
-    workspace_target_binary,
+    backend, built_binary_or_skip, egress_proxy_bin_or_skip, skip_if_sandbox_unavailable,
+    unique_suffix, workspace_target_binary,
 };
 
 /// The email worker binary this file drives.
@@ -75,16 +75,15 @@ fn driver_runtime() -> tokio::runtime::Runtime {
 }
 
 /// Common skip gate. Returns the egress-proxy binary path, or `None` after
-/// printing the `[SKIP]` line for whichever prerequisite is missing.
+/// printing the `[SKIP]` line for whichever prerequisite is missing. Under
+/// `KASTELLAN_SANDBOX_REQUIRE_E2E` (set by `bash scripts/run-e2e-gate.sh
+/// egress`) each of the three is a failure instead.
 fn proxy_or_skip() -> Option<std::path::PathBuf> {
     if skip_if_sandbox_unavailable() {
         return None;
     }
     let proxy = egress_proxy_bin_or_skip()?;
-    if !workspace_target_binary(EMAIL_WORKER).exists() {
-        eprintln!("\n[SKIP] {EMAIL_WORKER} not built; run cargo build --workspace\n");
-        return None;
-    }
+    built_binary_or_skip(EMAIL_WORKER)?;
     Some(proxy)
 }
 

@@ -42,6 +42,7 @@ use crate::require::{RequireKnob, KNOBS};
 
 mod callers;
 mod discovery;
+mod egress;
 mod filtered;
 mod ignored;
 mod mid_line;
