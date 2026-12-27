@@ -40,7 +40,10 @@ pub struct NetWorkerSpawn<'a> {
     pub spec: &'a WorkerSpec<'a>,
     pub allowlist: &'a [String],
     pub worker_name: &'a str,
-    /// Secret-value fingerprints for the #3b leak scanner (empty today).
+    /// Secret-value fingerprints for the #3b leak scanner that are known at
+    /// spawn. Empty in production, which does not mean "nothing is scanned":
+    /// each call's secrets are added before the call, by
+    /// `EgressSidecar::provision_dispatch_secrets` (#268).
     pub secret_fingerprints: &'a [SecretFingerprint],
     /// SPKI pin JSON for the #4 cert pinner (`None` today). Passed opaque to the
     /// sidecar env; the proxy parses + enforces.
@@ -246,7 +249,8 @@ where
     // scratch dir (slice #3b). Best-effort: a provisioning write failure must
     // not abort an otherwise-healthy worker — it only disables leak scanning,
     // which is defense-in-depth, not a containment boundary. Today's callers
-    // pass an empty slice (no egress worker carries secrets yet).
+    // pass an empty slice; the secrets of a call arrive with the call
+    // (`provision_dispatch_secrets`), and that write does fail closed.
     match sidecar.uds_path.parent() {
         Some(scratch_dir) => {
             if let Err(e) = provision_secret_hashes(scratch_dir, params.secret_fingerprints) {

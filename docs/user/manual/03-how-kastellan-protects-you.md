@@ -331,7 +331,9 @@ stands today:
 - **Some traffic is checked for destination only.** The headless browser
   and the chat-channel connections (Matrix, and the email channel's link to
   your mail archive) go through the egress proxy, which enforces where they
-  may connect, but their contents are not scanned for leaked secrets.
+  may connect. The secret scan does not protect them: the browser's and
+  Matrix's traffic is encrypted end to end past the doorway, and the channel
+  connections are given no list of secrets to look for.
 - **Two helper services are trusted.** The small brokers that connect
   workers to the embedding model and to the search engine are not yet
   routed through an egress proxy of their own, so a compromised broker

@@ -40,7 +40,8 @@ pub struct LeakReport {
     pub direction: Direction,
 }
 
-const RELAY_BUF: usize = 16 * 1024;
+/// One read of either relay (this one and `crate::tunnel`).
+pub const RELAY_BUF: usize = 16 * 1024;
 
 /// Relay `client` ↔ `upstream`, scanning both directions for `patterns`.
 /// Returns `Ok(Some(report))` on a confirmed leak (caller kills the connection),

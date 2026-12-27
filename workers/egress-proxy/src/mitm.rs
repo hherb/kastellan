@@ -7,7 +7,8 @@ pub mod relay;
 
 /// True iff `first_byte` is the TLS record ContentType for `handshake` (0x16),
 /// i.e. the first byte of a ClientHello. Anything else is treated as an
-/// already-plaintext tunnel (plain-HTTP-over-CONNECT) and passed through.
+/// already-plaintext tunnel (plain-HTTP-over-CONNECT) and relayed as it is, still
+/// scanned (`crate::tunnel`).
 pub fn looks_like_tls(first_byte: u8) -> bool {
     first_byte == 0x16
 }

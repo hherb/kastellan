@@ -175,7 +175,13 @@ built, and force-routing is **on by default** in the supervised deployment:
   `audit_log`.
 - **Slice #3 — TLS intercept + credential-leak scan.** The proxy MITMs the
   worker's TLS with a per-spawn CA the worker trusts, scans the cleartext for
-  credential leaks, and re-originates TLS upstream itself.
+  credential leaks, and re-originates TLS upstream itself. A connection it does
+  not terminate (plain `http`, any other non-TLS bytes, a worker whose TLS is
+  left alone) is scanned as it passes, in both directions
+  ([`tunnel.rs`](../workers/egress-proxy/src/tunnel.rs)), so a compromised worker
+  cannot skip the scan by not speaking TLS. What is looked for is each secret a
+  tool call hands the worker as a `secret://` ref: `tool_host` writes its
+  fingerprint to the sidecar before the call, and refuses the call if it cannot.
 - **Slice #4 — SPKI cert pinning.** `KASTELLAN_EGRESS_PROXY_PINS` pins upstream
   origins by SPKI hash (`PinningVerifier`, on the re-origination leg). No pins
   are provisioned by default; unset means standard webpki validation.
@@ -246,9 +252,11 @@ public results must not be declared, even though it listens on loopback; declare
 it would put every other declared endpoint back within reach of a public search
 result. A service on which a `GET` has side effects must not be declared either.
 The redirect rule and the search-hit rule are the worker's own and do not bind a
-compromised worker. The proxy tunnels plain-`http` traffic without
-inspecting it, so the credential-leak scan and SPKI pinning do not apply to
-these requests, and a *compromised* web worker can send arbitrary bytes to a
+compromised worker. Under force-routing the proxy scans plain-`http` traffic for
+the secrets a call handed the worker, as it does TLS traffic, and ends the
+connection when it sees one. It checks nothing else about that traffic: SPKI
+pinning does not apply (there is no certificate), a secret that is encoded is
+not recognised, and a *compromised* web worker can send arbitrary bytes to a
 declared port, not only HTTP `GET`s. Without force-routing a host-sandboxed web
 worker shares the host network, so a *compromised* one reaches every loopback
 port, declared or not. That predates this key and the key does not widen it: the
@@ -288,14 +296,16 @@ transport, or route the browser through the `MacosContainer` VM-netns backend).
 
 **Residual risks, stated honestly.** The credential-leak scan sees only
 cleartext crossing the proxy and matches **verbatim contiguous bytes** — an
-encoded, split, or worker-side-encrypted secret evades it. TLS intercept
+encoded, split, or worker-side-encrypted secret evades it. It looks only for
+secrets that tool calls handed the worker as `secret://` refs. TLS intercept
 applies only where the worker trusts the proxy CA: the browser-driver's
-Chromium and the `email-in` channel worker ride their sidecars as
+Chromium and the **Matrix** channel worker ride their sidecars as
 **transparent tunnels** (no MITM) — still force-routed and
-allowlist/SSRF-enforced, but their TLS payload is not inspected, and
-`KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` has no effect on the email channel's
-tunnel (a known slice-3 gap; the `mail` *tool* worker's MITM'd sidecar is
-covered). `Net::ProxyEgress` is the policy variant the proxy itself runs
+allowlist/SSRF-enforced, but their TLS payload is not inspected. The `email-in`
+channel worker is **intercepted, but not leak-scanned**: its sidecar terminates
+the TLS (so `KASTELLAN_EGRESS_UPSTREAM_EXTRA_CA` does apply to it), but a channel
+worker is not driven by tool calls, no fingerprints are provisioned for it, and
+the scan has nothing to look for. The same holds for Matrix. `Net::ProxyEgress` is the policy variant the proxy itself runs
 under.
 
 ## Communication channel (adversary #5)
@@ -413,7 +423,8 @@ egress-sidecar slice; until then the brokers' backends are trusted inputs.
 - Whether `python-exec` should default to micro-VM rather than seccomp/Seatbelt-only.
 - Concrete `setrlimit` budgets per worker class (macOS has only `RLIMIT_CPU`
   worker-side; Seatbelt enforces no memory/pids cap).
-- Force-routing (`KASTELLAN_EGRESS_FORCE_ROUTING`) is opt-in; making it the
-  default with an explicit opt-out is recommended before release.
+- The legacy unforced path. The supervised deployment sets
+  `KASTELLAN_EGRESS_FORCE_ROUTING=1`, but a daemon started by hand without it
+  gives networked workers a direct route.
 - Route the brokers through egress sidecars (above).
 - Bind `secret://` refs to an allowed-tool set at `materialize`.

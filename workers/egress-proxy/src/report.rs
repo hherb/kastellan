@@ -45,7 +45,8 @@ pub struct Decision {
     pub verdict: Verdict,
     pub reason: String,
     /// True when this allowed CONNECT was TLS-terminated + re-originated by the
-    /// proxy (MITM). False for blocks and for plaintext pass-through tunnels.
+    /// proxy (MITM). False for a tunnel relayed as it is, and for a block other
+    /// than a leak or a pin mismatch found inside an intercepted connection.
     /// Default false so existing constructors and the host-side audit stay
     /// backward-compatible. (Slice #3a — the only new plaintext-adjacent signal.)
     #[serde(default)]
