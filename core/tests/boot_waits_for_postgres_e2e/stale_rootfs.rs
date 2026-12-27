@@ -6,7 +6,7 @@
 //! (`core/src/registry_build/tests/stale_rootfs.rs`), both with a faked read of
 //! the image. This file proves what a fake cannot: that the **daemon** hands
 //! the registry and the Matrix boot the real reader, and that the reader works
-//! from the daemon's own environment. It starts the real `kastellan` four times
+//! from the daemon's own environment. It starts the real `kastellan` five times
 //! against real ext4 images and reads its log.
 //!
 //! No VM is booted. Registering a tool spawns nothing, and the one boot that
@@ -248,7 +248,37 @@ fn a_micro_vm_worker_starts_only_when_its_image_holds_the_hosts_copy() {
         assert!(warning.contains(needle), "{needle:?} missing from the warning: {warning}");
     }
 
-    // 4. The Matrix channel in a micro-VM, on an image that holds another
+    // 4. A `debugfs` that is there and cannot be started (a file of that name
+    //    that is not executable): the daemon learned nothing about the image.
+    //    The tool is not registered on an image nobody looked at, and the log
+    //    does not call the image broken or the tool misconfigured.
+    let broken = root.join("broken-debugfs");
+    std::fs::create_dir_all(&broken).expect("create a PATH dir");
+    std::fs::write(broken.join("debugfs"), "not a program\n").expect("write a debugfs that cannot run");
+    let log = boot_log(
+        &data_dir,
+        &home,
+        &web_fetch_in_a_vm(&fresh, &broken.display().to_string()),
+        AFTER_THE_REGISTRY,
+    );
+    let lines = about_web_fetch(&log);
+    assert!(
+        !lines.iter().any(|l| l.contains("registering tool")),
+        "web-fetch must not register on an image nobody looked at; its lines:\n{lines:#?}"
+    );
+    let unanswered = lines
+        .iter()
+        .find(|l| l.contains("could not be looked at"))
+        .unwrap_or_else(|| panic!("no line for a reader that gave no answer; its lines:\n{lines:#?}"));
+    for needle in ["\"level\":\"ERROR\"", "debugfs could not be started", "web-fetch.ext4"] {
+        assert!(unanswered.contains(needle), "{needle:?} missing from the line: {unanswered}");
+    }
+    assert!(
+        !lines.iter().any(|l| l.contains("worker misconfigured") || l.contains("differs from")),
+        "nothing is known to be wrong with the image; its lines:\n{lines:#?}"
+    );
+
+    // 5. The Matrix channel in a micro-VM, on an image that holds another
     //    worker: the channel is not started and not retried, before any worker
     //    is spawned (so nothing here dials the homeserver, which is not a real
     //    one).

@@ -66,6 +66,9 @@ fn classify_homeserver(homeserver_url: &str, forced: bool) -> Option<BootOutcome
 /// * An image that holds another worker than the host's, or none that could be
 ///   read, is **fatal**, like a homeserver that can never be reached: it will
 ///   not mend by trying again, and each try would log the same refusal.
+/// * A reader that gave no answer (it hung, or could not be started) says
+///   nothing about the image, and may answer the next time:
+///   [`BootOutcome::Retry`]. The worker is not started meanwhile.
 /// * An image that could not be compared is a warning, and the boot goes on.
 /// * `None` (no micro-VM) and a fresh image say nothing.
 /// * The check runs on a blocking thread (it reads files and waits for a
@@ -94,6 +97,7 @@ fn classify_vm_image(
             None
         }
         Verdict::Refused { detail } => Some(BootOutcome::Fatal(anyhow::anyhow!("{detail}"))),
+        Verdict::Unanswered { detail } => Some(BootOutcome::Retry(anyhow::anyhow!("{detail}"))),
     }
 }
 

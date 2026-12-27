@@ -70,6 +70,30 @@ fn an_image_the_reader_could_not_read_is_refused_with_the_readers_words() {
     assert!(!detail.contains("differs"), "{detail}");
 }
 
+/// A reader that gave no answer is not a finding about the image, so it is not
+/// worded as one: no "corrupt", no "differs". It is not a pass either.
+#[test]
+fn a_reader_that_gave_no_answer_is_neither_a_refusal_of_the_image_nor_a_pass() {
+    let run = "`debugfs -R cat` did not answer within 10s".to_string();
+    let detail = match verdict_of(Compared::ReaderGaveNoAnswer(run.clone())) {
+        Verdict::Unanswered { detail } => detail,
+        other => panic!("expected Unanswered, got {other:?}"),
+    };
+    for needle in [
+        run.as_str(),
+        "/var/lib/kastellan/microvm/web-fetch.ext4",
+        IN_IMAGE,
+        SWITCH,
+        "is not started",
+        "says nothing about the image",
+    ] {
+        assert!(detail.contains(needle), "{needle:?} missing from: {detail}");
+    }
+    for wrong in ["corrupt", "cut short", "differs"] {
+        assert!(!detail.contains(wrong), "{wrong:?} in: {detail}");
+    }
+}
+
 /// The three cases in which nothing could be compared, and no fault of the
 /// image was seen. Each is said, in its own words, and none refuses: a host
 /// that cannot read images says nothing about this image.

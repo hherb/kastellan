@@ -136,6 +136,17 @@ pub(super) fn screen(
             tracing::error!(tool = name, %detail, "worker misconfigured; skipping");
             return None;
         }
+        // Not "misconfigured": nothing is known to be wrong. The registry is
+        // built once, so the next start of the daemon is the next time this
+        // is asked.
+        Some(rootfs_freshness::Verdict::Unanswered { detail }) => {
+            tracing::error!(
+                tool = name,
+                %detail,
+                "micro-VM image could not be looked at; skipping the worker until the daemon is restarted"
+            );
+            return None;
+        }
     }
     // #459 generic guard: a force-routed worker whose
     // Net::Allowlist carries `localhost` NAMES is statically dead

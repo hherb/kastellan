@@ -73,3 +73,34 @@ fn the_digest_is_lower_case_hex_of_sha256() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
+
+/// How a run of `debugfs` that gave nothing to look at is read. Only "not
+/// found" means the host has no reader; every other way is "no answer this
+/// time", and none of them is a finding about the image.
+#[test]
+fn a_run_that_gave_no_answer_is_neither_a_missing_reader_nor_an_unreadable_image() {
+    use crate::bounded_command::TimedOut;
+    use std::io::{Error, ErrorKind};
+    use std::time::Duration;
+
+    assert_eq!(run_failure(ProbeFailure::Spawn(Error::from(ErrorKind::NotFound))), ReadFailure::NoReader);
+
+    let no_answer = |failure: ProbeFailure| match run_failure(failure) {
+        ReadFailure::NoAnswer { detail } => detail,
+        other => panic!("expected NoAnswer, got {other:?}"),
+    };
+    // Found and not startable (not executable, out of processes).
+    let denied = no_answer(ProbeFailure::Spawn(Error::from(ErrorKind::PermissionDenied)));
+    assert!(denied.contains("could not be started"), "{denied}");
+    let again = no_answer(ProbeFailure::Spawn(Error::from(ErrorKind::WouldBlock)));
+    assert!(again.contains("could not be started"), "{again}");
+    // Ran, and its output could not be read to the end.
+    let unread = no_answer(ProbeFailure::Unread(Error::from(ErrorKind::BrokenPipe)));
+    assert!(unread.contains("could not be read"), "{unread}");
+    // Ran, and did not finish inside its budget.
+    let wedged = no_answer(ProbeFailure::Wedged(TimedOut {
+        budget: Duration::from_secs(10),
+        partial_stderr: String::new(),
+    }));
+    assert!(wedged.contains("debugfs -R cat"), "{wedged}");
+}

@@ -23,8 +23,8 @@ use crate::bounded_command::{probe_output, timed_out_reason, ProbeFailure, PROBE
 
 /// Why a file could not be read out of an image.
 ///
-/// Two causes, kept apart because they call for different answers. The first
-/// says nothing about the image; the second is evidence about it.
+/// Three causes, kept apart because they call for different answers. The
+/// first two say nothing about the image; the third is evidence about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadFailure {
     /// There is no `debugfs` on this host, so **no** image can be read here.
@@ -32,6 +32,21 @@ pub enum ReadFailure {
     /// Told apart from [`ReadFailure::Unreadable`] by how the spawn failed
     /// (`ErrorKind::NotFound`), never by reading the command's output.
     NoReader,
+    /// There is a `debugfs`, and this time it gave no answer: it could not be
+    /// started (out of processes, not executable), it did not finish inside
+    /// its budget, or its output could not be read to the end. `detail` says
+    /// which, for the operator.
+    ///
+    /// ⚠️ Not [`ReadFailure::NoReader`]: a reader that hangs exists, and read
+    /// as "no reader" a stuck read would pass every image on the host. And
+    /// not [`ReadFailure::Unreadable`]: nothing was learned about the image,
+    /// and the same question may be answered a minute later. A caller that
+    /// tells an operator "the image is corrupt, build it again" on this is
+    /// sending them to a ten-minute build that mends nothing.
+    NoAnswer {
+        /// What went wrong with the run.
+        detail: String,
+    },
     /// The reader ran and did not produce this file: the image is missing,
     /// cut short, corrupt or not ext4, or it has no file at that path.
     /// `detail` is what the reader said, for the operator. Never matched on.
@@ -84,37 +99,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// The run is bounded ([`PROBE_BUDGET`], #690): a `debugfs` that never answers
 /// would otherwise hold a daemon's start, or a test sweep, for ever and say
-/// nothing. **Measured on the DGX:** reading a 398 032-byte file back takes
+/// nothing. A run that gave no answer is [`ReadFailure::NoAnswer`]
+/// ([`run_failure`]), never a finding about the image. **Measured on the DGX:** reading a 398 032-byte file back takes
 /// 0.01 s at most, even from a 1.3 GB image.
 pub fn file_sha256(image: &Path, in_image: &str) -> Result<String, ReadFailure> {
     let mut cmd = std::process::Command::new("debugfs");
     cmd.args(debugfs_argv(image, in_image));
-    let output = match probe_output(&mut cmd, PROBE_BUDGET) {
-        Ok(output) => output,
-        Err(ProbeFailure::Spawn(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ReadFailure::NoReader)
-        }
-        Err(ProbeFailure::Spawn(e) | ProbeFailure::Unread(e)) => {
-            return Err(ReadFailure::Unreadable { detail: format!("debugfs: {e}") })
-        }
-        // ⚠️ A reader that hangs is NOT a host without a reader: it exists,
-        // and it says nothing about whether the image is right. Read as
-        // `NoReader`, a stuck read would pass every image on the host.
-        Err(ProbeFailure::Wedged(t)) => {
-            return Err(ReadFailure::Unreadable {
-                detail: timed_out_reason(
-                    "debugfs -R cat",
-                    &t,
-                    "the image may be on an unresponsive filesystem, or corrupt enough to stall \
-                     the inode walk",
-                ),
-            })
-        }
-    };
+    let output = probe_output(&mut cmd, PROBE_BUDGET).map_err(run_failure)?;
     if output.stdout.is_empty() {
         return Err(ReadFailure::Unreadable { detail: debugfs_complaint(&output.stderr) });
     }
     Ok(sha256_hex(&output.stdout))
+}
+
+/// Why a run of `debugfs` gave no output to look at. Pure.
+///
+/// * Not found on `PATH`: [`ReadFailure::NoReader`]. Told by the kind of the
+///   spawn error, never by reading output.
+/// * Any other way of not starting, a run that did not finish in its budget,
+///   and output that could not be read to the end: [`ReadFailure::NoAnswer`].
+///
+/// Never [`ReadFailure::Unreadable`], which is a finding about the image:
+/// that one needs a run that finished ([`file_sha256`]).
+pub fn run_failure(failure: ProbeFailure) -> ReadFailure {
+    match failure {
+        ProbeFailure::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => ReadFailure::NoReader,
+        ProbeFailure::Spawn(e) => {
+            ReadFailure::NoAnswer { detail: format!("debugfs could not be started: {e}") }
+        }
+        ProbeFailure::Unread(e) => {
+            ReadFailure::NoAnswer { detail: format!("the output of debugfs could not be read: {e}") }
+        }
+        ProbeFailure::Wedged(t) => ReadFailure::NoAnswer {
+            detail: timed_out_reason(
+                "debugfs -R cat",
+                &t,
+                "the image may be on an unresponsive filesystem, or corrupt enough to stall the \
+                 inode walk",
+            ),
+        },
+    }
 }
 
 /// The last line of `debugfs`'s stderr that says something, for the operator.

@@ -31,11 +31,22 @@
 //! | the reader ran and got no worker out of the image | **refused**: missing, cut short, corrupt, or another tool's image |
 //! | the host has no copy, or it cannot be read | a warning; the worker starts |
 //! | the host has no `debugfs` | a warning; the worker starts |
+//! | there is a `debugfs` and it gave no answer this time | **not answered**: the worker is not started on it, and the question can be asked again |
 //!
-//! The last two rows do not refuse because they are no evidence about the
-//! image: nothing was compared. They are the same split the test gate makes
-//! (`tests-common/src/microvm/freshness.rs`), and for the same reason: a check
-//! that refuses a correct image is a check that gets removed.
+//! The two warning rows do not refuse because they are no evidence about the
+//! image: nothing was compared, and nothing will be on this host. They are the
+//! same split the test gate makes (`tests-common/src/microvm/freshness.rs`),
+//! and for the same reason: a check that refuses a correct image is a check
+//! that gets removed.
+//!
+//! The last row is its own verdict ([`Verdict::Unanswered`]) because it is
+//! neither. A reader that hung or could not be started says nothing about the
+//! image, so calling the image corrupt would send the operator to a rebuild
+//! that mends nothing. But it is a reader that exists, so passing the image
+//! would let a stuck read wave every image through. The worker is not started
+//! on an image nobody looked at, and each caller says how the question gets
+//! asked again: the Matrix boot tries again by itself, a tool is asked at the
+//! next start of the daemon.
 //!
 //! # What it reads, and what it does not
 //!
@@ -101,6 +112,10 @@ pub enum Compared {
     /// The reader ran and did not get the worker out of this image. Holds the
     /// reader's own words.
     ImageUnreadable(String),
+    /// There is a reader, and this time it gave no answer (it could not be
+    /// started, or did not finish). Holds what went wrong with the run.
+    /// Nothing was learned about the image.
+    ReaderGaveNoAnswer(String),
 }
 
 /// What the daemon does about one image.
@@ -117,6 +132,14 @@ pub enum Verdict {
     /// The image holds another worker, or none that could be read. The worker
     /// is not started; `detail` says why and what to do.
     Refused {
+        /// What is logged as the error.
+        detail: String,
+    },
+    /// The reader gave no answer, so nothing is known about the image. The
+    /// worker is not started on it now, and the question may be asked again:
+    /// unlike [`Verdict::Refused`], this can pass by itself. `detail` says
+    /// what happened; the caller adds how it is asked again.
+    Unanswered {
         /// What is logged as the error.
         detail: String,
     },
@@ -183,6 +206,7 @@ pub fn compare(image: &Path, in_image: &str, host_copy: &Path) -> Compared {
         Ok(baked) if baked == on_host => Compared::Same,
         Ok(_) => Compared::Differs,
         Err(ReadFailure::NoReader) => Compared::NoImageReader,
+        Err(ReadFailure::NoAnswer { detail }) => Compared::ReaderGaveNoAnswer(detail),
         Err(ReadFailure::Unreadable { detail }) => Compared::ImageUnreadable(detail),
     }
 }
@@ -243,6 +267,15 @@ pub fn verdict(worker: &str, switch: &str, baked: &BakedWorker, compared: &Compa
                 "{switch} puts {worker} in a micro-VM, and {in_image} could not be read out of \
                  its image {image}: {reader}. The image is missing, cut short or corrupt, or it \
                  is another worker's image, so {worker} is not started. {ways_out}"
+            ),
+        },
+        Compared::ReaderGaveNoAnswer(run) => Verdict::Unanswered {
+            detail: format!(
+                "{switch} puts {worker} in a micro-VM, and the worker inside its image \
+                 ({in_image} in {image}) could not be compared with {host}: {run}. That says \
+                 nothing about the image, good or bad, so {worker} is not started on it. If \
+                 the same happens again, look at the filesystem the image is on before \
+                 anything else. {ways_out}"
             ),
         },
         Compared::NoHostCopy => unchecked(format!("there is no {host} to compare it with.")),

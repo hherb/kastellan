@@ -772,7 +772,11 @@ compares it with the installed one:
   `KASTELLAN_<WORKER>_USE_MICROVM` setting to run that worker in the ordinary
   sandbox. For Matrix the line is `CHANNEL DISABLED`, and the channel stays
   off until you restart the daemon.
-- If the daemon cannot compare them, it logs a WARN line with
+- If the `debugfs` program is there and gives no answer (a disk that does
+  not respond, for one), the log has an ERROR line
+  `micro-VM image could not be looked at`. Nothing is known to be wrong with
+  the image: restart the daemon to ask again. Matrix tries again by itself.
+- If the daemon cannot compare them at all, it logs a WARN line with
   `was not compared` and starts the worker anyway. This happens when the
   `debugfs` program is missing (install the package `e2fsprogs`), and for the
   browser driver, whose worker inside the image is not a single program.

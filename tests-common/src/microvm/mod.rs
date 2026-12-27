@@ -405,14 +405,23 @@ fn target_digest(path: &Path) -> Result<String, Missing> {
 ///   on this host can be read), and
 /// * anything else is [`Missing::Unreadable`] with the reader's own words
 ///   (**not** benign: a reader that works could not read *this* image). A
-///   reader that hangs is of this second kind, on purpose: read as "no
-///   reader", a stuck read would pass every image on the host.
+///   reader that gave no answer (it hung, or could not be started) is of
+///   this second kind here, on purpose: read as "no reader", a stuck read
+///   would pass every image on the host, and a test gate has nobody to try
+///   again for it. The daemon keeps the two apart (`rootfs_freshness`).
 fn image_digest(image: &Path, in_image: &str) -> Result<String, Missing> {
-    use kastellan_sandbox::ext4_read::{file_sha256, ReadFailure};
-    file_sha256(image, in_image).map_err(|failure| match failure {
+    kastellan_sandbox::ext4_read::file_sha256(image, in_image).map_err(missing_for)
+}
+
+/// The reader's failure in this gate's words (see [`image_digest`]). Pure.
+fn missing_for(failure: kastellan_sandbox::ext4_read::ReadFailure) -> Missing {
+    use kastellan_sandbox::ext4_read::ReadFailure;
+    match failure {
         ReadFailure::NoReader => Missing::NoImageReader,
-        ReadFailure::Unreadable { detail } => Missing::Unreadable { detail },
-    })
+        ReadFailure::NoAnswer { detail } | ReadFailure::Unreadable { detail } => {
+            Missing::Unreadable { detail }
+        }
+    }
 }
 
 /// Read every baked binary's digest from both ends and return the verdict.

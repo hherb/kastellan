@@ -47,6 +47,14 @@ fn a_micro_vm_image_of_another_build_is_fatal_and_an_unchecked_one_is_not() {
     }
     let unchecked = Verdict::Unchecked { why: "no debugfs".to_string() };
     assert!(classify_vm_image(Ok(Some(unchecked))).is_none());
+    // The reader gave no answer: nothing is known, and it may pass. Tried
+    // again, never fatal (a slow disk at boot must not turn the channel off
+    // for the life of the daemon), and never started meanwhile.
+    let unanswered = Verdict::Unanswered { detail: "debugfs did not finish".to_string() };
+    match classify_vm_image(Ok(Some(unanswered))) {
+        Some(BootOutcome::Retry(e)) => assert_eq!(e.to_string(), "debugfs did not finish"),
+        other => panic!("expected a retry, got {other:?}"),
+    }
     assert!(classify_vm_image(Ok(Some(Verdict::Fresh))).is_none());
     // Not in a micro-VM: nothing was asked.
     assert!(classify_vm_image(Ok(None)).is_none());

@@ -282,6 +282,7 @@ a debug daemon in a checkout.
 | Same bytes | Registers the tool |
 | Other bytes, or the image could not be read | ERROR `worker misconfigured; skipping`; the tool is not registered. For Matrix: `CHANNEL DISABLED`, no retry |
 | No host copy of that worker, or no `debugfs` on the daemon's `PATH` | WARN `was not compared`; the tool is registered |
+| `debugfs` is there and gave no answer (it could not be started, or did not finish in 10 s) | ERROR `micro-VM image could not be looked at`; the tool is not registered until the daemon is restarted. For Matrix: the boot is tried again |
 
 So a debug daemon run from a checkout with `KASTELLAN_<WORKER>_USE_MICROVM=1`
 refuses that tool until `target/release` and the images agree: run

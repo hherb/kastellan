@@ -151,6 +151,29 @@ fn a_micro_vm_tool_whose_image_cannot_be_read_is_not_registered() {
     }
 }
 
+/// A reader that gave no answer: the tool is not registered on an image nobody
+/// looked at, and the log does not call the tool misconfigured or the image
+/// broken. It says when the question is asked again.
+#[test]
+fn a_micro_vm_tool_whose_image_reader_gave_no_answer_is_not_registered_and_not_called_broken() {
+    let (manifest, settings, image, _worker) = VM_TOOLS[0];
+    let found = Compared::ReaderGaveNoAnswer("debugfs could not be started: EAGAIN".to_string());
+    let (registered, log, _asked) = assemble_on(manifest, settings, found);
+    assert!(!registered);
+    for needle in [
+        "ERROR",
+        "debugfs could not be started: EAGAIN",
+        image,
+        switch_of(settings),
+        "until the daemon is restarted",
+    ] {
+        assert!(log.contains(needle), "{needle:?} missing from: {log}");
+    }
+    for wrong in ["misconfigured", "corrupt"] {
+        assert!(!log.contains(wrong), "{wrong:?} in: {log}");
+    }
+}
+
 /// Nothing compared and nothing seen to be wrong: the tool registers, and the
 /// log says that its image was not checked.
 #[test]

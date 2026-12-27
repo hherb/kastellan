@@ -5,7 +5,7 @@
 //! here because a host without `e2fsprogs` has to skip them in the one shared
 //! wording, and the sandbox crate cannot reach [`crate::skip`] on Linux. They
 //! are compiled on Linux only: macOS has no `mkfs.ext4`, so there they could
-//! only add three `[SKIP]` lines to every sweep, about images no macOS backend
+//! only add a `[SKIP]` line each to every sweep, about images no macOS backend
 //! boots.
 //! The daemon's boot check is tested with the same image
 //! (`core/src/workers/rootfs_freshness/tests.rs`).
@@ -21,9 +21,33 @@ fn runs(program: &str) -> bool {
     probe_output(Command::new(program).arg("-V"), PROBE_BUDGET).is_ok()
 }
 
+/// The size, in MiB, of an image that is to hold one file of `content_len`
+/// bytes. Pure.
+///
+/// A quarter more than the file, plus 16 MiB. An ext4 filesystem keeps tables
+/// of its own (inodes, bitmaps, reserved blocks) that grow with its size, so a
+/// fixed margin runs out: with 8 MiB over the file, `mkfs.ext4 -d` failed
+/// ("Could not allocate block") on the debug build of a worker, 116 MB, which
+/// is what the daemon e2e puts in an image in a checkout without a release
+/// build. **Measured on the DGX:** that file does not fit in 118M and fits in
+/// 124M (5 % over); a quarter leaves room for a host whose `mkfs.ext4` has
+/// other defaults.
+pub fn image_size_mib(content_len: usize) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    let len = content_len as u64;
+    (len + len / 4).div_ceil(MIB) + 16
+}
+
 /// Build an ext4 image under `dir` that holds `content` at the absolute path
 /// `in_image`, the way the rootfs scripts build theirs (`mkfs.ext4 -d`: no
 /// root, no mount).
+///
+/// The image is `dir/tiny.ext4`; a second call with the same `dir` writes over
+/// it, so a caller that wants two images there renames the first. The image
+/// holds `content` and nothing else: each call stages its file in a directory
+/// of its own and removes it. (With one shared staging directory, a second
+/// image built in the same `dir` was also given the first one's file, and a
+/// small image then failed to hold a large worker.)
 ///
 /// `None`, after one `[SKIP]` line, on a host without `mkfs.ext4` or without
 /// `debugfs`: such a host can neither build an image nor read one, so the
@@ -39,19 +63,20 @@ pub fn tiny_ext4_image(dir: &Path, in_image: &str, content: &[u8]) -> Option<Pat
         );
         return None;
     }
-    let stage = dir.join("stage");
+    let stage = dir.join(format!("stage-{}", crate::unique_suffix()));
     let file = stage.join(in_image.trim_start_matches('/'));
     let parent = file.parent().expect("an absolute in-image path has a parent");
     std::fs::create_dir_all(parent).expect("stage dir");
     std::fs::write(&file, content).expect("stage file");
     let image = dir.join("tiny.ext4");
-    // Room for the file and for the filesystem's own tables: a test may put a
-    // whole worker binary (tens of megabytes) in it.
-    let size = format!("{}M", content.len() / (1024 * 1024) + 8);
+    let size = format!("{}M", image_size_mib(content.len()));
     // Journal-less, as every rootfs image is (see `build-rootfs.sh`).
     let mut mkfs = Command::new("mkfs.ext4");
     mkfs.args(["-q", "-F", "-O", "^has_journal", "-d"]).arg(&stage).arg(&image).arg(size);
     let output = probe_output(&mut mkfs, PROBE_BUDGET).expect("mkfs.ext4 did not answer");
+    // Before the assertion: a failed build must not leave its file behind for
+    // the next one either.
+    let _ = std::fs::remove_dir_all(&stage);
     assert!(
         output.status.success(),
         "mkfs.ext4 failed: {}",
@@ -69,6 +94,60 @@ mod tests {
     /// value, NUL, CR and LF among them, over more than one block.
     fn every_byte() -> Vec<u8> {
         (0..=255u8).cycle().take(20_000).collect()
+    }
+
+    #[test]
+    fn the_image_grows_with_its_file_by_more_than_a_fixed_margin() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(image_size_mib(0), 16);
+        assert_eq!(image_size_mib(1), 17);
+        assert_eq!(image_size_mib(100 * MIB), 141);
+        // The debug build of the web-fetch worker, which did not fit in 118M.
+        assert_eq!(image_size_mib(115_922_856), 155);
+    }
+
+    /// The size rule against the real `mkfs.ext4`, with a file as large as a
+    /// worker's debug build: 120 MiB of bytes that are not zero (a run of
+    /// zeros may be stored as a hole and need no blocks). Only that the image
+    /// is built: `tiny_ext4_image` panics when `mkfs.ext4` fails.
+    #[test]
+    fn a_file_as_large_as_a_debug_worker_fits_in_its_image() {
+        let (dir, _guard) = scratch();
+        let content = vec![0xa5u8; 120 * 1024 * 1024];
+        let Some(image) = tiny_ext4_image(&dir, "/usr/local/bin/worker", &content) else {
+            return;
+        };
+        assert!(image.is_file());
+    }
+
+    /// Two images built one after the other in one directory: the second holds
+    /// its own file only. The first is far larger than the second image, so a
+    /// second build that was also given the first one's file would fail, as
+    /// the daemon e2e did in a checkout without a release build.
+    #[test]
+    fn a_second_image_in_the_same_directory_holds_only_its_own_file() {
+        let (dir, _guard) = scratch();
+        let large = vec![0xa5u8; 40 * 1024 * 1024];
+        let Some(first) = tiny_ext4_image(&dir, "/usr/local/bin/large", &large) else {
+            return;
+        };
+        std::fs::rename(&first, dir.join("first.ext4")).unwrap();
+        let second = tiny_ext4_image(&dir, "/usr/local/bin/small", b"small").expect("checked above");
+        assert_eq!(file_sha256(&second, "/usr/local/bin/small"), Ok(sha256_hex(b"small")));
+        assert!(
+            matches!(
+                file_sha256(&second, "/usr/local/bin/large"),
+                Err(ReadFailure::Unreadable { .. })
+            ),
+            "the second image must not hold the first one's file"
+        );
+        // Nothing staged is left behind.
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("stage"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// A directory of this test's own, removed when the guard is dropped.

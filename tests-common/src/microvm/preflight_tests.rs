@@ -198,6 +198,23 @@ fn the_freshness_reference_is_the_release_profile() {
 // The tests of the `debugfs` arguments and of its complaint moved with the
 // reader: `sandbox/src/ext4_read/tests.rs` (issue 1124, item 8).
 
+/// This gate is stricter than the daemon about a reader that gave no answer:
+/// it fails the run, as an image that could not be read does. Only a host with
+/// no reader at all is let through.
+#[test]
+fn a_reader_that_gave_no_answer_fails_the_gate_like_an_unreadable_image() {
+    use kastellan_sandbox::ext4_read::ReadFailure;
+    assert_eq!(missing_for(ReadFailure::NoReader), Missing::NoImageReader);
+    assert_eq!(
+        missing_for(ReadFailure::NoAnswer { detail: "debugfs did not finish".to_string() }),
+        Missing::Unreadable { detail: "debugfs did not finish".to_string() }
+    );
+    assert_eq!(
+        missing_for(ReadFailure::Unreadable { detail: "File not found".to_string() }),
+        Missing::Unreadable { detail: "File not found".to_string() }
+    );
+}
+
 // ---------------------------------------------------------------
 // #667: the freshness verdict must reach the operator as an ACTION,
 // not merely as a correctly-worded string.
