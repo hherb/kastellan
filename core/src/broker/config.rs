@@ -116,9 +116,9 @@ fn discover_broker_bin_with(
 /// from the `BrokerConfig` slot the spawn chokepoint will (or won't) find — the
 /// same "can't-drift mirror" shape as `endpoint_guard::egress_will_force_route`.
 ///
-/// Used by `assemble_registry` to refuse a broker-declaring worker at
-/// `resolve()` time when its binary is absent, instead of registering a tool
-/// that only fails fail-closed on its first dispatch.
+/// Used by `registry_build::spawn_screen::screen` to refuse a broker-declaring
+/// worker when the registry is built and its binary is absent, instead of
+/// registering a tool that only fails fail-closed on its first dispatch.
 pub(crate) fn broker_bin_present(kind: BrokerKind, ctx: &ResolveCtx) -> bool {
     discover_broker_bin_with(kind, ctx.get_env, ctx.exists, ctx.is_dir, ctx.exe_dir).is_some()
 }

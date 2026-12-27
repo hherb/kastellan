@@ -736,7 +736,7 @@ impl WorkerManifest for WebResearchManifest {
         // #429 — warn tier, never blocks registration: a `localhost`-name
         // embed endpoint without the embed-broker (hybrid→lexical downgrade).
         // (`localhost`-name CONTENT-allowlist entries are warned by the
-        // generic #459 registry screen — see registry_build's Register arm.)
+        // generic #459 registry screen — see `registry_build::spawn_screen`.)
         if let Some(w) = embed_local_warning(force_routed, use_broker, embed_endpoint.as_deref())
         {
             tracing::warn!(target: "web_research.resolve", "{w}");

@@ -63,8 +63,8 @@ pub enum InvokeReport {
 ///
 /// `memory_id` / `template` / `stored_trust` / `body_sha256` come from the
 /// stored L3 row (`memory_id` is threaded into the audit-row payloads);
-/// `live_tools` from the freshly-rebuilt registry's tool
-/// names; `args` from `parse_args`. `execute == false` ⇒ dry-run: no
+/// `live_tools` are the names in the daemon's tool registry;
+/// `args` from `parse_args`. `execute == false` ⇒ dry-run: no
 /// dispatch and no `l3.invoked` / `l3.invoke_outcome` rows — but a refusal
 /// is **always** audited (`l3.invoke_rejected`) regardless of `execute`,
 /// because a refused run attempt is a security event worth a trail. Audit

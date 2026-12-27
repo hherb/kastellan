@@ -200,7 +200,14 @@ pub(crate) async fn write_registry_loaded_row(
     pool: &sqlx::PgPool,
     tools: &[kastellan_core::registry_build::LoadedToolRecord],
 ) -> Result<(), kastellan_db::DbError> {
-    let payload = kastellan_core::registry_build::build_registry_loaded_payload(tools);
+    use kastellan_core::registry_build::{build_registry_loaded_payload, NET_LISTS_DROPPED_KEY};
+    let payload = build_registry_loaded_payload(tools);
+    if payload.get(NET_LISTS_DROPPED_KEY).is_some() {
+        tracing::warn!(
+            "registry.loaded: the tools' network entries do not fit in one audit row and are \
+             left out of it; the row says net_lists_dropped"
+        );
+    }
     kastellan_db::audit::insert(
         pool,
         "core",
