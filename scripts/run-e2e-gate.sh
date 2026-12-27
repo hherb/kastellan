@@ -269,6 +269,32 @@ done
 # `macos_container_smoke` (#875) is `kastellan-sandbox`'s own containment suite,
 # routed through the same shared preflight; named, because the grep reads
 # `core/tests` only.
+#
+# `egress` (issue 1124, item 3) demands the suites that prove a worker's
+# traffic leaves through the egress proxy and nowhere else: the proxy alone
+# (`egress_proxy_e2e`), the force-routed worker and sidecar pair
+# (`egress_force_routing_e2e`), the two web workers against declared local
+# endpoints, direct and force-routed (`web_fetch_e2e`, `web_research_e2e`), and
+# the email worker through an intercepting sidecar (`email_mitm_e2e`). No
+# profile selected any of them before, so each could skip and report green.
+# Not `--ignored`: their `#[ignore]`d tests dial the public internet, and a
+# gate that needed them would be red on a host that is merely offline.
+# MAX_SKIP 0: every precondition these suites ask answers to the PG or the
+# sandbox knob (a missing worker or proxy binary too, through
+# `built_binary_or_skip`), and `gate_script_tests::egress` reads their sources
+# to keep it so. IGNORED 6 is the real-network tests: `web_fetch_e2e` 2,
+# `web_research_e2e` 2, `egress_force_routing_e2e` 1, `egress_proxy_e2e` 1.
+# Measured on the DGX, 2026-12-28: 16 passed in 5 binaries, 6 ignored,
+# 0 filtered out, 37 `[E2E]` lines, 0 `[SKIP]`, 0 `[panic]`. With the proxy
+# binary moved away, the same run fails 12 tests, each naming the sandbox knob
+# and the command that builds the proxy.
+# ⚠️ **Not yet run on macOS**, where `web_fetch_e2e` has never run at all.
+# `any`, because every one of these suites compiles there: IGNORED and
+# FILTERED_OUT hold on both hosts by the sources (no `#[ignore]` sits under a
+# `cfg`; one test that is not ignored is Linux-only, so the Mac passes 15),
+# and MAX_SKIP by the rule above. MAX_PANIC 0 is the DGX's measurement only.
+# A red first run on the Mac is a finding about these suites there, not a
+# reason to loosen the row: read it, then write the Mac's numbers here.
 # ---------------------------------------------------------------------------
 PROFILES=(
   "guard-tier|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1 KASTELLAN_GUARD_REQUIRE_E2E=1|supervisor-backed=1,sandboxed=1,Postgres-backed=1,guard-tier=1|1|0|-p kastellan-core --test guard_tier_e2e|--nocapture|any|0|0|0"
@@ -280,6 +306,7 @@ PROFILES=(
   "mail-live|KASTELLAN_MAIL_LIVE_REQUIRE_E2E=1|live-localmail=1|1|0|-p kastellan-core --test mail_live_shape_e2e|--nocapture --ignored|any|0|0|0"
   "launchd|KASTELLAN_PG_REQUIRE_E2E=1|supervisor-backed=1|1|0|-p kastellan-supervisor --test launchd_agents_smoke --test target_smoke|--nocapture|Darwin|0|0|0"
   "container|KASTELLAN_MICROVM_REQUIRE_E2E=1|micro-VM=1|1|0|-p kastellan-core -p kastellan-sandbox @CONTAINER_SUITES --test macos_container_smoke|--nocapture|Darwin|0|0|0"
+  "egress|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1,sandboxed=1|1|0|-p kastellan-core --test web_fetch_e2e --test web_research_e2e --test egress_force_routing_e2e --test egress_proxy_e2e --test email_mitm_e2e|--nocapture|any|0|6|0"
 )
 
 # ⚠️ There is deliberately NO `sandbox` profile yet, and the reason is a

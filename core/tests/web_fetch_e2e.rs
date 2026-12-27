@@ -25,7 +25,8 @@
 //! `[SKIP]`s cleanly when PG, the supervisor, the worker binary, the proxy
 //! binary (force-routed leg), or a working sandbox is missing — same posture as
 //! `shell_exec_e2e.rs`. Under `KASTELLAN_SANDBOX_REQUIRE_E2E` a missing binary
-//! is a failure.
+//! is a failure; `bash scripts/run-e2e-gate.sh egress` runs this suite with
+//! that knob and the Postgres one set.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -40,15 +41,16 @@ use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_protocol::codes;
 use kastellan_tests_common::sandbox::SANDBOX_KNOB;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, PgCluster,
+    backend, bring_up_pg_cluster, built_binary_or_skip, egress_proxy_bin_or_skip,
+    pg_bin_dir_or_skip, skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix,
+    PgCluster,
 };
 
 #[path = "web_local/mod.rs"]
 mod web_local;
 use web_local::{
-    assert_allowed_connect_audited, built_binary_or_skip, serve_or_skip, spawn_in, tear_down,
-    Origin, Reply, BOTH_EGRESS, LOOPBACK_BINDS,
+    assert_allowed_connect_audited, serve_or_skip, spawn_in, tear_down, Origin, Reply,
+    BOTH_EGRESS, LOOPBACK_BINDS,
 };
 
 #[path = "web_fetch_e2e/plaintext_leak.rs"]
@@ -294,7 +296,7 @@ fn local_entry(env: &TestEnv, declared: &Origin) -> ToolEntry {
 /// The preconditions both local-endpoint tests share: the usual ones plus the
 /// egress-proxy binary for the force-routed leg.
 fn local_ready_or_skip() -> Option<(TestEnv, PathBuf)> {
-    let proxy = built_binary_or_skip("kastellan-worker-egress-proxy")?;
+    let proxy = egress_proxy_bin_or_skip()?;
     // No https hosts: a declared local endpoint must be enough on its own.
     let env = ready_or_skip(&[])?;
     Some((env, proxy))

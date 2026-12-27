@@ -28,7 +28,7 @@ use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::Net;
 use kastellan_tests_common::egress_forcing::short_scratch_root;
 use kastellan_tests_common::sandbox::SANDBOX_KNOB;
-use kastellan_tests_common::{backend, unique_suffix, workspace_target_binary};
+use kastellan_tests_common::{backend, unique_suffix};
 
 /// The two loopback addresses a local endpoint can be declared on. Port 0 asks
 /// the kernel for a free port, so parallel tests never collide.
@@ -146,18 +146,6 @@ where
             &format!("cannot bind a loopback origin on {bind}: {e}"),
         ),
     }
-}
-
-/// A workspace debug binary, or `[SKIP]` (a failure under the sandbox knob).
-pub fn built_binary_or_skip(name: &str) -> Option<PathBuf> {
-    let path = workspace_target_binary(name);
-    if path.exists() {
-        return Some(path);
-    }
-    SANDBOX_KNOB.report_unmet(
-        SANDBOX_KNOB.action(),
-        &format!("{name} binary not built; run cargo build --workspace"),
-    )
 }
 
 /// Spawn the entry's worker in the given egress shape. `worker_name` is the

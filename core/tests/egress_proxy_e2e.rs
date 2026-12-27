@@ -4,7 +4,8 @@
 //!
 //! Hermetic test drives a localhost origin via a literal-allowlisted CONNECT.
 //! `[SKIP]`s cleanly when the sandbox or the worker binary is missing — same
-//! posture as `web_fetch_e2e.rs`.
+//! posture as `web_fetch_e2e.rs`: under `KASTELLAN_SANDBOX_REQUIRE_E2E` either
+//! is a failure, which is what `bash scripts/run-e2e-gate.sh egress` demands.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -16,30 +17,19 @@ use kastellan_core::egress::audit::decision_to_audit;
 use kastellan_core::egress::spawn::{spawn_sidecar, Mitm, SidecarSpawn};
 use kastellan_tests_common::egress_forcing::short_scratch_root;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_sandbox_unavailable, unique_suffix,
-    workspace_target_binary,
+    backend, bring_up_pg_cluster, egress_proxy_bin_or_skip, pg_bin_dir_or_skip,
+    skip_if_sandbox_unavailable, unique_suffix,
 };
 
 #[path = "egress_proxy_e2e/fail_closed.rs"]
 mod fail_closed;
-
-/// Locate the built proxy binary; `[SKIP]` if absent.
-fn proxy_binary_or_skip() -> Option<std::path::PathBuf> {
-    let p = workspace_target_binary("kastellan-worker-egress-proxy");
-    if p.exists() {
-        Some(p)
-    } else {
-        None
-    }
-}
 
 #[test]
 fn allowed_literal_origin_round_trips_and_blocks_off_allowlist() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(binary) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(binary) = egress_proxy_bin_or_skip() else {
         return;
     };
 
@@ -120,8 +110,7 @@ fn real_host_round_trips_through_sidecar() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(binary) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(binary) = egress_proxy_bin_or_skip() else {
         return;
     };
     let scratch = std::env::temp_dir().join(format!("egress-e2e-real-{}", unique_suffix()));
@@ -175,8 +164,7 @@ fn sidecar_with_unreadable_extra_ca_fails_fast_with_reason() {
     if skip_if_sandbox_unavailable() {
         return;
     }
-    let Some(binary) = proxy_binary_or_skip() else {
-        eprintln!("[SKIP] egress-proxy binary not built");
+    let Some(binary) = egress_proxy_bin_or_skip() else {
         return;
     };
     // `short_scratch_root`, not `temp_dir()`: on macOS `$TMPDIR` is already long

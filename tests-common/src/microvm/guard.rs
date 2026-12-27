@@ -145,6 +145,10 @@ pub(crate) const BANNED_HELPERS: &[&str] = &[
     "pg_bin_dir_or_skip",
     "egress_proxy_bin_or_skip",
     "resolve_weights_dir_or_skip",
+    // Answers to the sandbox knob (issue 1124, item 3), as
+    // `egress_proxy_bin_or_skip` does since then. A micro-VM suite asks through
+    // `dep_or_skip`, which answers to the micro-VM one.
+    "built_binary_or_skip",
     "skip_line",
     // `live_localmail`'s (#763): answers to KASTELLAN_MAIL_LIVE_REQUIRE_E2E,
     // and no micro-VM suite talks to a live localmail.
@@ -240,6 +244,16 @@ pub(crate) struct BypassedGate {
 ///    that blind spot is how `net_demo_firecracker_egress_e2e.rs` kept a live
 ///    bypass right through the first version of this guard.
 pub(crate) fn bypassed_gates(src: &str) -> Vec<BypassedGate> {
+    unrouted_skips(src, REQUIRE_AWARE)
+}
+
+/// [`bypassed_gates`] for any tier: the same two rules, with the helpers that
+/// answer to *that* tier's knobs passed in as `aware`.
+///
+/// The rules are about a shape, not about micro-VMs, so the `egress` gate
+/// profile holds its suites to them with its own list
+/// (`gate_script_tests::egress`).
+pub(crate) fn unrouted_skips(src: &str, aware: &[&str]) -> Vec<BypassedGate> {
     let lines: Vec<&str> = src.lines().collect();
     let (code_lines, _unterminated) = strip_strings_and_comments(&lines);
     let mut found = Vec::new();
@@ -254,7 +268,7 @@ pub(crate) fn bypassed_gates(src: &str) -> Vec<BypassedGate> {
 
         // ── rule 1: shaped helper calls, over code only ──
         for name in identifiers(code) {
-            if is_skip_shaped(&name) && !REQUIRE_AWARE.contains(&name.as_str()) {
+            if is_skip_shaped(&name) && !aware.contains(&name.as_str()) {
                 found.push(BypassedGate { line: idx + 1, kind: GateKind::Helper(name) });
             }
         }

@@ -99,8 +99,10 @@ pub use require::{dep_or_skip, first_unmet, host_probes, skip_unless_ready, Prob
 // The source-level guard is machinery for this crate's own tests, not
 // vocabulary for a suite: nothing outside `tests-common` refers to it, so it
 // is compiled only under `cfg(test)` rather than shipped as public surface.
+// `pub(crate)` for `gate_script_tests::egress`, which holds the `egress` gate
+// profile's suites to the same two rules with that tier's own helper list.
 #[cfg(test)]
-mod guard;
+pub(crate) mod guard;
 
 // The one shell-reading rule the build-script scanners in `images` and
 // `kernel_pin_tests` share. Same reasoning as `guard`: test machinery, not
