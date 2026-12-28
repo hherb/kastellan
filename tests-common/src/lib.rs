@@ -91,6 +91,10 @@ pub mod env;
 /// module's own header for why a Rust test reads a shell script.
 #[cfg(test)]
 mod gate_script_tests;
+/// Every `[SKIP]` a test prints by hand, held to a table that only shrinks
+/// (issue 718).
+#[cfg(test)]
+mod skip_census;
 /// The worker `install.sh` scripts pinned to the daemon's share root (#976).
 #[cfg(test)]
 mod worker_install_script_tests;

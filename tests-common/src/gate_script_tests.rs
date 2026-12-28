@@ -40,11 +40,14 @@ use std::path::{Path, PathBuf};
 use crate::panic_hook::{HOOK_INSTALLED_MARKER, PANIC_MARKER};
 use crate::require::{RequireKnob, KNOBS};
 
+mod browser;
 mod callers;
+pub(crate) use callers::files_with_extension;
 mod discovery;
 mod egress;
 mod filtered;
 mod ignored;
+mod log_name;
 mod mid_line;
 mod run;
 

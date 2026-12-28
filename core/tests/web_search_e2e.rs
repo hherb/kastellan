@@ -12,7 +12,9 @@
 //! inside the sandbox jail.
 //!
 //! `[SKIP]`s cleanly when PG, the supervisor, the worker binary, or a working
-//! sandbox is missing — same posture as `web_fetch_e2e.rs`.
+//! sandbox is missing — same posture as `web_fetch_e2e.rs`: under the Postgres
+//! and sandbox REQUIRE knobs each is a failure, and `bash
+//! scripts/run-e2e-gate.sh egress` runs this suite with both set.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -22,8 +24,8 @@ use kastellan_core::secrets::Vault;
 use kastellan_core::tool_host::{dispatch, spawn_worker, WorkerSpec};
 use kastellan_core::workers::web_search::web_search_entry;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    backend, bring_up_pg_cluster, built_binary_or_skip, pg_bin_dir_or_skip,
+    skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix, PgCluster,
 };
 
 async fn probe_and_pool(conn_spec: &kastellan_db::conn::ConnectSpec) -> sqlx::PgPool {
@@ -63,11 +65,7 @@ fn ready_or_skip(endpoint: &str, allowlist: &[&str]) -> Option<TestEnv> {
         return None;
     }
     let bin_dir = pg_bin_dir_or_skip()?;
-    let worker_path = workspace_target_binary("kastellan-worker-web-search");
-    if !worker_path.exists() {
-        eprintln!("\n[SKIP] web-search worker binary not built; run cargo build --workspace\n");
-        return None;
-    }
+    let worker_path = built_binary_or_skip("kastellan-worker-web-search")?;
 
     let suffix = unique_suffix();
     let cluster = bring_up_pg_cluster(
@@ -104,28 +102,29 @@ fn endpoint_off_allowlist_fails_closed() {
             wall_clock_ms: None,
         };
 
-        // The worker exits non-zero at startup (fail-closed from_env), so either
-        // spawn yields a worker whose first dispatch errors, or dispatch surfaces
-        // the broken pipe — both are errors. Assert the round trip does NOT
-        // succeed.
-        let spawned = spawn_worker(&*backend, &spec);
-        if let Ok(mut sworker) = spawned {
-            let result = dispatch(
-                &pool,
-                &Vault::new(),
-                None, // guard tier: not exercised by this suite
-                &mut sworker,
-                "web-search",
-                "web.search",
-                serde_json::json!({"query": "anything"}),
-            )
-            .await;
-            assert!(
-                result.is_err(),
-                "expected dispatch to fail (worker fails closed on off-allowlist endpoint), got: {result:?}"
-            );
-            let _ = sworker.close();
-        }
+        // The worker exits non-zero at startup (fail-closed from_env), so its
+        // first dispatch errors. The spawn itself must succeed: `spawn_worker`
+        // starts the jailed process and does not wait for it to speak, so an
+        // error here is a jail that could not start, not the refusal under
+        // test. (This used to be `if let Ok(..)`, and a failed spawn passed
+        // the test without asserting anything.)
+        let mut sworker = spawn_worker(&*backend, &spec)
+            .expect("spawn web-search under the sandbox; the refusal comes from the worker");
+        let result = dispatch(
+            &pool,
+            &Vault::new(),
+            None, // guard tier: not exercised by this suite
+            &mut sworker,
+            "web-search",
+            "web.search",
+            serde_json::json!({"query": "anything"}),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "expected dispatch to fail (worker fails closed on off-allowlist endpoint), got: {result:?}"
+        );
+        let _ = sworker.close();
         pool.close().await;
     });
 }

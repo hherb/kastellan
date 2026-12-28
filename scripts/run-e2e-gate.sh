@@ -277,24 +277,63 @@ done
 # endpoints, direct and force-routed (`web_fetch_e2e`, `web_research_e2e`), and
 # the email worker through an intercepting sidecar (`email_mitm_e2e`). No
 # profile selected any of them before, so each could skip and report green.
+# Issue 718 added two whose `[SKIP]`s were written by hand until then: a
+# long-lived net worker force-routed through a transparent tunnel, with a
+# sidecar and worker respawn (`net_demo_egress_e2e`), and the search worker
+# refusing an endpoint off its allowlist (`web_search_e2e`).
 # Not `--ignored`: their `#[ignore]`d tests dial the public internet, and a
 # gate that needed them would be red on a host that is merely offline.
 # MAX_SKIP 0: every precondition these suites ask answers to the PG or the
 # sandbox knob (a missing worker or proxy binary too, through
 # `built_binary_or_skip`), and `gate_script_tests::egress` reads their sources
-# to keep it so. IGNORED 6 is the real-network tests: `web_fetch_e2e` 2,
-# `web_research_e2e` 2, `egress_force_routing_e2e` 1, `egress_proxy_e2e` 1.
-# Measured on the DGX, 2026-12-28: 16 passed in 5 binaries, 6 ignored,
-# 0 filtered out, 37 `[E2E]` lines, 0 `[SKIP]`, 0 `[panic]`. With the proxy
-# binary moved away, the same run fails 12 tests, each naming the sandbox knob
-# and the command that builds the proxy.
+# to keep it so. IGNORED 7 is the real-network tests: `web_fetch_e2e` 2,
+# `web_research_e2e` 2, `egress_force_routing_e2e` 1, `egress_proxy_e2e` 1,
+# `web_search_e2e` 1 (a live SearxNG).
+# ⚠️ Two suites of the same family are NOT selected, on purpose:
+# `search_broker_egress_e2e` and `embed_broker_egress_e2e`. Every test in them
+# that asks a precondition is `#[ignore]`d (a live SearxNG, an embedding
+# backend), so without `--ignored` each runs one pure policy test: no knob is
+# read, no panic hook is installed, and the per-binary check below refuses
+# exactly that. `gate_script_tests::egress` still reads their sources (no
+# `[SKIP]` by hand), and says when one of them gains a test this profile
+# could demand.
+# Measured on the DGX, 2026-12-28, twice: 18 passed in 7 binaries, 7 ignored,
+# 0 filtered out, 41 `[E2E]` lines, 0 `[SKIP]`, 0 `[panic]`. With the proxy
+# binary moved away, the run of the first five suites failed 12 tests, each
+# naming the sandbox knob and the command that builds the proxy; with the
+# net-demo and web-search binaries moved away, `net_demo_egress_e2e` and both
+# tests of `web_search_e2e` fail the same way.
 # ⚠️ **Not yet run on macOS**, where `web_fetch_e2e` has never run at all.
 # `any`, because every one of these suites compiles there: IGNORED and
 # FILTERED_OUT hold on both hosts by the sources (no `#[ignore]` sits under a
-# `cfg`; one test that is not ignored is Linux-only, so the Mac passes 15),
+# `cfg`; one test that is not ignored is Linux-only, so the Mac passes 17),
 # and MAX_SKIP by the rule above. MAX_PANIC 0 is the DGX's measurement only.
 # A red first run on the Mac is a finding about these suites there, not a
 # reason to loosen the row: read it, then write the Mac's numbers here.
+#
+# `browser` (issue 718) demands `browser_driver_e2e`: a page rendered in a real
+# Chromium under the platform sandbox, an off-allowlist navigation refused, and
+# both again force-routed through an egress-proxy sidecar. No profile selected
+# it, and its preconditions could not fail: a missing venv shim was a `[SKIP]`
+# written by hand, a missing proxy binary a `return` that printed nothing.
+# `--ignored`, for the reason `microvm` and `mail-live` pass it: all four tests
+# are `#[ignore]`d (they need the Chromium that
+# `scripts/workers/browser-driver/install.sh` stages), so a plain sweep never
+# runs them and without the flag the profile would select nothing. Unlike the
+# `#[ignore]`d tests `egress` leaves out, these need nothing off the host: the
+# page is served on loopback. ⚠️ So this profile needs the installed
+# browser-driver venv; without it every test fails, naming the sandbox knob
+# and the install script (the venv shim is the program the sandbox runs, so it
+# answers to that knob like a worker binary that was not built).
+# FILTERED_OUT 0: the suite holds no test without `#[ignore]`
+# (`gate_script_tests::browser` recounts it from the source).
+# Measured on the DGX, 2026-12-28, twice: 4 passed in 1 binary, 0 ignored,
+# 0 filtered out, 12 `[E2E]` lines, 0 `[SKIP]`, 0 `[panic]`. With
+# `KASTELLAN_BROWSER_DRIVER_VENV_DIR` pointed at an empty place all four
+# fail by name; with the proxy binary moved away the two forced ones do.
+# ⚠️ **Not yet run on macOS.** `any`, because the suite compiles there and
+# Seatbelt is its backend; the numbers above are the DGX's. As for `egress`, a
+# red first run on the Mac is a finding to read, not a row to loosen.
 # ---------------------------------------------------------------------------
 PROFILES=(
   "guard-tier|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1 KASTELLAN_GUARD_REQUIRE_E2E=1|supervisor-backed=1,sandboxed=1,Postgres-backed=1,guard-tier=1|1|0|-p kastellan-core --test guard_tier_e2e|--nocapture|any|0|0|0"
@@ -306,7 +345,8 @@ PROFILES=(
   "mail-live|KASTELLAN_MAIL_LIVE_REQUIRE_E2E=1|live-localmail=1|1|0|-p kastellan-core --test mail_live_shape_e2e|--nocapture --ignored|any|0|0|0"
   "launchd|KASTELLAN_PG_REQUIRE_E2E=1|supervisor-backed=1|1|0|-p kastellan-supervisor --test launchd_agents_smoke --test target_smoke|--nocapture|Darwin|0|0|0"
   "container|KASTELLAN_MICROVM_REQUIRE_E2E=1|micro-VM=1|1|0|-p kastellan-core -p kastellan-sandbox @CONTAINER_SUITES --test macos_container_smoke|--nocapture|Darwin|0|0|0"
-  "egress|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1,sandboxed=1|1|0|-p kastellan-core --test web_fetch_e2e --test web_research_e2e --test egress_force_routing_e2e --test egress_proxy_e2e --test email_mitm_e2e|--nocapture|any|0|6|0"
+  "egress|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1,sandboxed=1|1|0|-p kastellan-core --test web_fetch_e2e --test web_research_e2e --test egress_force_routing_e2e --test egress_proxy_e2e --test email_mitm_e2e --test net_demo_egress_e2e --test web_search_e2e|--nocapture|any|0|7|0"
+  "browser|KASTELLAN_PG_REQUIRE_E2E=1 KASTELLAN_SANDBOX_REQUIRE_E2E=1|supervisor-backed=1,Postgres-backed=1,sandboxed=1|1|0|-p kastellan-core --test browser_driver_e2e|--nocapture --ignored|any|0|0|0"
 )
 
 # ⚠️ There is deliberately NO `sandbox` profile yet, and the reason is a
@@ -321,7 +361,8 @@ PROFILES=(
 # `kastellan-tests-common` (only `macos_container_smoke` does, macOS-only,
 # since #875), so they cannot see `skip_if_sandbox_unavailable` and their
 # `[SKIP]`s are hand-written — bypassing `skip_line` AND every
-# knob. That is issue #718 (92 such sites in 47 files), and it means the
+# knob. That is issue #718 (every such site is counted, file by file, in
+# `tests-common/src/skip_census.rs`), and it means the
 # sandbox tier genuinely CANNOT be gated yet. Shipping a profile that is red on
 # every host would train everyone to ignore a red gate, which is the failure
 # #682's design notes name outright. Add the profile in the PR that gives
@@ -557,7 +598,13 @@ expand_suites @CONTAINER_SUITES container_suites "$MIN_CONTAINER_SUITES"
 # ---------------------------------------------------------------------------
 LOG_DIR="$HOME/.local/state/kastellan/gate-logs"
 mkdir -p "$LOG_DIR" || { echo "run-e2e-gate.sh: cannot create $LOG_DIR" >&2; exit 2; }
-LOG="$LOG_DIR/e2e-gate-${WANT}-$(date +%Y%m%d-%H%M%S).log"
+# The name ends in this shell's process id (`$$`). The stamp alone has a
+# resolution of one second, and the `: >` below EMPTIES a file that is already
+# there, so two runs of one profile started in the same second used to share
+# one log: the second emptied the first's and both then wrote into it. Seen
+# for real with two `browser` runs started together (issue 718). Two runs
+# alive at the same moment cannot share a process id.
+LOG="$LOG_DIR/e2e-gate-${WANT}-$(date +%Y%m%d-%H%M%S)-$$.log"
 : > "$LOG" || { echo "run-e2e-gate.sh: cannot write $LOG" >&2; exit 2; }
 
 echo "==> profile : $WANT"

@@ -35,8 +35,13 @@
 //!   `ollama serve` with `embeddinggemma`). Run with `--ignored` after standing
 //!   up both (`scripts/web-search/setup-searxng.sh`).
 //!
-//! `[SKIP]`s cleanly (never fails) when PG, the supervisor, either worker
-//! binary, or a working sandbox is missing — same posture as the sibling e2es.
+//! The live test `[SKIP]`s cleanly when PG, the supervisor, either worker
+//! binary, or a working sandbox is missing — same posture as the sibling e2es:
+//! each is asked through a helper that reads its REQUIRE knob, so a run with
+//! `--ignored` and the Postgres and sandbox knobs set fails instead. No gate
+//! profile selects this suite (its one sandboxed test needs a live SearxNG and
+//! an embedding backend); `gate_script_tests::egress` holds its sources to
+//! that rule all the same.
 //!
 //! **Deferred (documented, not covered here):** force-routed × broker (the embed
 //! rides the broker while SearxNG/content ride the egress proxy — the
@@ -57,8 +62,8 @@ use kastellan_core::workers::web_research::web_research_broker_entry;
 use kastellan_net_classify::local_endpoint::LocalEndpoints;
 use kastellan_sandbox::Net;
 use kastellan_tests_common::{
-    backend, bring_up_pg_cluster, pg_bin_dir_or_skip, skip_if_no_supervisor,
-    skip_if_sandbox_unavailable, unique_suffix, workspace_target_binary, PgCluster,
+    backend, bring_up_pg_cluster, built_binary_or_skip, pg_bin_dir_or_skip,
+    skip_if_no_supervisor, skip_if_sandbox_unavailable, unique_suffix, PgCluster,
 };
 
 /// The embed endpoint the worker never reaches directly. Defaults to a local
@@ -167,16 +172,8 @@ fn ready_or_skip(searx_endpoint: &str, embed_endpoint: &str, allowlist: &[&str])
         return None;
     }
     let bin_dir = pg_bin_dir_or_skip()?;
-    let worker_path = workspace_target_binary("kastellan-worker-web-research");
-    if !worker_path.exists() {
-        eprintln!("\n[SKIP] web-research worker binary not built; run cargo build --workspace\n");
-        return None;
-    }
-    let broker_path = workspace_target_binary("kastellan-worker-embed-broker");
-    if !broker_path.exists() {
-        eprintln!("\n[SKIP] embed-broker binary not built; run cargo build --workspace\n");
-        return None;
-    }
+    let worker_path = built_binary_or_skip("kastellan-worker-web-research")?;
+    let broker_path = built_binary_or_skip("kastellan-worker-embed-broker")?;
 
     let suffix = unique_suffix();
     let cluster = bring_up_pg_cluster(
