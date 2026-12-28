@@ -75,7 +75,8 @@ def _names(found) -> set:
 def gather(questions: Sequence, memory: Sequence[str], facts) -> Strings:
     """The strings of a world, from its questions, its memory lines and its facts (as `facts.json` holds them)."""
     phrases = frozenset(run for text in [q.text for q in questions] + list(memory) for run in _runs(text))
-    values = tuple(dict.fromkeys(v for q in questions for v in q.key.required + q.key.decoys + q.key.items))
+    values = tuple(dict.fromkeys(
+        v for q in questions for v in q.key.required + q.key.decoys + q.key.items + q.key.wrong_alone))
     # A name of one word ("Zed") is in too many texts to be a sign of this world.
     names = tuple(sorted({name.lower() for name in _names(facts) if len(name.split()) >= 2}))
     return Strings(phrases, values, names)

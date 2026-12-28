@@ -479,6 +479,17 @@ class CheckKeyTest(unittest.TestCase):
         self.assertEqual(self.refused(self.question(decoys=[Value("id", "X"), Value("id", "X")])),
                          "q: two decoys are the same")
 
+    def test_a_value_that_is_wrong_alone_keeps_the_rules_of_a_decoy(self):
+        def with_(value, **more):
+            question = self.question(**more)
+            return replace(question, key=replace(question.key, wrong_alone=(value,)))
+
+        x = Value("id", "X")
+        check_key(with_(x, required=[Value("id", "Y")], decoys=[Value("id", "Z")]), {"m1", "m2"})
+        self.assertEqual(self.refused(with_(Value("amount", 12300))), "q: a whole amount in the key")
+        self.assertEqual(self.refused(with_(x, required=[x])), "q: a value is both wanted and a decoy")
+        self.assertEqual(self.refused(with_(x, decoys=[x])), "q: two decoys are the same")
+
     def test_evidence_that_is_not_known_is_refused(self):
         self.assertEqual(self.refused(self.question(evidence=("m1", "m9"))),
                          "q: the world lacks something the answer rests on: m9")

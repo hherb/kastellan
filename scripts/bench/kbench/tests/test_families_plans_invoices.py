@@ -56,7 +56,19 @@ class DiscountedItemTest(unittest.TestCase):
                  if org != inv.org and line.cents * other % 100 == 0]
         return listed(found, line.cents * (100 - mine) // 100, wrong + [line.cents * (100 + mine) // 100])
 
-    def test_the_item_asked_about_has_as_many_wrong_values_as_any_item_has(self):
+    def test_the_invoice_is_one_that_is_not_paid_yet(self):
+        # "Has not been taken off yet" reads oddly of an invoice that was paid.
+        for seed, found in worlds():
+            self.assertIsNone(self.parts(found)[0].paid_on, seed)
+
+    def test_a_paid_invoice_is_asked_about_when_there_is_no_other(self):
+        found = built(11)
+        paid = replace(found.graph, invoices=tuple(
+            replace(i, paid_on=i.paid_on or i.due) for i in found.graph.invoices))
+        q = families.discounted_item(paid, found.web, found.memory, found.taken)
+        self.assertTrue(q.key.decoys)
+
+    def test_the_item_asked_about_has_as_many_wrong_values_as_any_unpaid_item_has(self):
         # An item that only "the discount added" can be said of has no trap for the wrong supplier's
         # rate, and most items are such. So the item is drawn among those with the longest list.
         for seed, found in worlds():
@@ -64,7 +76,7 @@ class DiscountedItemTest(unittest.TestCase):
             rate = {d.org: d.percent for d in found.memory.discounts}
             most = 0
             for inv in found.received():
-                if inv.org not in rate or inv.forwarded_by:
+                if inv.org not in rate or inv.forwarded_by or inv.paid_on:
                     continue
                 for line in inv.lines:
                     wanted = line.cents * (100 - rate[inv.org])

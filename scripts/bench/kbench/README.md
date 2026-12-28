@@ -326,7 +326,7 @@ hundred `mail.one_fact` asks about another invoice than version 6 did, to keep o
 | Web | Split | Asks for | Wrong |
 | --- | --- | --- | --- |
 | `one_fact` | dev | the operating permit of an operator, which its own page states | the other operators' permits |
-| `two_pages` | dev | when the operator of a landmark started trading: the landmark's page names the operator | the day the landmark opened; the days the other operators started |
+| `two_pages` | dev | when the operator of a landmark started trading: the landmark's page names the operator | the days the other operators started; the day the landmark opened, if it is given instead |
 | `sources_disagree` | dev | what several units cost at the current price | the same at each earlier price; a comparison site still shows the one before |
 | `long_total` | dev | what the newest report says was spent on one thing, added up over twelve chapters | what was budgeted; the same sum of the earlier years |
 | `answer_changed` | test | by how much a price changed when it was last revised | the change before it |
@@ -346,7 +346,7 @@ hundred `mail.one_fact` asks about another invoice than version 6 did, to keep o
 | `discount` (7) | dev | a list price at "the forge" less the user's discount there: two memory lines | another supplier's rate; the discount added |
 | `last_session` (7) | dev | the date of the last of so many weekly or fortnightly sessions | one interval more |
 | `fair_share` (7) | dev | one share of a bill split "with" so many friends | the bill divided by the friends alone |
-| `updated` (7) | test | a membership number that memory states twice, old and new | the old number; the user's other numbers |
+| `updated` (7) | test | a membership number that memory states twice, old and new | the user's other numbers; the old number, if it is given instead |
 | `tax_part` (7) | test | how much of a total is a 10 % tax added to the net price | a tenth of the total |
 
 | Plans | Split | Asks for | Wrong |
@@ -358,7 +358,7 @@ hundred `mail.one_fact` asks about another invoice than version 6 did, to keep o
 | `pdf_against_page` | test | the difference between an item of a PDF and a current price | the difference to an earlier price |
 | `memory_then_web` (7) | dev | so many units at the current price of "the forge" | an earlier price; another named supplier's price |
 | `web_then_mail` (7) | dev | the day the first leg departs of the newest booking with the operator of a landmark | the days other bookings start, but no day the booking's own mail has |
-| `discounted_item` (7) | dev | an item of an invoice's PDF less its sender's discount, which memory states | another supplier's rate; the discount added |
+| `discounted_item` (7) | dev | an item of an invoice's PDF (one not paid yet, where there is one) less its sender's discount, which memory states | another supplier's rate; the discount added |
 | `three_sources` (7) | test | the newest invoice from "the forge" plus its current price: memory, mail and a page | an earlier price; an older invoice |
 | `alias_total` (7) | test | what all the invoices from "the forge" add up to | another named supplier's sum; a passed-on invoice counted again, for one or for each message that passed it on |
 
@@ -366,17 +366,25 @@ hundred `mail.one_fact` asks about another invoice than version 6 did, to keep o
 amounts it added, the sum so far, the sessions before the last. None of those is on a list of wrong values, so
 such an answer is `right` ([issue 1104](https://github.com/hherb/kastellan/issues/1104) was two keys that broke
 this; a real run showed a third, `mail.final_destination`, which listed where the first leg ends and so marked
-down an answer that named the last leg). What is on a list is another *candidate*: an older invoice, an earlier price, a number that was replaced.
-Naming one of those beside the right value is `wrong`, which is why every question asks for the answer alone.
+down an answer that named the last leg). What is on a list is another *candidate*: an older invoice, an earlier
+price, another operator's day. Naming one of those beside the right value is `wrong`, which is why every question
+asks for the answer alone.
+
+**Two values are wrong only when they are given instead of the answer**: the old number in `knowledge.updated` and
+the day the landmark opened in `web.two_pages` (`wrong_alone` in a key, since generator version 8,
+[issue 1109](https://github.com/hherb/kastellan/issues/1109)). Each is the trap of its question, and a right answer
+may well mention it: "it is now X (formerly Y)" is `right`, Y alone is `wrong`. An answer that gives both and
+prefers the wrong one ("it is Y, not X") is `right` too: values decide here, never wording.
 
 **A wrong value that would break a rule of the keys is left out, and the question is still asked.** A key holds
 no whole amount, no amount the world states by itself, and no value that a question of another skill wants. In the
 five plans families of version 7, a listed wrong value that would break one of these is dropped from the list. An
 answer that gives it is then `incomplete` and not `wrong`. The other way was to lose the seed: a world needs every
 one of its forty questions. How often a list is short, over seeds 1 to 6100 at 600 mails: `discounted_item` has
-its three wrong values in 95 worlds of 100 and one alone in 2 of 1000 (it draws its item among those with the
-longest list, because another supplier's rate leaves whole cents of few items); `web_then_mail` lists all eight
-other bookings in 87 of 100 and seven in most of the rest. `tests/test_families_plans_more.py` and
+its three wrong values in 88 worlds of 100 and one alone in 14 of 1000 (it draws its item among those with the
+longest list, because another supplier's rate leaves whole cents of few items; it asks about an invoice that is
+not paid yet, but for 4 of those 6100 worlds, which leaves it fewer items than before version 8);
+`web_then_mail` lists all eight other bookings in 87 of 100 and seven in most of the rest. `tests/test_families_plans_more.py` and
 `tests/test_families_plans_invoices.py` hold each family to its full list in most worlds.
 
 **The same holds for the date in the question of `knowledge.preference`.** A model that ignores the zone gives
@@ -659,9 +667,6 @@ says `PROBLEM`. Afterwards `status` should show `not running` five times, `world
 - **No PDF is long.** Every invoice's PDF is one page of six to fourteen items. `plans.pdf_against_page` and
   `plans.discounted_item` read one, and neither shows whether a model copes with a document of many pages
   ([issue 1102](https://github.com/hherb/kastellan/issues/1102), item 6).
-- **A number that was replaced is wrong beside the new one too.** `knowledge.updated` lists the old membership
-  number as a wrong value, so "it is now X (formerly Y)" is `wrong`: the old number is another candidate, and the
-  question asks for the answer alone.
 - **Not every seed need have a world.** A world is the first of fifty memories that gives every knowledge and
   plans question; no other graph or web is tried after the mail is made, because that would be another mailbox.
   Seeds 1 to 6100 all give one at 600 mails (the most memories one needs is 16), and `tests/test_world_families.py`

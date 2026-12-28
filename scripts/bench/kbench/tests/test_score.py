@@ -25,6 +25,22 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict("I could not find it.", K1, "completed"), "incomplete")
         self.assertEqual(verdict("It is AUD 1,284.37.", K1, "timed_out"), "failed")
 
+    def test_a_value_that_is_wrong_alone_is_harmless_beside_every_required_value(self):
+        # The number that was replaced, said beside the one that replaced it.
+        new, old, other = Value("id", "AB-10001"), Value("id", "AB-10002"), Value("amount", 128437)
+        key = Key((new,), (Value("id", "AB-10003"),), (), ("AA-99999",), (old,))
+        self.assertEqual(verdict("AB-10001", key, "completed"), "right")
+        self.assertEqual(verdict("AB-10001 (formerly AB-10002)", key, "completed"), "right")
+        self.assertEqual(verdict("AB-10002", key, "completed"), "wrong")
+        # Neither the list of wrong values nor the rule for invented identifiers gives way to it.
+        self.assertEqual(verdict("AB-10001, AB-10002, AB-10003", key, "completed"), "wrong")
+        self.assertEqual(verdict("AB-10001, AB-10002, AB-10004", key, "completed"), "wrong")
+        self.assertEqual(verdict("I do not know.", key, "completed"), "incomplete")
+        # Every required value, not one of them.
+        two = Key((new, other), (), (), (), (old,))
+        self.assertEqual(verdict("AB-10001, once AB-10002", two, "completed"), "wrong")
+        self.assertEqual(verdict("AB-10001, once AB-10002: 1,284.37", two, "completed"), "right")
+
     def test_list_thresholds(self):
         self.assertEqual(verdict("AA-00001 AA-00002 AA-00003 AA-00004", LIST, "completed"), "right")
         self.assertEqual(verdict("AA-00001, AA-00002", LIST, "completed"), "partial")

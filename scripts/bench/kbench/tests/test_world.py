@@ -37,14 +37,15 @@ SKILLS = [skill for skill, count in COUNTS.items() for _ in range(count)]
 # (GENERATOR_VERSION, the digests in the manifest) of the world `made` makes.
 # The graph, the mail and the pages are byte for byte those of version 6 (the mail those of version 4):
 # version 7 changes keys and adds families and memory lines, each from streams of its own, and no mail
-# and no page. A digest of those four that moves means a new family made the seed take another graph
-# or web: look at why before pinning it.
-PINNED = (7, {
+# and no page; version 8 changes two keys and which invoice `plans.discounted_item` asks about, so only
+# `questions.json` moved. A digest of those four that moves means a new family made the seed take
+# another graph or web: look at why before pinning it.
+PINNED = (8, {
     "facts.json": "858a7653329185ee93c2c011b22f59e63225fda64f70a9c4e25e9a4bc25708a7",
     "mail/inbox.mbox": "f2294eeb5e78a1967e84c2f9dd7b22d24983ca721d6c4b4fa1ea720a37cb740e",
     "mail/sent.mbox": "56cace9b91a66b5ec6e1ca51dc19eecb9aa1ee63b16bc0d8b4dfe1133644a52a",
     "memory/l1.json": "f6ea1470f5647a5966efe2a227716dc4e0f9da934f09b524c9a82d58e3d2053c",
-    "questions.json": "8cb9045fe4dd9bd4143c5283438eacbe4c8255d7e3c2aa76ce71db7a03f0c3ed",
+    "questions.json": "8f0056fff9d4aaabb9c83608975e87c1bcf207f4858bde7328855f85ac6b1359",
     "web/pages.json": "a64038d453f22851c70217df88c2d756d86b8f022b9cbc80e1abd8e1cf4b0560",
 })
 
@@ -317,6 +318,15 @@ class GenerateTest(unittest.TestCase):
         (out / "questions.json").write_text(json.dumps(found))
         self.assertEqual({q.key.shapes for q in world.load_questions(out)}, {()})
 
+    def test_questions_of_a_world_from_before_a_value_could_be_wrong_alone_load(self):
+        out, _ = made(self)
+        found = json.loads((out / "questions.json").read_bytes())
+        self.assertEqual({q["id"] for q in found if q["key"]["wrong_alone"]}, {"web.two_pages", "knowledge.updated"})
+        for q in found:
+            del q["key"]["wrong_alone"]
+        (out / "questions.json").write_text(json.dumps(found))
+        self.assertEqual({q.key.wrong_alone for q in world.load_questions(out)}, {()})
+
     def test_the_bytes_of_a_small_world_are_pinned(self):
         """Worlds are reused by name, and the name holds the generator version."""
         _, manifest = made(self)
@@ -329,10 +339,12 @@ class GenerateTest(unittest.TestCase):
         """The digest is the one version 4 pinned for its `questions.json`, which held these eight alone.
 
         One value has left a key since: `mail.final_destination` no longer lists where the first leg
-        ends as wrong. With that value put back, the bytes are those of version 4.
+        ends as wrong. With that value put back, and without the field that version 8 gave every key
+        (empty for mail), the bytes are those of version 4.
         """
         out, _ = made(self)
         eight = json.loads((out / "questions.json").read_bytes())[:8]
+        self.assertEqual([q["key"].pop("wrong_alone") for q in eight], [[]] * 8)
         self.assertEqual({q["skill"] for q in eight}, {"mail"})
         trip = next(q for q in eight if q["id"] == "mail.final_destination")
         bookings = json.loads((out / "facts.json").read_bytes())["bookings"]

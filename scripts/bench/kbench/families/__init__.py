@@ -33,6 +33,9 @@ class Key:
     # such a form in an answer that is not a required value or an item is a wrong item, whether or not it
     # is a decoy.
     shapes: tuple[str, ...] = ()
+    # Wrong in place of the answer, harmless beside it: a value that a right answer may well mention (the
+    # number that was replaced), and that is the trap when it is all the answer gives.
+    wrong_alone: tuple[Value, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -66,13 +69,13 @@ def check_key(question: Question, known: set) -> None:
         return Unsatisfiable("{}: {}".format(question.id, why))
 
     key = question.key
-    wanted = key.required + key.items
+    wanted, wrong = key.required + key.items, key.decoys + key.wrong_alone
     # "AUD 120.00" is also written "120", which a count or a year could state by accident.
-    if any(v.kind == "amount" and v.value % 100 == 0 for v in wanted + key.decoys):
+    if any(v.kind == "amount" and v.value % 100 == 0 for v in wanted + wrong):
         raise refuse("a whole amount in the key")
-    if set(wanted) & set(key.decoys):
+    if set(wanted) & set(wrong):
         raise refuse("a value is both wanted and a decoy")
-    if len(set(key.decoys)) != len(key.decoys):
+    if len(set(wrong)) != len(wrong):
         raise refuse("two decoys are the same")
     missing = sorted(set(question.evidence) - known)
     if missing:
@@ -90,7 +93,8 @@ def clashing(ours: Sequence[Question], theirs: Sequence[Question]) -> list:
         return {value for q in questions for value in q.key.required + q.key.items}
 
     def known(questions: Sequence[Question]) -> set:
-        return wanted(questions) | {value for q in questions for value in q.key.decoys}
+        wrong = {value for q in questions for value in q.key.decoys + q.key.wrong_alone}
+        return wanted(questions) | wrong
 
     found = (wanted(ours) & known(theirs)) | (wanted(theirs) & known(ours))
     return sorted(found, key=lambda value: (value.kind, str(value.value)))
