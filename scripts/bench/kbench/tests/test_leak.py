@@ -12,7 +12,7 @@ from kbench import leak, lifecycle, memfacts, normalise, world
 from kbench.families import ANSWER_RULE, Key, Question, Value
 
 KEY = Key(required=(Value("amount", 128437), Value("date", "2026-11-03")), decoys=(Value("id", "INV-2026-0042"),),
-          items=(Value("name", "Ada Quill"),))
+          items=(Value("name", "Ada Quill"),), wrong_alone=(Value("id", "INV-2025-0007"),))
 SENTENCE = "What did the plumber charge for the burst pipe in March?"
 QUESTION = Question("mail.one", "mail", "mail.f", "dev", True, SENTENCE + " " + ANSWER_RULE, KEY, ())
 MEMORY = ["The spare key of the boat shed hangs behind the green door."]
@@ -36,7 +36,7 @@ class StringsTest(unittest.TestCase):
         self.assertIn("what did the plumber charge for", self.found.phrases)
         self.assertIn("give only the answer itself without", self.found.phrases)
         self.assertIn("boat shed hangs behind the green", self.found.phrases)
-        self.assertEqual(set(self.found.values), set(KEY.required + KEY.decoys + KEY.items))
+        self.assertEqual(set(self.found.values), set(KEY.required + KEY.decoys + KEY.items + KEY.wrong_alone))
         # Under a key "name", of two words or more; a single word is in too many texts to be a sign.
         self.assertEqual(sorted(self.found.names), ["harbour dental", "hester vane", "olaf brandt"])
 
@@ -51,7 +51,8 @@ class StringsTest(unittest.TestCase):
     def test_each_string_of_the_world_is_of_one_kind(self):
         for text, kind in ((SENTENCE, WORDS), (ANSWER_RULE, WORDS), (MEMORY[0], WORDS),
                            ("The invoice came to AUD 1,284.37 in all.", VALUE),
-                           ("due on 3 November 2026", VALUE), ("see INV-2026-0042", VALUE), ("ask Ada Quill", VALUE),
+                           ("due on 3 November 2026", VALUE), ("see INV-2026-0042", VALUE), ("see INV-2025-0007", VALUE),
+                           ("ask Ada Quill", VALUE),
                            ("Harbour Dental opens at nine.", NAME)):
             self.assertEqual(leak.kinds(CLEAN + "\n" + text + "\n" + CLEAN, self.found), [kind], text)
 

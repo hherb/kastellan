@@ -225,7 +225,8 @@ def load_questions(world_dir: Path) -> list:
     return [Question(
         q["id"], q["skill"], q["family"], q["split"], q["quick"], q["text"],
         Key(_values(q["key"]["required"]), _values(q["key"]["decoys"]), _values(q["key"]["items"]),
-            tuple(q["key"].get("shapes", ()))),  # a version 1 world has none
+            tuple(q["key"].get("shapes", ())),  # a version 1 world has none
+            _values(q["key"].get("wrong_alone", ()))),  # nor has one of before version 8
         tuple(q["evidence"])) for q in found]
 
 

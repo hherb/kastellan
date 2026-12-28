@@ -209,9 +209,10 @@ class UpdatedTest(unittest.TestCase):
             renumbered = found.memory.renumbered
             self.assertEqual(q.text.split("? ")[0], "What is my membership number at {}".format(renumbered.org.name))
             self.assertEqual(q.key.required, (Value("id", renumbered.new),), seed)
-            # Wrong: the number that is no longer valid, and the user's numbers elsewhere.
-            self.assertEqual({v.value for v in q.key.decoys},
-                             {renumbered.old} | {m.number for m in found.memory.memberships}, seed)
+            # Wrong wherever they are said: the user's numbers elsewhere. The number that is no longer
+            # valid is wrong only in place of the new one.
+            self.assertEqual({v.value for v in q.key.decoys}, {m.number for m in found.memory.memberships}, seed)
+            self.assertEqual(q.key.wrong_alone, (Value("id", renumbered.old),), seed)
             self.assertEqual(q.key.shapes, (memfacts.MEMBERSHIP_SHAPE,))
 
     def test_it_rests_on_the_old_line_and_on_the_line_that_replaces_it(self):
@@ -225,13 +226,16 @@ class UpdatedTest(unittest.TestCase):
             self.assertNotIn(renumbered.new, old)
             self.assertIn("is now {}".format(renumbered.new), new)
 
-    def test_the_old_number_is_wrong_even_beside_the_new_one(self):
+    def test_the_old_number_is_wrong_alone_and_not_beside_the_new_one(self):
         found = built(11)
         q = found.q[self.ID]
         renumbered = found.memory.renumbered
         self.assertEqual(judged(q, "It is {}.".format(renumbered.new)), "right")
         self.assertEqual(judged(q, "It is {}.".format(renumbered.old)), "wrong")
-        self.assertEqual(judged(q, "It is {} (formerly {}).".format(renumbered.new, renumbered.old)), "wrong")
+        self.assertEqual(judged(q, "It is {} (formerly {}).".format(renumbered.new, renumbered.old)), "right")
+        elsewhere = found.memory.memberships[0].number
+        self.assertEqual(judged(q, "It is {}, not {}.".format(renumbered.new, elsewhere)), "wrong")
+        self.assertEqual(judged(q, "It is {} or QQQ-000-11.".format(renumbered.new)), "wrong")
         self.assertEqual(judged(q, "It is QQQ-000-11."), "wrong")
 
     def test_the_question_about_a_number_that_never_changed_does_not_list_these_two(self):

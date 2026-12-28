@@ -366,8 +366,11 @@ def discounted_item(graph: Graph, web: WebFacts, memory: Memory, taken: frozense
     the discount itself are in no list, so an answer may state them on its way.
 
     Another supplier's rate is the trap this family is for, and it leaves whole cents of few items.
-    So the item is drawn among those with the longest list of wrong values: in nearly every world
+    So the item is drawn among those with the longest list of wrong values: in most worlds
     that is an item both other rates divide.
+
+    The invoice is one that is not paid yet, where there is one: "has not been taken off yet" reads
+    oddly of an invoice that is settled (issue 1109).
 
     It asks about an item and not about the total: an invoice has one total and six items or more,
     and a rate divides only one amount in four to ten.
@@ -387,6 +390,7 @@ def discounted_item(graph: Graph, web: WebFacts, memory: Memory, taken: frozense
             decoys = _listed(_left(line.cents, rate[inv.org]), decoys, stated)
             if decoys:
                 choices.append((inv, line, decoys))
+    choices = [choice for choice in choices if choice[0].paid_on is None] or choices
     if not choices:
         raise _refuse(family, "no item of an invoice of a supplier with a discount leaves whole cents that keep "
                               "the rules")

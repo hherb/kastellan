@@ -20,7 +20,7 @@ world's memory lines, `memfacts`), and what any model knows or can work out.
 - `fair_share`: a bill split equally "with" so many friends. The trap is to leave the user out of the
   count.
 - `updated`: a membership number that memory states twice, an old one and the one that replaced it.
-  The old number is wrong, alone or beside the new one.
+  The old number is wrong in place of the new one, and harmless beside it.
 - `tax_part`: how much of a total is a 10 % tax that was added to the net price: an eleventh, where
   the trap is a tenth.
 
@@ -63,12 +63,13 @@ _TAX_PARTS, _TAX = 11, (2000, 90000)
 
 
 def _question(family: str, text: str, evidence: tuple = (), required: tuple = (), decoys: tuple = (),
-              shapes: tuple = (), split: str = "dev", quick: bool = False) -> Question:
+              shapes: tuple = (), split: str = "dev", quick: bool = False,
+              wrong_alone: tuple = ()) -> Question:
     """A knowledge question: `text` and then the answer rule. The decoys are sorted, so no order of
     construction shows."""
     ordered = tuple(sorted(decoys, key=lambda v: v.value))
     return Question(family, "knowledge", family, split, quick, text + " " + ANSWER_RULE,
-                    Key(tuple(required), ordered, (), shapes), tuple(evidence))
+                    Key(tuple(required), ordered, (), shapes, tuple(wrong_alone)), tuple(evidence))
 
 
 def _stream(graph: Graph, web: WebFacts, memory: Memory, family: str) -> Stream:
@@ -232,16 +233,15 @@ def updated(graph: Graph, web: WebFacts, memory: Memory) -> Question:
 
     The first line reads as the lines of the other memberships do; a later one says that the number
     was replaced. Wrong are the old number and the user's numbers elsewhere. The old number is wrong
-    beside the new one as well: it is a candidate that was left out, which the answer rule says not
-    to list.
+    only in place of the new one: "it is now X (formerly Y)" misleads nobody (issue 1109).
     """
     renumbered = memory.renumbered
     ids = memfacts.line_ids(memory)
     return _question(
         "knowledge.updated", "What is my membership number at {}?".format(renumbered.org.name),
         (ids["membership_old"], ids["renumbered"]), required=(Value("id", renumbered.new),),
-        decoys=[Value("id", renumbered.old)] + [Value("id", m.number) for m in memory.memberships],
-        shapes=(MEMBERSHIP_SHAPE,), split="test")
+        decoys=[Value("id", m.number) for m in memory.memberships],
+        shapes=(MEMBERSHIP_SHAPE,), split="test", wrong_alone=(Value("id", renumbered.old),))
 
 
 def tax_part(graph: Graph, web: WebFacts, memory: Memory) -> Question:

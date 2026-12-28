@@ -145,8 +145,9 @@ class QuestionsTest(unittest.TestCase):
 class ClashingTest(unittest.TestCase):
     """`families.clashing`: a value one list of questions wants must mean nothing to the other."""
 
-    def question(self, required=(), decoys=(), items=()):
-        return Question("q", "s", "q", "dev", False, "?", Key(tuple(required), tuple(decoys), tuple(items)), ())
+    def question(self, required=(), decoys=(), items=(), wrong_alone=()):
+        return Question("q", "s", "q", "dev", False, "?",
+                        Key(tuple(required), tuple(decoys), tuple(items), (), tuple(wrong_alone)), ())
 
     def test_questions_with_values_of_their_own_do_not_clash(self):
         ours = [self.question([amount(101)], [amount(202)], [Value("id", "A")])]
@@ -157,7 +158,7 @@ class ClashingTest(unittest.TestCase):
     def test_a_wanted_value_the_other_side_wants_or_counts_as_wrong_clashes_both_ways(self):
         shared = amount(101)
         for mine in ("required", "items"):
-            for yours in ("required", "items", "decoys"):
+            for yours in ("required", "items", "decoys", "wrong_alone"):
                 ours, theirs = [self.question(**{mine: [shared]})], [self.question(**{yours: [shared]})]
                 self.assertEqual(clashing(ours, theirs), [shared], (mine, yours))
                 self.assertEqual(clashing(theirs, ours), [shared], (mine, yours))
@@ -192,8 +193,9 @@ class KeyTest(unittest.TestCase):
             mark = one([m for m in b.web.landmarks if sentence(q) ==
                         "When did the operator of the {} at {} start trading?".format(m.kind, m.place)])
             operator = one([o for o in b.web.operators if o.org == mark.operator])
-            wrong = [o.trading_since for o in b.web.operators if o != operator] + [mark.opened]
+            wrong = [o.trading_since for o in b.web.operators if o != operator]
             self.assertEqual(q.key.required, (day(operator.trading_since),), seed)
+            self.assertEqual(q.key.wrong_alone, (day(mark.opened),), seed)
             self.assertEqual(q.key.decoys, tuple(sorted(map(day, wrong), key=lambda v: v.value)), seed)
             self.assertEqual((q.key.items, q.key.shapes), ((), ()))
             self.assertEqual(q.evidence, (web.landmark_path(mark.place), web.about_path(operator.org.key)))
@@ -210,7 +212,18 @@ class KeyTest(unittest.TestCase):
         """An answer may leave the year out, and such a date states that day of every year."""
         for seed in SEEDS:
             key = built(seed).q["web.two_pages"].key
-            self.assertNotIn(key.required[0].value[5:], [d.value[5:] for d in key.decoys], seed)
+            self.assertNotIn(key.required[0].value[5:], [d.value[5:] for d in key.decoys + key.wrong_alone], seed)
+
+    def test_the_day_the_landmark_opened_is_wrong_alone_and_not_beside_the_answer(self):
+        for seed in SEEDS:
+            q = built(seed).q["web.two_pages"]
+            (answer,), (opened,) = q.key.required, q.key.wrong_alone
+            for text, verdict in (("{0}.", "right"), ("{1}.", "wrong"),
+                                  ("The landmark opened on {1}; its operator has been trading since {0}.", "right")):
+                self.assertEqual(score.judge(record(text.format(said(answer), said(opened))), q.key, q.skill),
+                                 verdict, (seed, text))
+            another = said(q.key.decoys[0])
+            self.assertEqual(score.judge(record("{} or {}.".format(said(answer), another)), q.key, q.skill), "wrong")
 
     def units_of(self, b):
         """(tariff, how many units) of the `sources_disagree` question, read from its sentence."""

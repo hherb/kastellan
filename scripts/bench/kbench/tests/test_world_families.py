@@ -1,4 +1,4 @@
-"""The forty questions of a world, taken together: what generator version 7 promises about them.
+"""The forty questions of a world, taken together: what the generator promises about them.
 
 Ten families a skill, seven for tuning (`dev`) and three held back (`test`); the quick size asks
 what it asked before; every seed gives a world; no value is in the keys of two skills; and the mail
@@ -59,7 +59,11 @@ def built(seed: int):
 
 
 def as_in_version_6(question, graph):
-    """The question with the one value its key had in version 6 and has no more."""
+    """The question with the values its key had in version 6 where they were then: one is in no list any
+    more, and one is wrong alone since version 8."""
+    if question.id == "web.two_pages":
+        decoys = sorted(question.key.decoys + question.key.wrong_alone, key=lambda v: v.value)
+        return replace(question, key=replace(question.key, decoys=tuple(decoys), wrong_alone=()))
     if question.id != "mail.final_destination":
         return question
     (booking,) = [b for b in graph.bookings if b.ref in question.text]
@@ -68,7 +72,11 @@ def as_in_version_6(question, graph):
 
 
 def digest(questions: list) -> str:
-    text = json.dumps([asdict(q) for q in questions], sort_keys=True, indent=1)
+    """Of the questions as version 6 wrote them: a key had no `wrong_alone`, so none may hold a value here."""
+    written = [asdict(q) for q in questions]
+    if any(q["key"].pop("wrong_alone") for q in written):
+        raise AssertionError("a key has a value that is wrong alone, which version 6 could not write")
+    text = json.dumps(written, sort_keys=True, indent=1)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
@@ -184,8 +192,9 @@ class DiscountTest(unittest.TestCase):
 class KeptTest(unittest.TestCase):
     def test_the_mail_and_web_questions_of_version_6_kept_their_bytes(self):
         # The families of version 7 were added behind them and draw from streams of their own.
-        # But for one value: `mail.final_destination` no longer lists where the first leg ends as
-        # wrong (a right answer that names the last leg states it). It is put back before comparing.
+        # But for two values: `mail.final_destination` no longer lists where the first leg ends as
+        # wrong (a right answer that names the last leg states it), and the day the landmark of
+        # `web.two_pages` opened is wrong alone. Both are put back before comparing.
         found = built(11)
         for skill, (count, pinned) in VERSION_6.items():
             asked = [q for q in found.questions if q.skill == skill]

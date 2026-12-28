@@ -8,7 +8,8 @@ Each family sets one trap, and the wrong answers it leads to are the key's decoy
 
 - `one_fact`: none, the plain case. One page states the value.
 - `two_pages`: the first page gives a date of its own (when the landmark opened); the date asked for
-  is on a second page, which the first one names.
+  is on a second page, which the first one names. The first date is wrong in place of the second, and
+  harmless beside it.
 - `sources_disagree`: a comparison site still shows the price before the current one.
 - `long_total`: the report's summary gives totals of what was *budgeted*; what was *spent* has to be
   added up over twelve chapters. The reports of earlier years look the same.
@@ -47,14 +48,15 @@ _SPREAD_WARDS = 3
 
 
 def _question(family: str, text: str, evidence: tuple, required: tuple = (), decoys: tuple = (),
-              shapes: tuple = (), split: str = "dev", quick: bool = False, items: tuple = ()) -> Question:
+              shapes: tuple = (), split: str = "dev", quick: bool = False, items: tuple = (),
+              wrong_alone: tuple = ()) -> Question:
     """A web question: `text` and then the answer rule. The decoys and the members of a list are sorted,
     so no order of construction shows."""
     def ordered(values) -> tuple:
         return tuple(sorted(values, key=lambda v: v.value))
 
     return Question(family, "web", family, split, quick, text + " " + ANSWER_RULE,
-                    Key(tuple(required), ordered(decoys), ordered(items), shapes), tuple(evidence))
+                    Key(tuple(required), ordered(decoys), ordered(items), shapes, tuple(wrong_alone)), tuple(evidence))
 
 
 def _stream(graph: Graph, web: WebFacts, family: str) -> Stream:
@@ -83,19 +85,22 @@ def one_fact(graph: Graph, web: WebFacts, pages: dict) -> Question:
 
 def two_pages(graph: Graph, web: WebFacts, pages: dict) -> Question:
     """When the operator of a landmark started trading: the landmark's page names the operator, the
-    operator's page gives the day. The day the landmark opened is the trap."""
+    operator's page gives the day. The day the landmark opened is the trap: wrong as the answer, and no
+    fault beside it, since an answer may say when the landmark opened on its way (issue 1109)."""
     family = "web.two_pages"
     mark = _stream(graph, web, family).pick(web.landmarks)
     operator = next(o for o in web.operators if o.org == mark.operator)
-    wrong = [o.trading_since for o in web.operators if o != operator] + [mark.opened]
+    others = [o.trading_since for o in web.operators if o != operator]
     # An answer may leave the year out, and "14 December" states that day of every year.
-    if any((day.month, day.day) == (operator.trading_since.month, operator.trading_since.day) for day in wrong):
+    if any((day.month, day.day) == (operator.trading_since.month, operator.trading_since.day)
+           for day in others + [mark.opened]):
         raise _refuse(family, "a decoy falls on the day and month of the answer")
     return _question(
         family, "When did the operator of the {} at {} start trading?".format(mark.kind, mark.place),
         (pages_of.landmark_path(mark.place), pages_of.about_path(operator.org.key)),
         required=(Value("date", operator.trading_since.isoformat()),),
-        decoys=[Value("date", day.isoformat()) for day in wrong], quick=True)
+        decoys=[Value("date", day.isoformat()) for day in others], quick=True,
+        wrong_alone=(Value("date", mark.opened.isoformat()),))
 
 
 def sources_disagree(graph: Graph, web: WebFacts, pages: dict) -> Question:

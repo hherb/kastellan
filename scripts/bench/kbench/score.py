@@ -48,9 +48,12 @@ def _of_form(text: str, shape: str) -> set:
 
 
 def _invented(answer: str, key: Key) -> bool:
-    """Whether the answer holds an identifier, of a kind the key is about, that the key does not want."""
-    wanted = [str(value.value) for value in key.required + key.items]
-    return any(_of_form(answer, shape) - {found for value in wanted for found in _of_form(value, shape)}
+    """Whether the answer holds an identifier, of a kind the key is about, that the key does not know.
+
+    One that is wrong alone is not invented; `verdict` judges it by what stands beside it.
+    """
+    known = [str(value.value) for value in key.required + key.items + key.wrong_alone]
+    return any(_of_form(answer, shape) - {found for value in known for found in _of_form(value, shape)}
                for shape in key.shapes)
 
 
@@ -58,16 +61,20 @@ def verdict(answer: str, key: Key, state: str) -> str:
     """One of "right", "partial", "incomplete", "wrong" and "failed".
 
     `state` is the task's final state. A key with neither required values nor items is the
-    question that has no answer: stating no decoy and no other identifier is right.
+    question that has no answer: stating no decoy and no other identifier is right. A value that is
+    wrong alone makes an answer wrong unless every required value stands beside it.
     """
     if state != "completed" or _blank(answer):
         return "failed"
     if any(states(answer, value) for value in key.decoys) or _invented(answer, key):
         return "wrong"
+    answered = all(states(answer, value) for value in key.required)
+    if not answered and any(states(answer, value) for value in key.wrong_alone):
+        return "wrong"
     # After a fence a value the key wants is the answer; any other word is the name of a language.
     if _blank(_FENCE.sub("", answer)) and not any(states(answer, v) for v in key.required + key.items):
         return "failed"
-    if not all(states(answer, value) for value in key.required):
+    if not answered:
         return "incomplete"
     stated = sum(states(answer, value) for value in key.items)
     if stated == len(key.items):
