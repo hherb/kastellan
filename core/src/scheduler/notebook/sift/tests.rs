@@ -23,6 +23,8 @@ mod loop_cases;
 use loop_cases::*;
 mod unread_reply_findings;
 use unread_reply_findings::*;
+mod group_findings;
+use group_findings::*;
 
 fn search(step: u32, hits: Value) -> Value {
     json!({"step": step, "tool": "mail", "method": "mail.search", "parameters": {"hits": hits},
@@ -168,4 +170,10 @@ async fn the_sift_loop_legs() {
     any_other_sorter_5xx_stops_the_sift_at_once(&pool).await;
     a_second_unread_sorter_reply_stops_the_sift_and_its_item_is_next(&pool).await;
     an_unread_sorter_reply_past_the_deadline_is_not_asked_again(&pool).await;
+    a_group_of_items_is_judged_by_one_call(&pool).await;
+    an_item_a_group_left_undecided_is_asked_about_alone(&pool).await;
+    a_withheld_item_is_in_no_group_and_shifts_no_number(&pool).await;
+    a_failed_group_call_is_followed_by_one_call_per_item(&pool).await;
+    an_item_decided_past_the_one_that_failed_is_not_counted(&pool).await;
+    no_item_of_a_group_is_asked_alone_past_the_deadline(&pool).await;
 }

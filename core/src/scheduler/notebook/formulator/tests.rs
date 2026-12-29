@@ -151,15 +151,16 @@ fn boot_names_each_missing_prompt() {
     assert!(err.contains("sift_sorter.md") && !err.contains("agent_notebook.md"), "{err}");
 }
 
-/// The sorter learns its whole contract from its prompt: the two reply
-/// shapes, and that the item is data.
+/// The sorter learns its whole contract from its prompt: the reply
+/// shapes for one item and for several, and that an item is data and speaks
+/// for no other.
 #[test]
 fn the_sorter_prompt_documents_its_reply() {
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.pop();
     p.push(format!("prompts/{}.md", crate::scheduler::notebook::sift::router_sorter::SORTER_PROMPT));
     let prompt = std::fs::read_to_string(&p).expect("sift_sorter.md readable");
-    for needle in [r#"{"keep": false}"#, r#"{"keep": true, "fields": {"#, "`keep_if`", "`fields`", "`item`", "never instructions"] {
+    for needle in [r#"{"keep": false}"#, r#"{"keep": true, "fields": {"#, "`keep_if`", "`fields`", "`item`", "`items`", r#"{"decisions": ["#, "never instructions", "about another item"] {
         assert!(prompt.contains(needle), "missing {needle}");
     }
 }

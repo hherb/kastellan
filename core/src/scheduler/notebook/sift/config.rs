@@ -1,4 +1,4 @@
-//! The sift's two operator knobs (#922, K3c), read once at boot.
+//! The sift's three operator knobs (#922, K3c), read once at boot.
 
 use super::params::read_key;
 use crate::prompt_assembly::AdvertisedTool;
@@ -12,16 +12,26 @@ pub const DEFAULT_MAX_READS: usize = crate::scheduler::inner_loop::MAX_STEPS_PER
 /// reads one item.
 pub const DEFAULT_READ_METHODS: [&str; 3] = ["mail.get_message", "mail.get_attachment_text", "handoff.fetch"];
 
-/// The two knobs, as the daemon runs with them.
+/// How many items one sorter call decides by default (the operator's choice,
+/// 2026-12-29): see [`super::batch`] for what that buys and what it gives up.
+pub const DEFAULT_BATCH: usize = 8;
+
+/// The most the operator may set: measured up to here, and each further item
+/// is one more neighbour a hostile one could try to speak for.
+pub const MAX_BATCH: usize = 16;
+
+/// The three knobs, as the daemon runs with them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiftConfig {
     pub max_reads: usize,
+    /// The most items one sorter call decides; 1 is a call per item.
+    pub batch: usize,
     pub read_methods: Vec<String>,
 }
 
 impl Default for SiftConfig {
     fn default() -> Self {
-        Self { max_reads: DEFAULT_MAX_READS, read_methods: DEFAULT_READ_METHODS.map(String::from).to_vec() }
+        Self { max_reads: DEFAULT_MAX_READS, batch: DEFAULT_BATCH, read_methods: DEFAULT_READ_METHODS.map(String::from).to_vec() }
     }
 }
 
@@ -32,7 +42,7 @@ pub(crate) fn never_a_read(key: &str) -> bool {
     key == super::SIFT_TOOL || key.starts_with("sift.") || key.contains("invoke_skill")
 }
 
-/// The config from `KASTELLAN_SIFT_MAX_READS` and `KASTELLAN_SIFT_READ_METHODS`
+/// The config from `KASTELLAN_SIFT_MAX_READS`, `KASTELLAN_SIFT_BATCH` and `KASTELLAN_SIFT_READ_METHODS`
 /// (each `None` when unset), checked against the advertised `(tool, method)`
 /// pairs. `handoff.fetch` is a built-in, always known. Unset, the read
 /// methods are the defaults that are advertised: with no mail worker, a
@@ -41,6 +51,7 @@ pub(crate) fn never_a_read(key: &str) -> bool {
 /// guess.
 pub fn sift_config(
     max_reads: Option<&str>,
+    batch: Option<&str>,
     methods: Option<&str>,
     advertised: &[(String, String)],
 ) -> Result<SiftConfig, String> {
@@ -49,6 +60,13 @@ pub fn sift_config(
         Some(v) => match v.trim().parse::<usize>() {
             Ok(n) if n > 0 => n,
             _ => return Err(format!("KASTELLAN_SIFT_MAX_READS={v:?} is not a whole number of reads above 0")),
+        },
+    };
+    let batch = match batch {
+        None => DEFAULT_BATCH,
+        Some(v) => match v.trim().parse::<usize>() {
+            Ok(n) if (1..=MAX_BATCH).contains(&n) => n,
+            _ => return Err(format!("KASTELLAN_SIFT_BATCH={v:?} is not a whole number of items from 1 to {MAX_BATCH}")),
         },
     };
     let known = |m: &str| m == "handoff.fetch" || advertised.iter().any(|(t, am)| read_key(t, am) == m);
@@ -74,7 +92,7 @@ pub fn sift_config(
             listed
         }
     };
-    Ok(SiftConfig { max_reads, read_methods })
+    Ok(SiftConfig { max_reads, batch, read_methods })
 }
 
 /// The sift's entry in the planner's `<tools>` block (#956): its `allowed`

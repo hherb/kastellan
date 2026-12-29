@@ -82,11 +82,13 @@ pub(crate) fn sorter_reply(choice: Option<(&str, Option<&str>)>) -> SorterReply 
 }
 
 /// The per-item decision (S3): today the local LLM; a test double or, later,
-/// a dedicated fast decision model may stand in. Returns the raw reply;
-/// [`parse_sort_reply`] reads its text.
+/// a dedicated fast decision model may stand in. Returns the raw reply to
+/// `user_msg`, which holds `items` items (the reply needs room for each):
+/// [`parse_sort_reply`] reads its text when there is one,
+/// [`super::batch::parse_batch_reply`] when there are several.
 #[async_trait]
 pub trait Sorter: Send + Sync {
-    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<SorterReply, AgentError>;
+    async fn sort(&self, ctx: &TaskContext, user_msg: String, items: usize) -> Result<SorterReply, AgentError>;
 }
 
 /// The sorter's user message: the criterion, the field names, `now` (the
@@ -95,13 +97,13 @@ pub trait Sorter: Send + Sync {
 /// screened and capped). Keys in that order — a `serde_json::Map` would sort
 /// them — so the parts that are the same for every item lead (#943).
 pub(crate) fn sorter_message(criterion: &str, fields: &[String], now: Option<&str>, item: &[Value]) -> String {
+    format!("{{{}\"item\":{}}}", message_head(criterion, fields, now), Value::Array(item.to_vec()))
+}
+
+/// What every message of one sift begins with, each key with its comma.
+pub(super) fn message_head(criterion: &str, fields: &[String], now: Option<&str>) -> String {
     let now = now.map(|n| format!("\"now\":{},", serde_json::json!(n))).unwrap_or_default();
-    format!(
-        "{{\"keep_if\":{},\"fields\":{},{now}\"item\":{}}}",
-        serde_json::json!(criterion),
-        serde_json::json!(fields),
-        Value::Array(item.to_vec())
-    )
+    format!("\"keep_if\":{},\"fields\":{},{now}", serde_json::json!(criterion), serde_json::json!(fields))
 }
 
 /// Read a sorter reply. `{"keep": false}` is no; `{"keep": true, "fields":
@@ -113,6 +115,12 @@ pub(crate) fn parse_sort_reply(raw: &str, fields: &[String]) -> SortReply {
     let Ok(Value::Object(reply)) = crate::scheduler::plan_parser::parse_json_lenient::<Value>(raw) else {
         return SortReply::Undecided;
     };
+    decision(&reply, fields)
+}
+
+/// One item's decision, read from the object that carries its `keep` and
+/// `fields` ([`parse_sort_reply`] says how).
+pub(super) fn decision(reply: &serde_json::Map<String, Value>, fields: &[String]) -> SortReply {
     match (reply.get("keep"), reply.get("fields")) {
         (Some(Value::Bool(false)), _) => SortReply::No,
         (Some(Value::Bool(true)), Some(Value::Object(got))) => SortReply::Yes(pick(fields, Some(got))),

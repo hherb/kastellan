@@ -142,6 +142,18 @@ the actual containment boundary, with injection screening as defense-in-depth
 that lowers attempt volume rather than a guarantee. Cross-slice stateful
 screening is a possible future hardening.
 
+**Known limitation: the items of one `sift` call share a prompt.** A `sift` shows
+the model up to eight candidates per call (`KASTELLAN_SIFT_BATCH`, at most 16), so
+text in a hostile mail can try to have a neighbour dropped or its figures changed;
+with one item per call it could only speak for itself. The reach is that group: a
+wrong keep, drop or field value in the answer's table, never a tool call (a
+sorter's reply is read as decisions and nothing else). What lowers the odds: each
+item passes the injection screen before it is grouped, the sorter's prompt says
+that nothing an item says about another counts, and an item without one clear
+decision is asked about alone. Four such mails were tried on the live model on
+2026-12-29 and none changed a decision, which is a small sample and one model.
+`KASTELLAN_SIFT_BATCH=1` restores the isolation, at about four times the time.
+
 ### Network egress: the force-routed proxy boundary (and its residual risks)
 
 Every networked worker egresses through a sandboxed per-worker CONNECT proxy

@@ -12,7 +12,7 @@
 //!    Escalate there behaves exactly as for any plan. A failed read does not
 //!    stop the others ([`StepPolicy::SiftReads`]).
 //! 3. Show each item (its hit, then its reads, each through the summary's own
-//!    screen) to the sorter. An item the screen blocks is withheld and never
+//!    screen) to the sorter, a few in one call (`run/sort_items.rs`). An item the screen blocks is withheld and never
 //!    sorted (K4). Stop early at the fast lane's deadline, at an operator's
 //!    cancel, or when the sorter fails (a call the backend could not read is
 //!    made again once first, `run/sort_call.rs`); the item it failed on is not
@@ -26,12 +26,11 @@
 
 use std::time::Instant;
 
-use kastellan_db::scrapbook::{self, NewRow, Row, RowKind};
+use kastellan_db::scrapbook::{self, NewRow, Row};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use super::params::{ScrapRef, SiftParams};
-use super::sorter::{parse_sort_reply, sorter_message, SortReply, SORTER_ITEM_CAP};
 use super::summary::{summary, Reads, Stop};
 use super::table::{as_stored, distinct_kept, Counts, SOURCE_TOOL_KEY};
 use super::reads::plan_reads;
@@ -51,9 +50,10 @@ use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
 mod check;
 use check::check;
 mod rows;
-use rows::{audit, audit_blocks, error_stop, row_error, started_payload};
+use rows::{audit, audit_blocks, error_stop, started_payload};
 mod sort_call;
-use sort_call::sort_item;
+mod sort_items;
+use sort_items::{Sorted, Sorting};
 
 /// Audit actions (K12), actor `scheduler`.
 pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";
@@ -155,110 +155,19 @@ pub(crate) async fn run_sift(
         made.tools = record.plan.steps.iter().map(|s| s.tool.clone()).collect();
     }
 
-    // The sorter, one item at a time.
-    let (mut counts, mut rows, mut stopped, mut sorter_calls) = (Counts::default(), Vec::new(), None, 0u32);
-    // Sorter calls made a second time because the backend could not read the
-    // first one's reply (issue 1117); they are in `sorter_calls` too. What
-    // the backend said of the newest one is kept, capped like `sorter_error`.
-    let (mut sorter_retries, mut sorter_retry_error) = (0u32, None::<String>);
-    let mut unread = 0usize;
-    // Why the sorter failed, for `sift.finished` (#956), capped like a `plan.formulate_failed` row's (`row_error`).
-    let mut sorter_error: Option<String> = None;
-    // Each failed read's code, counted for the items looked at — or, on a
-    // `ReadsFailed` stop, for every read made (#956).
-    let mut read_errors = std::collections::BTreeMap::<String, usize>::new();
-    // Why each undecided item is so, for `sift.finished` (#1037).
-    let mut undecided_reasons = std::collections::BTreeMap::<&str, usize>::new();
-    let mut sort_up_to = items.len();
-    // A failed cancel check stops sorting; the rows kept so far are still
-    // written before the task fails with it (#956).
-    let mut failure: Option<InnerLoopError> = None;
-    // An item with no read to make is decided on its hit as ever: only a
-    // batch whose every item had a read, and none came back, stops.
-    if made.all_failed() && batch.per_item.iter().all(|r| !r.is_empty()) {
+    // The sorter. An item with no read to make is decided on its hit as ever:
+    // only a batch whose every item had a read, and none came back, stops.
+    let Sorted {
+        counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error, unread, read_errors,
+        undecided_reasons, failure,
+    } = if made.all_failed() && batch.per_item.iter().all(|r| !r.is_empty()) {
         // Not one read came back: no item is looked at, `next_from` stays.
-        (stopped, sort_up_to, read_errors) = (Some(Stop::ReadsFailed), 0, made.error_codes());
-    }
-    for (item, reads) in items.iter().zip(&batch.per_item).take(sort_up_to) {
-        if ctx.deadline.is_some_and(|d| Instant::now() >= d) {
-            stopped = Some(Stop::Time);
-            break;
-        }
-        // An operator's cancel is seen between items, as between steps.
-        match kastellan_db::tasks::observe_state(r.pool, ctx.task_id).await {
-            Ok(state) if state == "cancelled" => {
-                stopped = Some(Stop::Cancelled);
-                break;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                failure = Some(e.into());
-                break;
-            }
-        }
-        // A read was asked for but none was made for this item (no read in
-        // the list applied to it): say so, or the planner takes it as read.
-        let unread_item = usize::from(!p.read.is_empty() && reads.is_empty());
-        let cap = SORTER_ITEM_CAP / (1 + reads.len());
-        let v = made.item_views(r.dispatcher, ctx.task_id, &over.tool, item, reads.clone(), cap);
-        // Counted only once the item is (below): the one the sorter fails on is not.
-        let mut count_item = |counts: &mut Counts| {
-            counts.looked_at += 1;
-            counts.failed_reads += usize::from(!v.failed.is_empty());
-            unread += unread_item;
-            for code in &v.failed {
-                *read_errors.entry(code.clone()).or_default() += 1;
-            }
-        };
-        let row = |kind, fields| NewRow { kind, source: source_of(item, &over.tool), fields, classification: class.as_pascal_str().into() };
-        if !v.blocks.is_empty() {
-            // Screened at the sorter's own cap, which can block where the
-            // planner's view of the same result did not: audit it here.
-            audit_blocks(r.pool, ctx.task_id, call.step, "sift_item", &v.blocks).await;
-            count_item(&mut counts);
-            counts.withheld += 1;
-            rows.push(row(RowKind::Withheld, json!({})));
-            continue;
-        }
-        // One call, or two when the backend could not read the first reply.
-        let sorted = sort_item(sorter, ctx, sorter_message(&p.keep_if, &p.fields, r.now, &v.views)).await;
-        sorter_calls += sorted.calls();
-        *failed_llm_calls = failed_llm_calls.saturating_add(sorted.failed());
-        if let Some(e) = &sorted.unread {
-            sorter_retries += 1;
-            sorter_retry_error = Some(row_error(e));
-        }
-        let raw = match sorted.reply {
-            Ok(raw) => raw,
-            // A sorter that cannot be reached will not be reached for the
-            // next item either: stop, rather than spend the deadline on it.
-            // This item is not counted, so `next_from` is where it is.
-            // The call's timeout is cut to the time left, so a failure past
-            // the deadline is the deadline's stop (PR #1036 review).
-            Err(e) => {
-                tracing::warn!(task_id = ctx.task_id, error = %e, "sift: the sorter failed; stopping the sift");
-                let late = ctx.deadline.is_some_and(|d| Instant::now() >= d);
-                stopped = Some(if late { Stop::Time } else { Stop::SorterFailed });
-                sorter_error = Some(row_error(&e));
-                break;
-            }
-        };
-        count_item(&mut counts);
-        match parse_sort_reply(&raw.text, &p.fields) {
-            SortReply::Yes(fields) => {
-                counts.kept += 1;
-                rows.push(row(RowKind::Kept, Value::Object(fields)));
-            }
-            SortReply::No => {}
-            SortReply::Undecided => {
-                // The reply's words stay out of the log: they restate the item.
-                let why = raw.end.undecided_reason();
-                tracing::warn!(task_id = ctx.task_id, raw_len = raw.text.len(), why, "sift: a sorter reply gave no decision; undecided");
-                counts.undecided += 1;
-                *undecided_reasons.entry(why).or_default() += 1;
-            }
-        }
-    }
+        Sorted { stopped: Some(Stop::ReadsFailed), read_errors: made.error_codes(), ..Sorted::default() }
+    } else {
+        let sorting = Sorting { run: &r, sorter, params: &p, tool: &over.tool, made: &made, class, batch: cfg.batch, step: call.step };
+        sorting.sort(ctx, &items, &batch.per_item).await
+    };
+    *failed_llm_calls = failed_llm_calls.saturating_add(failed_calls);
     if !rows.is_empty() {
         if let Err(e) = scrapbook::append_rows(r.pool, ctx.task_id, scrap.sift, &rows).await {
             // The earlier failure, if any, is the cause the task fails with;
@@ -305,6 +214,7 @@ pub(crate) async fn run_sift(
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
         "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
+        "group_calls": group_calls, "asked_alone": asked_alone, "group_error": group_error,
         "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,
         "over_older": over_older, "ms": started.elapsed().as_millis() as u64,
     });
