@@ -137,7 +137,7 @@ impl Script {
             correction_during_first_turn: None,
             sorter_replies: Mutex::new(VecDeque::new()),
             sorted: Mutex::new(Vec::new()),
-            sift_cfg: SiftConfig { max_reads: 64, read_methods: vec!["mail.read".into(), "esc.read".into()] },
+            sift_cfg: SiftConfig { max_reads: 64, batch: 1, read_methods: vec!["mail.read".into(), "esc.read".into()] },
             sort_delay: std::time::Duration::ZERO,
             cancel_during_sort: None,
             sql_during_sort: None,
@@ -230,7 +230,7 @@ impl NotebookFormulator for Script {
 
 #[async_trait]
 impl Sorter for Script {
-    async fn sort(&self, ctx: &TaskContext, user_msg: String) -> Result<SorterReply, AgentError> {
+    async fn sort(&self, ctx: &TaskContext, user_msg: String, _items: usize) -> Result<SorterReply, AgentError> {
         tokio::time::sleep(self.sort_delay).await;
         let nth = self.sorted.lock().unwrap().len();
         if self.late_sort == Some(nth) {

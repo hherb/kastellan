@@ -69,7 +69,7 @@ async fn a_sorter_reply_with_no_text_ends_as_what_came_instead() {
             Arc::new(StaticRecallBuilder::empty()),
             Arc::new(kastellan_core::entity_extraction::NoOpEntityExtractor::new()),
         );
-        let reply = agent.sort(&ctx(), "the item".into()).await.expect("no text does not stop the sift");
+        let reply = agent.sort(&ctx(), "the item".into(), 1).await.expect("no text does not stop the sift");
         assert_eq!((reply.end, reply.text.as_str()), (end, ""), "{body}");
     }
 }

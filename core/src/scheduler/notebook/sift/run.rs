@@ -12,7 +12,7 @@
 //!    Escalate there behaves exactly as for any plan. A failed read does not
 //!    stop the others ([`StepPolicy::SiftReads`]).
 //! 3. Show each item (its hit, then its reads, each through the summary's own
-//!    screen) to the sorter. An item the screen blocks is withheld and never
+//!    screen) to the sorter, a few in one call (`run/sort_items.rs`). An item the screen blocks is withheld and never
 //!    sorted (K4). Stop early at the fast lane's deadline, at an operator's
 //!    cancel, or when the sorter fails (a call the backend could not read is
 //!    made again once first, `run/sort_call.rs`); the item it failed on is not
@@ -158,13 +158,13 @@ pub(crate) async fn run_sift(
     // The sorter. An item with no read to make is decided on its hit as ever:
     // only a batch whose every item had a read, and none came back, stops.
     let Sorted {
-        counts, rows, stopped, sorter_calls, failed_calls, sorter_retries, sorter_retry_error, sorter_error, unread, read_errors,
+        counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error, unread, read_errors,
         undecided_reasons, failure,
     } = if made.all_failed() && batch.per_item.iter().all(|r| !r.is_empty()) {
         // Not one read came back: no item is looked at, `next_from` stays.
         Sorted { stopped: Some(Stop::ReadsFailed), read_errors: made.error_codes(), ..Sorted::default() }
     } else {
-        let sorting = Sorting { run: &r, sorter, params: &p, tool: &over.tool, made: &made, class, step: call.step };
+        let sorting = Sorting { run: &r, sorter, params: &p, tool: &over.tool, made: &made, class, batch: cfg.batch, step: call.step };
         sorting.sort(ctx, &items, &batch.per_item).await
     };
     *failed_llm_calls = failed_llm_calls.saturating_add(failed_calls);
@@ -214,6 +214,7 @@ pub(crate) async fn run_sift(
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
         "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
+        "group_calls": group_calls, "asked_alone": asked_alone, "group_error": group_error,
         "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,
         "over_older": over_older, "ms": started.elapsed().as_millis() as u64,
     });

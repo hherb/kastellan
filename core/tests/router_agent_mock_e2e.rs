@@ -373,7 +373,7 @@ async fn a_sorter_call_leaves_sampling_to_the_model() {
         Arc::new(StaticRecallBuilder::empty()),
         Arc::new(kastellan_core::entity_extraction::NoOpEntityExtractor::new()),
     );
-    agent.sort(&ctx(), "the item".into()).await.expect("sorted");
+    agent.sort(&ctx(), "the item".into(), 1).await.expect("sorted");
 
     let served = served_rx.await.expect("mock served the request");
     let body: serde_json::Value = serde_json::from_str(&served.body).expect("request is JSON");

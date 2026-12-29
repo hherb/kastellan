@@ -1,11 +1,13 @@
 //! The sorting half of a sift (#922, §6.2 step 3): each item in list order is
-//! shown to the sorter, and its decision counted. Moved out of `run.rs`,
+//! shown to the sorter, alone or with
+//! its neighbours in one call ([`super::super::batch`]), and its decision
+//! counted. Moved out of `run.rs`,
 //! which plans the reads before it and writes the scrapbook after it.
 //!
 //! What is counted is always a **prefix** of the list: the items looked at
 //! are the first `looked_at`, so a sift that stops early can say where the
 //! next one goes on (`next_from`). An item the sorter failed on is not
-//! counted, whatever was decided about items after it.
+//! counted, and neither is any after it, even one its group's call decided.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -14,9 +16,10 @@ use std::time::Instant;
 use kastellan_db::scrapbook::{NewRow, RowKind};
 use serde_json::{json, Value};
 
+use super::super::batch::{batch_message, group_is_full, parse_batch_reply};
 use super::super::item_views::{ItemViews, ReadsMade};
 use super::super::params::SiftParams;
-use super::super::sorter::{parse_sort_reply, sorter_message, SortReply, Sorter, SORTER_ITEM_CAP};
+use super::super::sorter::{parse_sort_reply, sorter_message, SortReply, Sorter, SorterReply, SORTER_ITEM_CAP};
 use super::super::summary::Stop;
 use super::super::table::Counts;
 use super::rows::{audit_blocks, row_error};
@@ -36,6 +39,8 @@ pub(super) struct Sorting<'a> {
     pub made: &'a ReadsMade,
     /// The class the scrapbook rows are written at.
     pub class: DataClass,
+    /// The most items one call decides (`KASTELLAN_SIFT_BATCH`).
+    pub batch: usize,
     /// The planner's step, for the audit row of an item the screen blocks.
     pub step: u32,
 }
@@ -47,7 +52,14 @@ pub(super) struct Sorted {
     /// The kept and withheld items, in list order.
     pub rows: Vec<NewRow>,
     pub stopped: Option<Stop>,
+    /// Every call made, about one item or several.
     pub sorter_calls: u32,
+    /// How many of them were about several items.
+    pub group_calls: u32,
+    /// Items their group's call gave no decision, so asked about alone.
+    pub asked_alone: u32,
+    /// Why the newest group call failed, capped like `sorter_error`.
+    pub group_error: Option<String>,
     /// How many of those calls failed.
     pub failed_calls: u32,
     /// Sorter calls made a second time because the backend could not read the
@@ -81,28 +93,118 @@ impl Sorted {
             *self.read_errors.entry(code.clone()).or_default() += 1;
         }
     }
+}
 
+/// One item of the list, ready for the sorter.
+struct Candidate<'a> {
+    item: &'a Value,
+    /// Its reads' places in the sift's reads.
+    reads: &'a Range<usize>,
+    /// The item and its reads as the sorter is shown them, screened and capped.
+    views: ItemViews,
+}
+
+/// What a group's own call came to.
+enum Together {
+    /// No such call: the group has fewer than two items to sort.
+    NotAsked,
+    /// Each item's decision, in the group's order. `None`: the call gave
+    /// that item none (or failed, or the item is withheld).
+    Asked(Vec<Option<SortReply>>),
 }
 
 impl Sorting<'_> {
     /// Sort `items`, each with its reads (`per_item`, same order), until the
-    /// list ends or something stops it.
+    /// list ends or something stops it. They are taken in groups
+    /// ([`group_is_full`]); with one item a group, each is asked about alone.
     pub(super) async fn sort(&self, ctx: &TaskContext, items: &[Value], per_item: &[Range<usize>]) -> Sorted {
         let mut out = Sorted::default();
-        for (item, reads) in items.iter().zip(per_item) {
-            if self.must_stop(ctx, &mut out).await {
-                break;
+        let mut left: &[(&Value, &Range<usize>)] = &items.iter().zip(per_item).collect::<Vec<_>>();
+        while !left.is_empty() && !self.must_stop(ctx, &mut out).await {
+            let group = self.next_group(ctx, left);
+            let together = self.sort_together(ctx, &mut out, &group).await;
+            for (i, c) in group.iter().enumerate() {
+                if !c.views.blocks.is_empty() {
+                    self.withhold(ctx, &mut out, c).await;
+                    continue;
+                }
+                let decided = match &together {
+                    Together::NotAsked => None,
+                    Together::Asked(d) if d[i].is_some() => d[i].clone(),
+                    // The group's call used up time, so the deadline and the
+                    // operator's cancel are looked at again before one more.
+                    Together::Asked(_) => {
+                        if self.must_stop(ctx, &mut out).await {
+                            return out;
+                        }
+                        out.asked_alone += 1;
+                        None
+                    }
+                };
+                match decided {
+                    Some(d) => self.record(ctx, &mut out, c, d, None),
+                    None => {
+                        if !self.sort_alone(ctx, &mut out, c).await {
+                            return out;
+                        }
+                    }
+                }
             }
+            left = &left[group.len()..];
+        }
+        out
+    }
+
+    /// The first items of `left` that go in one group, as the sorter is shown
+    /// them: at least one. A withheld item takes a place in it, which keeps
+    /// the group a stretch of the list.
+    fn next_group<'l>(&self, ctx: &TaskContext, left: &[(&'l Value, &'l Range<usize>)]) -> Vec<Candidate<'l>> {
+        let (mut group, mut bytes) = (Vec::new(), 0);
+        for (item, reads) in left {
             let views = self.views(ctx, item, reads);
-            if !views.blocks.is_empty() {
-                self.withhold(ctx, &mut out, item, reads, &views).await;
-                continue;
+            // Counted only when there may be a neighbour to fit in.
+            if self.batch > 1 {
+                bytes += views.views.iter().map(|v| v.to_string().len()).sum::<usize>();
             }
-            if !self.sort_alone(ctx, &mut out, item, reads, &views).await {
+            group.push(Candidate { item, reads, views });
+            if group_is_full(group.len(), bytes, self.batch) {
                 break;
             }
         }
-        out
+        group
+    }
+
+    /// Ask the sorter about the group's items in one call. A call that fails
+    /// does not stop the sift: the group may be what the backend could not
+    /// take (its length, one odd item). Its items then have no decision and
+    /// are asked about alone, where the rule for one item stops a sift whose
+    /// backend is down. So it is not made again here either.
+    async fn sort_together(&self, ctx: &TaskContext, out: &mut Sorted, group: &[Candidate<'_>]) -> Together {
+        // The items of the group that may be shown: an item's number in the
+        // call is its place among these, not its place in the group.
+        let shown: Vec<usize> = (0..group.len()).filter(|i| group[*i].views.blocks.is_empty()).collect();
+        if shown.len() < 2 {
+            return Together::NotAsked;
+        }
+        let p = self.params;
+        let views: Vec<&[Value]> = shown.iter().map(|i| group[*i].views.views.as_slice()).collect();
+        let msg = batch_message(&p.keep_if, &p.fields, self.run.now, &views);
+        out.sorter_calls += 1;
+        out.group_calls += 1;
+        let mut decided: Vec<Option<SortReply>> = group.iter().map(|_| None).collect();
+        match self.sorter.sort(ctx, msg, shown.len()).await {
+            Ok(raw) => {
+                for (i, d) in shown.iter().zip(parse_batch_reply(&raw.text, &p.fields, shown.len())) {
+                    decided[*i] = d;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(task_id = ctx.task_id, error = %e, items = shown.len(), "sift: a call about several items failed; asking about each alone");
+                out.failed_calls += 1;
+                out.group_error = Some(row_error(&e));
+            }
+        }
+        Together::Asked(decided)
     }
 
     /// Does the sift end here: the deadline passed, the operator cancelled,
@@ -140,11 +242,11 @@ impl Sorting<'_> {
     /// An item the screen blocked: never shown to the sorter. Screened at the
     /// sorter's own cap, which can block where the planner's view of the same
     /// result did not: audited here.
-    async fn withhold(&self, ctx: &TaskContext, out: &mut Sorted, item: &Value, reads: &Range<usize>, views: &ItemViews) {
-        audit_blocks(self.run.pool, ctx.task_id, self.step, "sift_item", &views.blocks).await;
-        out.count(views, self.is_unread(reads));
+    async fn withhold(&self, ctx: &TaskContext, out: &mut Sorted, c: &Candidate<'_>) {
+        audit_blocks(self.run.pool, ctx.task_id, self.step, "sift_item", &c.views.blocks).await;
+        out.count(&c.views, self.is_unread(c.reads));
         out.counts.withheld += 1;
-        out.rows.push(self.row(RowKind::Withheld, item, json!({})));
+        out.rows.push(self.row(RowKind::Withheld, c.item, json!({})));
     }
 
     /// Ask the sorter about one item, and count what it decided. `false`:
@@ -155,10 +257,10 @@ impl Sorting<'_> {
     /// counted, so `next_from` is where it is. The call's timeout is cut to
     /// the time left, so a failure past the deadline is the deadline's stop
     /// (PR #1036 review).
-    async fn sort_alone(&self, ctx: &TaskContext, out: &mut Sorted, item: &Value, reads: &Range<usize>, views: &ItemViews) -> bool {
+    async fn sort_alone(&self, ctx: &TaskContext, out: &mut Sorted, c: &Candidate<'_>) -> bool {
         let p = self.params;
         // One call, or two when the backend could not read the first reply.
-        let sorted = sort_item(self.sorter, ctx, sorter_message(&p.keep_if, &p.fields, self.run.now, &views.views)).await;
+        let sorted = sort_item(self.sorter, ctx, sorter_message(&p.keep_if, &p.fields, self.run.now, &c.views.views)).await;
         out.sorter_calls += sorted.calls();
         out.failed_calls += sorted.failed();
         if let Some(e) = &sorted.unread {
@@ -174,22 +276,29 @@ impl Sorting<'_> {
                 return false;
             }
         };
-        out.count(views, self.is_unread(reads));
-        match parse_sort_reply(&raw.text, &p.fields) {
+        self.record(ctx, out, c, parse_sort_reply(&raw.text, &p.fields), Some(&raw));
+        true
+    }
+
+    /// Count an item as looked at, and what was decided about it. `raw` is
+    /// the reply about this item alone, if there was one: it says why the
+    /// item is undecided (an item of a group never is, it is asked again).
+    fn record(&self, ctx: &TaskContext, out: &mut Sorted, c: &Candidate<'_>, decided: SortReply, raw: Option<&SorterReply>) {
+        out.count(&c.views, self.is_unread(c.reads));
+        match decided {
             SortReply::Yes(fields) => {
                 out.counts.kept += 1;
-                out.rows.push(self.row(RowKind::Kept, item, Value::Object(fields)));
+                out.rows.push(self.row(RowKind::Kept, c.item, Value::Object(fields)));
             }
             SortReply::No => {}
             SortReply::Undecided => {
                 // The reply's words stay out of the log: they restate the item.
-                let why = raw.end.undecided_reason();
-                tracing::warn!(task_id = ctx.task_id, raw_len = raw.text.len(), why, "sift: a sorter reply gave no decision; undecided");
+                let why = raw.map_or("unparsed", |r| r.end.undecided_reason());
+                tracing::warn!(task_id = ctx.task_id, raw_len = raw.map_or(0, |r| r.text.len()), why, "sift: a sorter reply gave no decision; undecided");
                 out.counts.undecided += 1;
                 *out.undecided_reasons.entry(why).or_default() += 1;
             }
         }
-        true
     }
 }
 

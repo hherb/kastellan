@@ -1,4 +1,4 @@
-//! One item's sorter call, with its one recovery (issue 1117).
+//! A sorter call about one item, with its one recovery (issue 1117).
 //!
 //! A sorter that fails stops the sift: "a sorter that cannot be reached will
 //! not be reached for the next item either". That is true of a backend that
@@ -55,14 +55,14 @@ fn asks_again(e: &AgentError, past_deadline: bool) -> bool {
 /// Ask `sorter` about one item (`msg`, the sorter's user message), and once
 /// more if [`asks_again`] says so.
 pub(super) async fn sort_item(sorter: &dyn Sorter, ctx: &TaskContext, msg: String) -> SortCall {
-    let first = sorter.sort(ctx, msg.clone()).await;
+    let first = sorter.sort(ctx, msg.clone(), 1).await;
     match first {
         Err(e) if asks_again(&e, ctx.deadline.is_some_and(|d| Instant::now() >= d)) => {
             // The error is not logged: a parser's message can quote what the
             // model wrote, and that goes to the audit row (`sift.finished`,
             // `sorter_retry_error`), not the daemon log.
             tracing::warn!(task_id = ctx.task_id, "sift: the backend could not read the sorter's reply (a 5xx); asking again once");
-            SortCall { reply: sorter.sort(ctx, msg).await, unread: Some(e) }
+            SortCall { reply: sorter.sort(ctx, msg, 1).await, unread: Some(e) }
         }
         first => SortCall { reply: first, unread: None },
     }

@@ -7,19 +7,21 @@
 //! * [`params`] — the call's parameters, scrapbook refs, the read allowlist.
 //! * [`template`] — the candidate list, and each item's reads.
 //! * [`reads`] — which items a sift takes, and which reads belong to each.
-//! * [`config`] — the two operator knobs, checked at boot.
+//! * [`config`] — the three operator knobs, checked at boot.
 //! * [`sorter`] — the per-item decision, and what it is shown.
+//! * [`batch`] — several items in one sorter call.
 //! * [`table`] — the answer's table, rendered by code.
 //! * [`router_sorter`] — the sorter on the local LLM.
 //! * [`answer`] — an answer's `table`: the scrapbook rows it names, rendered.
 //! * [`run`] — a sift in the notebook loop: one reviewed plan of reads, a
-//!   sorter call per item, the scrapbook rows.
+//!   sorter call per group of items, the scrapbook rows.
 //! * [`summary`] — the summary the planner sees, and why a sift stopped.
 //! * [`chain`] — a sift that goes on where an earlier one stopped, and the
 //!   whole chain an answer's table shows.
 //!
 //! Design: `docs/superpowers/specs/2026-11-02-sift-and-scrapbook-design.md`.
 
+pub(crate) mod batch;
 pub mod config;
 pub(crate) mod params;
 pub mod router_sorter;

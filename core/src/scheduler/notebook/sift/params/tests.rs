@@ -88,7 +88,7 @@ fn a_read_must_be_on_the_allowlist() {
 
 #[test]
 fn a_placeholder_in_the_tool_or_method_is_refused() {
-    let cfg = SiftConfig { max_reads: 64, read_methods: vec!["{tool}.{method}".into(), "mail.{m}".into()] };
+    let cfg = SiftConfig { max_reads: 64, batch: 1, read_methods: vec!["{tool}.{method}".into(), "mail.{m}".into()] };
     assert!(check_read(&template("{tool}", "{method}"), &cfg).is_err());
     assert!(check_read(&template("mail", "mail.{m}"), &cfg).is_err());
 }
