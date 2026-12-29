@@ -134,7 +134,7 @@ async fn the_sift_loop_legs() {
     an_answer_without_the_table_is_shown_back_once(&pool).await;
     an_answer_table_naming_no_scrapbook_is_shown_back_once(&pool).await;
     a_forced_answer_without_the_table_gets_it_by_code(&pool).await;
-    a_forced_answer_gets_the_rows_of_every_sift_that_kept_some(&pool).await;
+    a_forced_answer_gets_the_rows_of_the_question_asked_last(&pool).await;
     one_item_kept_by_two_sifts_counts_once(&pool).await;
     a_draft_used_for_its_rewrite_gets_the_table(&pool).await;
     a_sift_over_a_stashed_search_reads_the_stash(&pool).await;

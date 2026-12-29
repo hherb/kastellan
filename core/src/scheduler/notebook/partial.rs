@@ -4,9 +4,8 @@
 //! wrote no answer, and its re-ask ticked and called on. The task failed,
 //! though four sifts had kept rows and the tick carried a finding. Now, when
 //! that turn fails with something found, code writes the answer: the findings
-//! ticked so far, marked as not checked, and (attached by the loop as on any
-//! forced answer, `sift::answer::forced_table`) the table of every sift that
-//! kept rows. It is reviewed like any answer.
+//! ticked so far, marked as not checked, and the table of every sift that
+//! kept rows (`sift::answer::found_table`). It is reviewed like any answer.
 
 use super::reply::{AnswerSpec, NotebookReply};
 use super::sift;
@@ -20,29 +19,27 @@ pub(crate) const PARTIAL_HEAD: &str =
     "No answer was written before this task stopped, so this is what it found, not checked against the question.";
 
 /// The answer for a forced-answer turn that failed: [`PARTIAL_HEAD`], then
-/// one line per ticked finding. `None` when there is nothing to show (no
-/// finding, and no sift kept rows): then the task fails as before. Pure.
+/// one line per ticked finding, and as its `table` every sift that kept
+/// rows. `None` when there is nothing to show (no finding, and no sift kept
+/// rows): then the task fails as before. Pure.
 pub(crate) fn partial_answer(state: &NotebookState, plans: &[PlanRecord]) -> Option<NotebookReply> {
     let lines: Vec<String> = state.findings.iter().map(|f| format!("- {} ({})", f.text, f.source)).collect();
     let body = if lines.is_empty() { PARTIAL_HEAD.to_string() } else { format!("{PARTIAL_HEAD}\n\n{}", lines.join("\n")) };
-    let reply = NotebookReply {
+    // Everything found, whatever each sift asked: this answer is not checked
+    // against the question, and says so. (A model's forced answer gets only
+    // the question asked last, `sift::answer::forced_table`.)
+    let table = sift::answer::found_table(plans);
+    // With no findings, the kept rows are the whole answer: no sift, no answer.
+    if lines.is_empty() && table.is_none() {
+        return None;
+    }
+    Some(NotebookReply {
         tick: None,
         steps: None,
         call: None,
-        answer: Some(AnswerSpec {
-            body,
-            data_ceiling: None,
-            refused: None,
-            table: None,
-            l1_insight: None,
-            l3_skill: None,
-            python_skill: None,
-        }),
+        answer: Some(AnswerSpec { body, data_ceiling: None, refused: None, table, l1_insight: None, l3_skill: None, python_skill: None }),
         infeasible: None,
-    };
-    // With no findings, the kept rows are the whole answer: no sift, no answer.
-    let has_rows = sift::answer::forced_table(&reply, plans).is_some();
-    (!lines.is_empty() || has_rows).then_some(reply)
+    })
 }
 
 /// The `llm_model` and `llm_backend` of the audit rows for a code-written answer.
@@ -95,12 +92,17 @@ mod tests {
         let r = partial_answer(&state, &[]).expect("a finding is something to show");
         assert_eq!(body(&r), format!("{PARTIAL_HEAD}\n\n- Invoice 202607-01: $19,431.18 (msg 37294)"));
         assert!(r.call.is_none() && r.tick.is_none() && r.steps.is_none() && r.infeasible.is_none());
-        assert!(r.answer.as_ref().unwrap().table.is_none(), "the loop attaches the kept rows, as on any forced answer");
+        assert!(r.answer.as_ref().unwrap().table.is_none(), "no sift kept rows: no table");
 
-        // Task 464's shape: kept rows and no finding still make an answer.
+        // Task 464's shape: kept rows and no finding still make an answer. Its
+        // table is everything found, whatever each sift asked: the answer says
+        // it was not checked against the question.
         let kept = sift_record(params(0, "x"), serde_json::json!({"scrapbook": "sb:464:2", "kept": 7}));
-        let r = partial_answer(&NotebookState::default(), &[kept]).expect("kept rows are something to show");
+        let other = sift_record(params(0, "y"), serde_json::json!({"scrapbook": "sb:464:4", "kept": 2}));
+        let r = partial_answer(&NotebookState::default(), &[kept, other]).expect("kept rows are something to show");
         assert_eq!(body(&r), PARTIAL_HEAD);
+        let table = r.answer.as_ref().unwrap().table.as_ref().expect("the rows found");
+        assert_eq!(table.scrapbook.refs(), ["sb:464:4".to_string(), "sb:464:2".to_string()]);
         let nothing = sift_record(params(0, "x"), serde_json::json!({"scrapbook": "sb:464:3", "kept": 0}));
         assert_eq!(partial_answer(&NotebookState::default(), &[nothing]), None, "nothing found: the task fails as before");
     }
