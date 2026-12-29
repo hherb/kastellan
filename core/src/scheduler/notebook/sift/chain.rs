@@ -17,16 +17,11 @@ use crate::scheduler::notebook::reply::notebook_step_of;
 
 /// This run's sifts, newest first: each one's index in `plans`, its call's
 /// parameters and its summary.
-fn sifts(plans: &[PlanRecord]) -> impl Iterator<Item = (usize, &Value, &Value)> {
+pub(super) fn sifts(plans: &[PlanRecord]) -> impl Iterator<Item = (usize, &Value, &Value)> {
     plans.iter().enumerate().rev().filter_map(|(i, rec)| match (rec.plan.steps.first(), rec.outcomes().first()) {
         (Some(s), Some(StepOutcome::Ok(v))) if s.tool == SIFT_TOOL => Some((i, &s.parameters, v)),
         _ => None,
     })
-}
-
-/// The summaries this run's sifts left, newest first.
-pub(crate) fn summaries(plans: &[PlanRecord]) -> impl Iterator<Item = &Value> {
-    sifts(plans).map(|(_, _, s)| s)
 }
 
 /// The summary this run's sift `name` left, if it ran in this run.
@@ -175,7 +170,7 @@ pub(crate) mod tests {
     }
 
     /// The call that produced notebook step `step`'s list, with `outcome`.
-    fn search_record(step: u32, outcome: StepOutcome) -> PlanRecord {
+    pub(crate) fn search_record(step: u32, outcome: StepOutcome) -> PlanRecord {
         record("web-search", format!("{NOTEBOOK_STEP_RATIONALE}{step}"), json!({"q": "invoices"}), vec![outcome])
     }
 

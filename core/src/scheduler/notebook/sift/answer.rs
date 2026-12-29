@@ -8,7 +8,7 @@ use super::params::ScrapRef;
 use super::table::{default_order, empty_columns, items, orders_anything, render_table, Counts, SOURCE_COLUMN};
 use super::{chain, may_read};
 use coverage::{coverage, stop_lines, Link};
-pub(crate) use left_out::{forced_table, table_left_out};
+pub(crate) use left_out::{forced_table, found_table, table_left_out};
 use crate::cassandra::types::DataClass;
 use crate::scheduler::inner_loop::{notebook_block_audit_payload, PlanRecord, TaskContext};
 use crate::scheduler::notebook::reply::TableSpec;

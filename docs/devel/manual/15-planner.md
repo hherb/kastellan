@@ -183,15 +183,15 @@ retry of any kind per turn**, and a retry's own failure is never retried:
 | **Cut off at `max_tokens`**, or a **request timeout**, after something was gathered | Jump to the forced-answer turn now. With nothing gathered the task fails in words ("used its whole reply budget…" / the timeout detail). |
 | A reply that **does not parse** or breaks a rule (#945) | Shown back once with the reason, thinking suppressed. A syntax error's re-ask quotes the line it is on (`line_at_error`, #1024). |
 | A **refusal** or a **`tool_calls`** in the text's place (issue 1076) | Not asked again. The task fails with `no_text_failure_detail` ("The language model refused to answer…"). |
-| An answer with **no table** after a sift kept rows, or a table naming no scrapbook ref (#960/#973) | Shown back once; if that fails, the answer is kept as it was. (A forced answer is not shown back: code attaches the table.) |
+| An answer with **no table** when the last thing the task did was a sift that kept rows, or a table naming no scrapbook ref (#960/#973) | Shown back once; if that fails, the answer is kept as it was. An answer written after further calls is not shown back: that sift was a step on the way. (A forced answer is not shown back either: code attaches the table.) Which sifts code offers or attaches: "The table code adds", below. |
 | An **HTTP 5xx whose body says the backend could not read what the model wrote** (issue 1113: a malformed native tool call, which Ollama parses even when the request sent no `tools`) | Asked again once, the same turn, **thinking suppressed**; nothing is shown back, because no reply arrived. A second one fails the task in words (`unread_reply_failure_detail`), after gathering too: the forced-answer turn is not spent. The rule is a list of four phrases (`llm_failure/unread_reply.rs`, `UNREAD_MARKERS`), not a parse. A sift's sorter call follows the same rule (issue 1117, below). |
 | Any other router error (any other HTTP status, a refused connection, a missing prompt) | `llm: <error>`, no retry. |
 
 If the **forced-answer turn itself** fails and something was found, code
 writes the answer (`partial::partial_answer`, #1044): `PARTIAL_HEAD` ("No
 answer was written before this task stopped…"), one line per ticked finding
-with its source, and the table of every sift that kept rows
-(`sift::answer::forced_table`). It is reviewed like any answer, its
+with its source, and the table of every sift that kept rows, whatever each
+asked (`sift::answer::found_table`). It is reviewed like any answer, its
 `plan.discarded` row reads `forced_answer_failed_partial_used`, and only
 findings the notebook actually **took** count. With nothing found the task
 fails as before.
@@ -258,6 +258,17 @@ What binds when you change it:
   earlier sift only while step n's list is the one it went over; a re-run of
   that step ends the chain. `SiftParams::list_key` identifies a list, so two
   sifts over one list are counted once.
+- **The table code adds is of one question** (`sift/answer/left_out.rs`).
+  When an answer names no table, code offers one (the show-back) or
+  attaches one (a forced answer). Both name the sifts of the question asked
+  last that kept rows: the newest such sift and every other with the same
+  `keep_if`, compared by its words in lower case. A sift with another
+  criterion is another question and stays out, because a run's sifts do not
+  all ask the same thing (a list of invoices received stood under an answer
+  about the ones paid). The show-back also needs that sift to be the last
+  thing the task did: after any later call that succeeded, the answer is
+  taken as it is. Neither rule binds a table the model names itself. The
+  code-written answer (#1044) is the exception and shows every sift's rows.
 - **The summary says why, in counts**: `kept` / `withheld` counted by
   **item**, `undecided` with `undecided_reasons` (`no_choice`, `length`,
   `unparsed`, `empty`, `content_filter`, or `refusal` / `tool_calls`),

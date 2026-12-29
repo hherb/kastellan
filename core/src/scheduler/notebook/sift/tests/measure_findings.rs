@@ -188,11 +188,13 @@ pub(super) async fn a_forced_answer_without_the_table_gets_it_by_code(pool: &sql
     }
 }
 
-/// #1012 (DGX task 398): a later sift that kept nothing (there, it stopped
-/// on the ceiling) hid the rows an earlier one kept, and the forced answer
-/// said nothing matched with no table. Kept rows accumulate over the run,
-/// and the table's columns are every sift's fields (review finding).
-pub(super) async fn a_forced_answer_gets_the_rows_of_every_sift_that_kept_some(pool: &sqlx::PgPool) {
+/// #1012 (DGX task 398): the forced answer said nothing matched, with no
+/// table, although earlier sifts had kept rows. Kept rows accumulate over the
+/// sifts of one question, and the table's columns are the fields of each
+/// (review finding). A sift that asked something else is not in it (kbench
+/// world 1301, `mail.paid`, 2026-12-28: the invoices received were listed
+/// under an answer about the ones paid).
+pub(super) async fn a_forced_answer_gets_the_rows_of_the_question_asked_last(pool: &sqlx::PgPool) {
     let later = |step: u32, keep_if: &str, field: &str| {
         let mut s = sift(step, None);
         s["parameters"]["keep_if"] = json!(keep_if);
@@ -204,18 +206,20 @@ pub(super) async fn a_forced_answer_gets_the_rows_of_every_sift_that_kept_some(p
         json!({"steps": steps(&[1, 2, 3, 4]), "call": search(1, hits(&["m1", "m2"]))}),
         json!({"tick": tick(1, "listed"), "call": sift(2, None)}),
         json!({"tick": tick(2, "sorted"), "call": later(3, "a receipt", "vendor")}),
-        json!({"tick": tick(3, "sorted"), "call": later(4, "a bill", "amount")}),
+        json!({"tick": tick(3, "sorted"), "call": later(4, "A  receipt", "paid")}),
         json!({"tick": tick(4, "sorted"), "answer": {"body": "None matched."}}),
     ])
-    .sorting(&[keep(10), no(), no(), json!({"keep": true, "fields": {"vendor": "Acme"}}), no(), no()]);
+    .sorting(&[keep(10), no(), json!({"keep": true, "fields": {"vendor": "Acme"}}), no(), no(), json!({"keep": true, "fields": {"paid": "yes"}})]);
     let r = run(pool, &script, new_task(pool, 2).await).await;
     let reasks = script.reasks.lock().unwrap().clone();
     assert!(reasks.is_empty(), "the forced turn is not shown back: {reasks:?}");
     let b = body(&r.result);
-    // Newest first: sift 3's `vendor`, then sift 2's `amount`.
-    assert!(b.starts_with("None matched.\n\n| vendor | amount | source |"), "every sift's fields: {b}");
-    assert!(b.contains("| 10 | m1 |") && b.contains("| Acme |"), "both sifts' rows: {b}");
-    assert!(!b.contains("could not be included"), "the empty sift is not named: {b}");
+    // Newest first: sift 4's `paid`, then sift 3's `vendor`. They asked the
+    // same, though the second time it was spaced and capitalised otherwise.
+    assert!(b.starts_with("None matched.\n\n| paid | vendor | source |"), "the fields of both sifts of the question: {b}");
+    assert!(b.contains("| yes |  | m2 |") && b.contains("|  | Acme | m1 |"), "both sifts' rows: {b}");
+    assert!(!b.contains("| 10 |") && !b.contains("amount"), "sift 2 asked something else: its row and its field stay out: {b}");
+    assert!(!b.contains("could not be included"), "{b}");
     // #1015: both sifts went over the same two hits: looked at 2, not 4.
     assert!(b.contains("2 kept of 2 looked at"), "each list counted once: {b}");
 }

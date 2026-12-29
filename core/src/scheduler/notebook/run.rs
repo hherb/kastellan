@@ -14,7 +14,7 @@
 //!    cut off at `max_tokens` after gathering spends the forced-answer turn;
 //!    and an answer with no table after a sift that kept rows is shown back
 //!    once too (#960), and kept if that re-ask fails — except on the
-//!    forced-answer turn, where code attaches the table of every sift that kept rows instead;
+//!    forced-answer turn, where code attaches the table of the question asked last instead;
 //!    and a forced-answer turn that fails anyway, with something found, is
 //!    answered by code from it ([`super::partial`], #1044);
 //! 4. write the reply's `tick` and `steps` entries;

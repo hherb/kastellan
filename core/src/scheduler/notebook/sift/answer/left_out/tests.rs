@@ -1,6 +1,8 @@
 use super::super::tests::ctx;
 use super::*;
 
+mod question;
+
 /// #960 item 2: an answer with no table after a sift that kept rows is
 /// refused once, naming the scrapbook; a chain's `kept` counts, the
 /// newest sift decides, and a table, a refusal or nothing kept passes.
@@ -83,9 +85,10 @@ fn an_answer_whose_table_names_no_scrapbook_ref_is_refused() {
 
 /// #1012 (DGX task 398): four separate sifts kept 12, 11, 30 and 0; the
 /// last stopped on the ceiling, and the forced answer got no table because
-/// only the newest sift was looked at. Kept rows accumulate over the run:
-/// every sift that kept rows is named, newest first, and a chain once, by
-/// its last link (which brings the rest).
+/// only the newest sift was looked at. Kept rows accumulate over the sifts
+/// of one question (here all ask `x`; sifts of several questions are in
+/// `tests/question.rs`): every one that kept rows is named, newest first,
+/// and a chain once, by its last link (which brings the rest).
 #[test]
 fn kept_rows_accumulate_over_the_run_s_sifts() {
     use super::super::chain::tests::{params, sift_record};
@@ -96,9 +99,9 @@ fn kept_rows_accumulate_over_the_run_s_sifts() {
     let names = |ns: &[&str]| Some(ns.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(refs(&task_398), names(&["sb:9:6", "sb:9:4", "sb:9:2"]), "every sift that kept rows, newest first");
     assert_eq!(refs(&[sift(2, 0), sift(4, 0)]), None, "none kept anything");
-    // #1015: task 398's last sift kept nothing but stopped with items unread:
-    // it joins, after the sifts with rows, for its `remaining`.
-    let stopped = || sift_record(params(0, "y"), serde_json::json!({"scrapbook": "sb:9:9", "kept": 0, "remaining": 40}));
+    // #1015: a last sift of the same question that kept nothing but stopped
+    // with items unread joins, after the sifts with rows, for its `remaining`.
+    let stopped = || sift_record(params(0, "x"), serde_json::json!({"scrapbook": "sb:9:9", "kept": 0, "remaining": 40}));
     let with_stop = vec![sift(2, 12), sift(4, 11), sift(6, 30), sift(8, 0), stopped()];
     assert_eq!(refs(&with_stop), names(&["sb:9:6", "sb:9:4", "sb:9:2", "sb:9:9"]));
     assert_eq!(refs(&[sift(2, 0), stopped()]), None, "nothing kept: still no table");
