@@ -2,10 +2,12 @@
 //!
 //! `search` covers `mail.search`, `messages` the plain GET tools
 //! (`get_message`, `list_messages`, `list_accounts`), and `attachments` both
-//! attachment tools. The shared fakes' helpers live here.
+//! attachment tools; `own` covers the `from_me` mark on all three message
+//! tools. The shared fakes' helpers live here.
 
 mod attachments;
 mod messages;
+mod own;
 mod search;
 
 use super::*;

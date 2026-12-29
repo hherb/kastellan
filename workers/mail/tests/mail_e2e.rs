@@ -108,7 +108,7 @@ fn spawn_mock() -> (String, std::thread::JoinHandle<()>) {
                 ("GET", "/v1/accounts") => (
                     "200 OK",
                     "application/json",
-                    br#"[{"id":"1","name":"work"}]"#.to_vec(),
+                    br#"[{"id":"1","name":"work","address":"me@work.example"}]"#.to_vec(),
                 ),
                 // Real localmail keys results under "results" (not "hits") and
                 // serves `message_id` as a STRING. Serving a number here is what
@@ -117,8 +117,12 @@ fn spawn_mock() -> (String, std::thread::JoinHandle<()>) {
                 ("POST", "/v1/search") => (
                     "200 OK",
                     "application/json",
-                    format!(r#"{{"results":[{{"message_id":"{CANNED_MESSAGE_ID}","snippet":"…"}}],"next_cursor":null}}"#)
-                        .into_bytes(),
+                    // The second hit is one the account itself sent: its
+                    // sender is the address `/v1/accounts` gives for account 1.
+                    format!(
+                        r#"{{"results":[{{"message_id":"{CANNED_MESSAGE_ID}","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"billing@shop.example","name":"Shop"}}}},{{"message_id":"8","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"Me@Work.example","name":"Me"}}}}],"next_cursor":null}}"#
+                    )
+                    .into_bytes(),
                 ),
                 ("GET", p) if p.starts_with("/v1/attachments/") && p.ends_with("/text") => {
                     // Real localmail returns application/json {"text": "...", paging}.
@@ -297,6 +301,27 @@ fn mail_worker_stdio_roundtrip_against_mock() {
     drop(stdin); // EOF → worker exits its stdio loop.
     let _ = child.wait();
     std::fs::remove_dir_all(&tmp).ok();
+}
+
+/// The `from_me` mark through the real worker: a search costs a second
+/// request (the account list), and the hit the account itself sent comes back
+/// marked while the received one gains no key. The unit tests pin the rule;
+/// this pins that the shipped binary applies it over real HTTP.
+#[test]
+fn a_search_marks_the_hit_the_account_itself_sent() {
+    let (base, _mock) = spawn_mock();
+    let tmp = std::env::temp_dir().join(format!("mail-own-{}", std::process::id()));
+    let (mut child, mut stdin, mut stdout) = spawn_worker(&base, &tmp, None);
+
+    let r = rpc(&mut stdin, &mut stdout, 1, "mail.search", serde_json::json!({"query": "invoice"}));
+    let hits = &r["result"]["results"];
+    assert_eq!(hits[1]["message_id"], "8", "resp: {r}");
+    assert_eq!(hits[1]["from_me"], true, "the account's own mail is marked; resp: {r}");
+    assert!(hits[0].get("from_me").is_none(), "received mail gains no key; resp: {r}");
+
+    drop(stdin);
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// The #527 regression, reproduced end to end: take the `message_id` **exactly

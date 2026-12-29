@@ -272,8 +272,10 @@ the items that match, with the facts you name, in the task's **scrapbook**:
   not tried: the item is decided on its hit and its reads that did not fail.
   Without `read`, each item is decided on the hit itself.
 - `keep_if` — what an item must contain to be kept (at most 1024
-  characters). `fields` — the facts to extract from each kept item (1–16
-  names, each at most 64 characters).
+  characters). The sorter that decides sees only `keep_if` and the item,
+  never the `instruction`: write every condition of the question into it
+  (mail I **received** or mail I sent, paid or unpaid). `fields` — the facts
+  to extract from each kept item (1–16 names, each at most 64 characters).
 
 Its result tells you `scrapbook` (its name), `criterion`, `fields`,
 `looked_at`, `kept`, `distinct` (this sift's own kept items once each; a

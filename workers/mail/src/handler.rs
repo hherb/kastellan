@@ -14,6 +14,7 @@ use crate::attach;
 use crate::client::{MailClient, MailError};
 use crate::hits;
 use crate::ids::LocalmailId;
+use crate::own;
 use crate::problem;
 use crate::search_params;
 use crate::sort;
@@ -113,6 +114,7 @@ impl MailHandler {
         // call the LLM. The planner already decomposes/rewrites queries.
         let mut out = self.client.post_json("/v1/search", &body).map_err(mail_err_to_rpc)?;
         hits::shape(&mut out);
+        self.mark_sent(&mut out, "results")?;
         sort::annotate(&mut out, plan);
         Ok(out)
     }
@@ -124,7 +126,30 @@ impl MailHandler {
         if let Some(why) = crate::headers::header_list_error(&msg, full_headers) {
             return Err(RpcError::new(codes::OPERATION_FAILED, why));
         }
-        Ok(crate::detail::number_attachments(msg))
+        let mut msg = crate::detail::number_attachments(msg);
+        // A detail carries its account's address: no second request.
+        own::mark_detail(&mut msg);
+        Ok(msg)
+    }
+
+    /// Mark the messages under `out[list_key]` that the user sent (see
+    /// [`own`]). A hit names its account by id only, so this asks localmail
+    /// for the account list: one GET, and none for a page with nothing to
+    /// mark. The route is on every `/v1`, so it needs no version gate.
+    ///
+    /// A list that cannot be read **fails the call**. Passing the page on
+    /// unmarked would say "the user sent none of these" with nothing to show
+    /// that it was never checked, and a sift would again keep the user's own
+    /// invoices as received ones.
+    fn mark_sent(&self, out: &mut serde_json::Value, list_key: &str) -> Result<(), RpcError> {
+        if !own::has_senders(out, list_key) {
+            return Ok(());
+        }
+        let listed = self.client.get_json("/v1/accounts").map_err(mail_err_to_rpc)?;
+        let accounts =
+            own::AccountAddresses::parse(&listed).map_err(|why| RpcError::new(codes::OPERATION_FAILED, why))?;
+        own::mark_list(out, list_key, &accounts);
+        Ok(())
     }
 
     fn list_messages(&self, p: request::ListMessages) -> Result<serde_json::Value, RpcError> {
@@ -146,7 +171,9 @@ impl MailHandler {
         } else {
             format!("/v1/messages?{}", q.join("&"))
         };
-        self.client.get_json(&path).map_err(mail_err_to_rpc)
+        let mut out = self.client.get_json(&path).map_err(mail_err_to_rpc)?;
+        self.mark_sent(&mut out, "messages")?;
+        Ok(out)
     }
 
     fn list_accounts(&self) -> Result<serde_json::Value, RpcError> {

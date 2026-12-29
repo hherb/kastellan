@@ -11,6 +11,7 @@ mod headers;
 mod hits;
 mod ids;
 mod localmail_contract;
+mod own;
 mod problem;
 mod search_params;
 mod sort;
