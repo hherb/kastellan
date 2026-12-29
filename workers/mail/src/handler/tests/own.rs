@@ -155,5 +155,7 @@ fn a_message_detail_is_marked_from_its_own_account_without_another_request() {
     let received = br#"{"id":"5","from":{"address":"accounts@juniper.example.com","name":"Juniper Glazing"},"to":[{"address":"dorian@example.com","name":null}],"account":{"id":"1","name":"private","address":"dorian@example.com"},"attachments":[]}"#;
     let mut h = MailHandler::with_client(client_with(Box::new(DetailFake(received))));
     let out = h.call("mail.get_message", serde_json::json!({"message_id": 5})).unwrap();
-    assert!(out.get(FROM_ME_KEY).is_none(), "{out}");
+    // No tool output in the message: the code scanner takes everything `call`
+    // returns for mail content and flags printing it (see `tests/mod.rs`).
+    assert!(out.get(FROM_ME_KEY).is_none(), "a received message gains no key");
 }
