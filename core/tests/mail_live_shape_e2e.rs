@@ -17,6 +17,8 @@ use kastellan_tests_common::live_localmail;
 /// one, and passing. The file's own header says what it may contain.
 #[path = "mail_live_shape_e2e/hit_fields.rs"]
 mod hit_fields;
+#[path = "mail_live_shape_e2e/own_address.rs"]
+mod own_address;
 
 mod contract {
     include!("../../workers/mail/src/localmail_contract.rs");
@@ -212,6 +214,9 @@ fn mock_localmail_shapes_match_real_localmail() {
     // 1c. #947: the hit fields `hits::shape` rewrites, and the filter the tool
     //     doc promises — in their own file (this one is over the size cap).
     hit_fields::check(&curl, &ok_json, &fields);
+    // 1d. The `from_me` mark: the account addresses and where a message names
+    //     its account and its sender (its own file, for the same reason).
+    own_address::check(&curl, &ok_json, &fields);
 
     // 2. accounts → JSON array.
     let accounts = ok_json("/v1/accounts", curl("GET", "/v1/accounts", None));
@@ -274,7 +279,16 @@ fn mock_localmail_shapes_match_real_localmail() {
     let mut detail_shape_checked = false;
     // Checked once, alongside the detail shape.
     let mut header_spelling_checked = false;
-    for row in rows.iter().chain(attachment_rows.iter()) {
+    // Mail that carries a PDF goes first: a PDF has text for the paging leg
+    // below, where the newest attachments of an archive can all be without
+    // any (DGX, 2026-12-30: ten of ten, and the gate failed with nothing
+    // wrong). `attachment_name` is the filter leg 1c has just checked.
+    let with_pdf = ok_json(
+        "/v1/search (attachment_name pdf)",
+        curl("POST", "/v1/search", Some(r#"{"query":"","filters":{"attachment_name":".pdf"},"sort":"date","limit":10}"#)),
+    );
+    let pdf_rows = with_pdf["results"].as_array().cloned().unwrap_or_default();
+    for row in pdf_rows.iter().chain(rows.iter()).chain(attachment_rows.iter()) {
         // localmail serves ids as STRINGS. `as_i64()` alone returns None for
         // every row, so this loop used to skip the whole archive and exercise
         // nothing — the silent pass the assert below the loop exists to catch.

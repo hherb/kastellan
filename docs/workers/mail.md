@@ -11,9 +11,9 @@ attachments delivered as extracted text **or** as original-format files.
 
 | Tool | Purpose |
 | --- | --- |
-| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`account_ids`/`folder_ids`/`lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, snippet` (120-char snippet). |
-| `mail.get_message` | One message: headers, plaintext body, attachment list `[{index, filename, sha256, content_type, size}]` — `index` is written in by the worker. |
-| `mail.list_messages` | Browse newest-first; `account_ids`/`folder_ids` filters; `cursor`. |
+| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`account_ids`/`folder_ids`/`lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, attachments, snippet` (120-char snippet), and a hit the user sent gains `from_me: true` (see *Mail the user sent*). |
+| `mail.get_message` | One message: headers, plaintext body, attachment list `[{index, filename, sha256, content_type, size}]` — `index` is written in by the worker, and so is `from_me: true` on a message the user sent. |
+| `mail.list_messages` | Browse newest-first; `account_ids`/`folder_ids` filters; `cursor`. A row the user sent gains `from_me: true`. |
 | `mail.list_accounts` | Accounts this agent may read. |
 | `mail.get_attachment_text` | Server-extracted text of an attachment, **one 8,000-character page at a time** (`offset` + the returned `next_offset`/`total`). Use to **read** it. Address it by `{message_id, filename}` or `{message_id, index}` — or by `{sha256}`, but see *Addressing an attachment* below. |
 | `mail.get_attachment` | Save an attachment in its **original format** (PDF, etc.) to the task output dir; returns `{path, size, content_type, filename, sha256, index}` (`index` is `null` for a bare-`sha256` fetch). Use to **deliver** a file. |
@@ -131,6 +131,44 @@ same 404 as a missing message and ignores paging, so trying would give wrong
 answers rather than an error. The other three tools keep working against an
 older localmail. A pass is remembered for the worker's lifetime; a refusal is
 asked again.
+
+### Mail the user sent
+
+A search hit names its sender and the id of the account it is in. Nothing in it
+says which address is the user's own, so a `sift` asked to keep "an invoice I
+received" kept the invoices the user had **sent** as well: on the benchmark's
+two worlds that made one question wrong in four of six runs, each time with
+every right invoice found (2026-12-29). So the worker marks them
+(`workers/mail/src/own.rs`):
+
+- A message is marked **`"from_me": true`** when its sender's address is the
+  address of **the account the message is in** (letter case and surrounding
+  spaces aside). The key is only ever `true`. A message without it is *not
+  known* to be the user's own: one sent from an alias, or from one account
+  into another, is not marked, and a `false` would claim more than the worker
+  knows.
+- `mail.get_message` reads the account's address from the message itself.
+  `mail.search` and `mail.list_messages` get only the account's id, so each
+  makes **one more request**, `GET /v1/accounts`, to the same localmail (none
+  for a page without messages). The route is on every `/v1`.
+- If that request fails, or answers something that is not a list, **the call
+  fails** with the error the request gave. A page passed on unmarked would say
+  "the user sent none of these" with nothing to show that it was never checked.
+- The mark does nothing by itself. The model that sorts a `sift` drops the
+  marked items only when the criterion asks for mail the user *received*: with
+  such a criterion it kept exactly the received invoices in 32 of 32 trials,
+  and with one that said only "an actual invoice" it kept all of them, rightly.
+  The tool's description and the notebook prompt tell the planner to write
+  that condition into `keep_if`.
+
+- The mark repeats what the message's `From:` header says, and the sender
+  writes that header: a hostile mail can claim the user's own address
+  ([threat model](../threat-model.md), "`from_me` repeats the `From:` header").
+  Nothing in code relies on the mark; it informs the planner and the sorter.
+
+The four facts about localmail this rests on are pinned against the live
+service by `scripts/mail/live-shape-gate.sh`
+(`core/tests/mail_live_shape_e2e/own_address.rs`).
 
 ### Naming the accounts to search
 

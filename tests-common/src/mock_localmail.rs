@@ -55,6 +55,8 @@ pub const CANNED_MESSAGE_ID: i64 = 7;
 pub const CANNED_ACCOUNT_ID: &str = "1";
 /// The canned account's name, paired with [`CANNED_ACCOUNT_ID`].
 pub const CANNED_ACCOUNT_NAME: &str = "horst-gmail";
+/// That account's own address: what the mail worker's `from_me` mark compares a sender with.
+pub const CANNED_ACCOUNT_ADDRESS: &str = "horst@example.test";
 /// A realistic opaque paging token. Base64 of `d|2026-08-08T22:01:58+00:00|37474`,
 /// copied from a live `/v1/messages` response. It is here because the live audit
 /// log shows the planner pasting this value into `message_id` (3 of 14 failures) —
@@ -398,7 +400,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
     } else if path.starts_with("/v1/accounts") {
         // Measured live 2026-08-09: `id` is a STRING here too.
         json(serde_json::json!([
-            {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
+            {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME, "address": CANNED_ACCOUNT_ADDRESS}
         ]).to_string())
     } else if path.contains("/text") && path.starts_with("/v1/attachments/") {
         json(text_page_body(path))
@@ -442,6 +444,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
             "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
             "date": "2026-07-28T00:00:00+00:00",
             "body_text": CANNED_BODY_TEXT,
+            "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME, "address": CANNED_ACCOUNT_ADDRESS},
             "attachments": [{
                 "filename": "invoice.pdf",
                 "sha256": CANNED_SHA256,
@@ -483,6 +486,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
             "messages": [{
                 "message_id": CANNED_MESSAGE_ID.to_string(),
                 "subject": "invoice",
+                "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
                 "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
             }],
             "next_cursor": CANNED_NEXT_CURSOR

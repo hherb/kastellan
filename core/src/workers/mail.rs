@@ -117,7 +117,11 @@ impl WorkerManifest for MailManifest {
                           date range, from/to, subject, has_attachment, account/folder. Each \
                           hit: message_id, account, subject, from, date (on the sender's \
                           clock when known), has_attachments, attachments (the file names), a \
-                          short snippet. Page forward with next_cursor.",
+                          short snippet. A hit with from_me: true is mail the user SENT (its \
+                          sender is that account's own address); a hit without it is not known \
+                          to be. For mail the user received, leave those out: in a sift say so \
+                          in keep_if ('an invoice I received, not one I sent'). Page forward \
+                          with next_cursor.",
                 params: &[
                     ToolParam {
                         name: "query",
@@ -180,7 +184,8 @@ impl WorkerManifest for MailManifest {
                 name: TOOL_NAME,
                 method: "mail.get_message",
                 summary: "Fetch one message: headers, plaintext body, and attachment list \
-                          [{index, filename, sha256, content_type, size}]. When the body only \
+                          [{index, filename, sha256, content_type, size}]; from_me: true when \
+                          the user sent it. When the body only \
                           points to an attachment (\"please find attached\"), the facts — \
                           amounts, dates, items — are in it: read it with \
                           mail.get_attachment_text before ruling the message out.",
@@ -199,7 +204,8 @@ impl WorkerManifest for MailManifest {
             ToolDoc {
                 name: TOOL_NAME,
                 method: "mail.list_messages",
-                summary: "Browse messages newest-first; filter by account/folder. Page with next_cursor.",
+                summary: "Browse messages newest-first; filter by account/folder. A row with \
+                          from_me: true is mail the user sent. Page with next_cursor.",
                 params: &[
                     ToolParam { name: "account_ids", description: "restrict to these account ids", required: false },
                     ToolParam { name: "folder_ids", description: "restrict to these folder ids", required: false },
