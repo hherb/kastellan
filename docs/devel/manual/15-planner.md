@@ -236,7 +236,8 @@ nothing; a new one resumes with `after_seq`.
 `registry_build`) is a **core built-in**. One
 call applies one criterion to every item of a candidate list: its reads are
 **one reviewed plan** (read-only methods only, capped), each item goes to a
-small "sorter" LLM call (`prompts/sift_sorter.md`, through `llm-router`), and
+small "sorter" LLM call (`prompts/sift_sorter.md`, through `llm-router`), up to
+`KASTELLAN_SIFT_BATCH` items in one call, and
 the kept items with their extracted fields land in `task_scrapbook`
 (migration `0029`, append-only like the notebook). The planner sees only
 counts and a sample. An answer can name a scrapbook (`sb:<task_id>:<sift>`)
@@ -266,7 +267,15 @@ What binds when you change it:
   (`summary::Stop`: `time`, `cancelled`, `sorter_failed`, `reads_failed`,
   `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
   the same.
-- **A failed sorter call stops the sift** (`sorter_failed`; its item is not
+- **Several items share a sorter call** (`sift/batch.rs`, `sift/run/sort_items.rs`):
+  a group is `KASTELLAN_SIFT_BATCH` items, or fewer when they are long
+  (`GROUP_BYTES`). Each decision carries its item's number. An item with no
+  clear decision of its own (left out, garbled, decided twice) is **asked about
+  alone**, never taken for a "no"; a number that no item has discards the whole
+  reply; a group call that fails is followed by one call per item. What is
+  counted is always the list's first items, or `next_from` would skip one.
+  `sift.finished` says `group_calls`, `asked_alone` and `group_error`.
+- **A failed sorter call about one item stops the sift** (`sorter_failed`; its item is not
   counted, so `next_from` is where it is): a sorter that cannot be reached
   will not be reached for the next item either. One exception (issue 1117):
   an HTTP 5xx whose body says the backend could not read what the model
@@ -296,6 +305,7 @@ What binds when you change it:
 |----------|---------|--------|
 | `KASTELLAN_PLANNER_MODE` | `notebook` | Only `notebook` (or unset). `classic` — the retired loop (#993) — or any other value stops the daemon at boot. |
 | `KASTELLAN_SIFT_MAX_READS` | `64` | Most reads (and items) one sift takes. Must be > 0. |
+| `KASTELLAN_SIFT_BATCH` | `8` | Most items one sorter call decides, 1 to 16. `1` is a call per item: slower, and no item shares a prompt with another. |
 | `KASTELLAN_SIFT_READ_METHODS` | `mail.get_message,mail.get_attachment_text,handoff.fetch` | Methods a sift may read with. An unadvertised method, a sift or a skill stops the daemon at boot. Unset, the default keeps only the advertised ones. The planner sees the list in the `sift` entry of its `<tools>`. |
 | `KASTELLAN_PROMPTS_DIR` | `prompts` (relative to CWD) | Where prompt files are loaded from; the installer sets it to `~/.local/share/kastellan/prompts`. |
 | `KASTELLAN_TIMEZONE` | host zone | IANA zone for the trusted `now` field in the prompt. |

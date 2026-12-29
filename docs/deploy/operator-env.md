@@ -111,13 +111,18 @@ the reviewer checks every later call against.
 The planner can also `sift` a list (#922): one step that reads
 every candidate (each read reviewed, as one plan), keeps the ones a short
 per-item model call says match, with the fields it extracts, in the task's
-scrapbook, and lets the answer show them as a table built by code. Two knobs:
+scrapbook, and lets the answer show them as a table built by code. Three knobs:
 
 - `KASTELLAN_SIFT_MAX_READS` (default `64`, the per-plan cap) — the most reads
-  one sift may make, and the most items it looks at, read or not (each item is
-  one model call); more candidates take several sifts. A value above 64 raises
+  one sift may make, and the most items it looks at, read or not; more candidates take several sifts. A value above 64 raises
   the cap for a sift's plan only; there is no upper bound, so keep it near the
   default (every read's result is held in memory for the turn).
+- `KASTELLAN_SIFT_BATCH` (default `8`, from `1` to `16`) — how many items one
+  model call decides. A call costs a reasoning model several seconds whatever it
+  is asked, so eight items a call take a long list about four times as fast. The
+  price is isolation: the items of a call are in one prompt, so a hostile mail
+  can try to speak for its neighbours (see `docs/threat-model.md`). `1` gives
+  every item a call of its own.
 - `KASTELLAN_SIFT_READ_METHODS` (default
   `mail.get_message,mail.get_attachment_text,handoff.fetch`) — the methods a
   sift may read with, comma-separated `tool.method`. Each must be an advertised
@@ -127,7 +132,7 @@ scrapbook, and lets the answer show them as a table built by code. Two knobs:
   list the daemon runs with, as the `sift` entry's `allowed` line in its
   `<tools>`.
 
-A bad value of either stops the daemon at boot, naming the key. If a method you
+A bad value of any of them stops the daemon at boot, naming the key. If a method you
 listed is spelled right, its tool was not registered: an earlier `worker
 disabled; skipping` or `worker misconfigured; skipping` line says why. A key set to
 the empty string (`KASTELLAN_SIFT_MAX_READS=`) is a bad value, not unset.
