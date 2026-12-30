@@ -11,31 +11,43 @@ use crate::scheduler::notebook::test_harness;
 /// first of two sifts over the page leaves items: it names `next_from` only.
 /// The second reaches the page's end: it names the search's own call with the
 /// page's `next_cursor` as its `cursor`, in place of the one it was fetched
-/// with. A sift over the last page names none. The search is stashed in one
-/// round: a page of 200 hits is, and then the planner never saw its cursor.
+/// with. A sift over the last page names none.
+///
+/// Two rounds. In the first the search's step stays open and fetches both
+/// pages, so the two sifts from 0 have the same parameters. In the second it
+/// is ticked first, as the planner mostly does, so the next page is fetched
+/// under the sift's own step; and the search is stashed, as a page of 200
+/// hits is, so the planner never saw its cursor.
 pub(super) async fn a_sift_at_the_end_of_a_page_names_the_next_one(pool: &sqlx::PgPool) {
     for stash in [false, true] {
+        // The step the sifts run under, and fetch the second page for.
+        let under = if stash { 2 } else { 1 };
         let mut page = search(1, hits(&["m1", "m2"]));
         page["parameters"]["cursor"] = json!("c1");
         page["parameters"]["more"] = json!("c2");
         page["parameters"]["stash"] = json!(stash);
-        let from = |n: usize| {
-            let mut c = sift(1, None);
+        let sift_from = |over: u32, n: usize| {
+            let mut c = sift(under, None);
+            c["parameters"]["over"] = json!({"step": over});
             c["parameters"]["from"] = json!(n);
             c
         };
-        let mut last_page = search(1, hits(&["m3"]));
+        let mut first_sift = json!({"call": sift_from(1, 0)});
+        if stash {
+            first_sift["tick"] = tick(1, "listed");
+        }
+        let mut last_page = search(under, hits(&["m3"]));
         last_page["parameters"]["cursor"] = json!("c2");
         // Both pages' sifts: the second one's name brings in the first by its chain.
         let ctx = new_task(pool, 8).await;
         let both = [3, 5].map(|n| format!("sb:{}:{n}", ctx.task_id));
         let mut script = Script::new(&[
             json!({"steps": steps(&[1, 2]), "call": page.clone()}),
-            json!({"call": from(0)}),
-            json!({"call": from(1)}),
-            json!({"call": last_page}),
-            json!({"call": from(0)}),
-            json!({"tick": tick(1, "sorted"), "answer": {"body": "Your invoices:", "table": {"scrapbook": both}}}),
+            first_sift,
+            json!({"call": sift_from(1, 1)}),
+            json!({"tick": tick(under, "page 1 sorted"), "call": last_page}),
+            json!({"call": sift_from(under, 0)}),
+            json!({"tick": tick(under, "sorted"), "answer": {"body": "Your invoices:", "table": {"scrapbook": both}}}),
         ])
         .sorting(&[keep(10), keep(20), keep(30)]);
         script.sift_cfg.max_reads = 1;
@@ -49,8 +61,7 @@ pub(super) async fn a_sift_at_the_end_of_a_page_names_the_next_one(pool: &sqlx::
         assert_eq!((second["remaining"].clone(), second["next_page"].clone()), (json!(0), call), "stash {stash}: {second}");
         assert_eq!((last["looked_at"].clone(), last.get("next_page")), (json!(1), None), "stash {stash}: {last}");
 
-        // The two sifts from 0 have the same parameters, one per page: the
-        // table counts the three items of both, not page 1's two.
+        // One page each, whichever step fetched it: the table counts the three items of both, not page 1's two.
         let b = body(&r.result);
         assert!(b.ends_with("3 kept of 3 looked at."), "stash {stash}: {b}");
 

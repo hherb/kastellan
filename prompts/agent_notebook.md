@@ -322,9 +322,10 @@ If the `rows` show that the criterion did not work, sift again with a better
 search**, whose other hits nobody has looked at: `remaining: 0` counts this
 page only. It is the call for the next page. For a question about **all**
 items (a list, a total, "which are unpaid"), do not answer yet. When this page
-kept items, make that call exactly as `next_page` gives it, for the same step,
-and `sift` its result with the same `keep_if`; go on until no `next_page`
-comes back. When this page kept nothing or almost nothing, do not go on
+kept items, record its rows as findings and, in the same reply, make that call
+exactly as `next_page` gives it, for the step you are on (never for a step that
+is done); then `sift` `over` that step with the same `keep_if`. Go on until no
+`next_page` comes back. When this page kept nothing or almost nothing, do not go on
 through its pages: search again more narrowly (`filters.attachment_name`, a
 date range, a more telling word) and sift that. If the time runs out first,
 say in your answer that the search was not gone through to its end.

@@ -179,6 +179,6 @@ fn the_notebook_prompt_says_what_a_next_page_means() {
     let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(prompt.contains("`next_page` (when present) means that the list was **one page of a longer search**"), "what it means");
     assert!(prompt.contains("`remaining: 0` counts this page only"), "what `remaining` does not say");
-    assert!(prompt.contains("make that call exactly as `next_page` gives it"), "how to go on");
+    assert!(prompt.contains("make that call exactly as `next_page` gives it, for the step you are on"), "how to go on: a done step cannot be called");
     assert!(prompt.contains("search again more narrowly"), "when not to go on");
 }
