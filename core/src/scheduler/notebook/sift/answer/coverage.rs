@@ -3,7 +3,6 @@
 //! ([`coverage`]), and a line for each question that stopped part way
 //! ([`stop_lines`]). Split out of `answer.rs`. Pure.
 
-
 /// An included scrapbook: the list it went over, the span of it it looked
 /// at, and what it left.
 pub(super) struct Link {

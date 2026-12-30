@@ -13,7 +13,9 @@
 //! read as text, because the model writes a message id as `"38996"` one turn
 //! and `38996` the next. A new page (`offset`) is a different call. So is a
 //! sift `over` a step that has fetched a new list since: its parameters are
-//! the same words, but they name the step's newest result.
+//! the same words, but they name the step's newest result. And a call a sift
+//! has offered since it was last made (`next_page`, a page its step replaced
+//! with another) may be made again: once for each offer.
 //!
 //! A call whose result was handoff-stashed and is no longer held (purged at
 //! a suspend, or evicted) is not a repeat: its result is gone, so making it
@@ -27,7 +29,7 @@ use serde_json::Value;
 use crate::cassandra::types::{InvokeDirective, PlannedStep};
 use crate::handoff::{self, HandoffRef};
 use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
-use crate::scheduler::notebook::sift::{chain::same_list, params::parse_params, SIFT_READS_DECISION, SIFT_TOOL};
+use crate::scheduler::notebook::sift::{chain::same_list, next_page::offered_since, params::parse_params, SIFT_READS_DECISION, SIFT_TOOL};
 
 /// The block reason shown to the model for a repeated call: a result
 /// stashed whole is named, since the model saw only its placeholder.
@@ -62,15 +64,16 @@ pub(crate) fn already_made(plans: &[PlanRecord], step: &PlannedStep, held: impl 
     let over = (step.tool == SIFT_TOOL).then(|| parse_params(&step.parameters).ok()).flatten().map(|p| p.over);
     // A sift's reads reached the planner only as the sift's counts, so they
     // do not count: reading one of those items is a first read. Nor does a
-    // sift made before its step fetched a new list, the next page of a search.
+    // sift made before its step fetched a new list, the next page of a search,
+    // or a call a later sift offered again.
     plans
         .iter()
         .enumerate()
         .filter(|(_, r)| !r.plan.decision.starts_with(SIFT_READS_DECISION))
         .filter(|(i, _)| over.as_ref().map_or(true, |o| same_list(plans, o, *i)))
-        .flat_map(|(_, r)| r.plan.steps.iter().zip(r.outcomes()))
-        .find_map(|(s, o)| match o {
-            StepOutcome::Ok(v) if call_key(s) == key => match handoff::placeholder_ref(v) {
+        .flat_map(|(i, r)| r.plan.steps.iter().zip(r.outcomes()).map(move |(s, o)| (i, s, o)))
+        .find_map(|(i, s, o)| match o {
+            StepOutcome::Ok(v) if call_key(s) == key && !offered_since(plans, i, &key) => match handoff::placeholder_ref(v) {
                 None => Some(Made::Shown),
                 Some(h) => held(&h).then_some(Made::Stashed(h)),
             },
@@ -105,8 +108,14 @@ pub(crate) fn already_invoked(plans: &[PlanRecord], d: &InvokeDirective, held: i
 }
 
 /// What makes two calls the same one: the tool, the method and the parameters as text.
-pub(crate) fn call_key(step: &PlannedStep) -> (String, String, Value) {
-    (step.tool.clone(), step.method.clone(), textual(&step.parameters))
+pub(crate) type CallKey = (String, String, Value);
+
+pub(crate) fn call_key(step: &PlannedStep) -> CallKey {
+    key_of(&step.tool, &step.method, &step.parameters)
+}
+
+pub(crate) fn key_of(tool: &str, method: &str, parameters: &Value) -> CallKey {
+    (tool.to_string(), method.to_string(), textual(parameters))
 }
 
 /// `v` with every number and boolean turned into its text, so `38996` and
@@ -253,10 +262,14 @@ mod tests {
         assert!(made(&plans, &again), "the same page");
         plans.push(search_record(2, StepOutcome::Ok(json!([]))));
         assert!(made(&plans, &again), "another step's list changes nothing");
-        plans.push(search_record(1, StepOutcome::Ok(json!([]))));
+        let mut next_page = search_record(1, StepOutcome::Ok(json!([])));
+        next_page.plan.steps[0].parameters["cursor"] = json!("c2");
+        plans.push(next_page);
         assert!(!made(&plans, &again), "step 1's next page");
         plans.push(sift_record(params(0, "an invoice"), json!({"scrapbook": "sb:9:5"})));
         assert!(made(&plans, &again), "which has now been sifted");
+        plans.push(search_record(1, StepOutcome::Ok(json!([]))));
+        assert!(!made(&plans, &again), "the first page fetched again is step 1's list again");
     }
 
     /// #964: a stashed result the planner saw only as its placeholder is a

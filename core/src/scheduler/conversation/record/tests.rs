@@ -457,6 +457,15 @@ fn a_sift_records_which_list_it_went_over() {
     assert_eq!(shown[1]["list"], shown[0]["list"], "another criterion, the same list");
     assert_eq!(shown[2]["list"], "7:step 2:hits");
     assert!(shown[3].get("list").is_none(), "unparsed parameters: no key: {shown}");
+    // Two pages one step fetched are two lists: a later turn's table adds both up.
+    let page = |cursor: &str| {
+        let mut plan = plan_with(vec![step("mail", "mail.search", serde_json::json!({"cursor": cursor}), DataClass::Personal)]);
+        plan.rationale = format!("{}1", crate::scheduler::notebook::reply::NOTEBOOK_STEP_RATIONALE);
+        PlanRecord::new(plan, vec![StepOutcome::Ok(serde_json::json!({"hits": []}))])
+    };
+    let pages = [page("a"), sift(over(1, "an invoice"), "sb:7:2"), page("b"), sift(over(1, "an invoice"), "sb:7:4")];
+    let shown = serde_json::to_value(from_plans(&pages, DataClass::Public).scrapbooks).unwrap();
+    assert_eq!((&shown[0]["list"], &shown[1]["list"]), (&"7:step 1:hits".into(), &"7:step 1 list 2:hits".into()), "{shown}");
     let long = serde_json::json!({"over": {"step": 1}, "items": "é".repeat(400), "keep_if": "x", "fields": ["a"]});
     let shown = serde_json::to_value(from_plans(&[sift(long, "sb:7:6")], DataClass::Public).scrapbooks).unwrap();
     assert!(shown[0]["list"].as_str().unwrap().chars().count() <= RETURNS_MAX_CHARS + 1, "a long `items` is clamped: {shown}");

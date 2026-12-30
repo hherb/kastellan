@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::params::{ScrapRef, SiftParams};
 use super::table::{as_stored, distinct_kept, Counts};
+use super::next_page::FETCHED_BY_STEP;
 use super::SIFT_TOOL;
 use crate::scheduler::inner_loop::result_view::DEFAULT_ITEMS;
 use crate::scheduler::inner_loop::{screen_model_text, sorter_view, SinkBlock, WITHHELD_MARKER};
@@ -164,8 +165,9 @@ pub(crate) fn summary(
                 o.remove(k);
             }
             // The call holds the tool's cursor, so it goes too; that there is
-            // a next page stays, or the counts read as the whole search's.
-            if let Some(call) = o.get_mut("next_page") {
+            // a next page stays, or the counts read as the whole search's. A
+            // step's number is code's own and holds no tool text: it stays.
+            if let Some(call) = o.get_mut("next_page").filter(|n| n.get(FETCHED_BY_STEP).is_none()) {
                 *call = json!(WITHHELD_MARKER);
             }
         }
@@ -175,7 +177,8 @@ pub(crate) fn summary(
 }
 
 /// The cap the summary is screened at before it is recorded: above its size
-/// (`keep_if` and the field names are bounded by [`parse_params`]).
+/// (`keep_if` and the field names are bounded by [`parse_params`]; the search's
+/// own parameters and cursor in `next_page` are not, but are far below it).
 const SUMMARY_SCREEN_CAP: usize = 64 * 1024;
 
 /// `v` with every string in it shown as [`WITHHELD_MARKER`] when the

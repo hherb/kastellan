@@ -62,7 +62,9 @@ fn nth_list(plans: &[PlanRecord], n: u32) -> usize {
 /// Does a sift with these parameters, made now, go through the list it would
 /// have gone through as record `earlier` of `plans`? `over: {"step": n}` is
 /// step `n`'s *newest* result, so not once step `n` succeeded again after
-/// that record. A scrapbook's rows are written once: always the same.
+/// that record: a page fetched again counts as new here, although
+/// [`nth_list`] gives it its old number. A scrapbook's rows are written once:
+/// always the same.
 pub(crate) fn same_list(plans: &[PlanRecord], over: &Over, earlier: usize) -> bool {
     match over {
         Over::Step(n) => list_index(plans, *n).is_some_and(|list| list < earlier),

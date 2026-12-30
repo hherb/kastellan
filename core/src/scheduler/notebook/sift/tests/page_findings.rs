@@ -103,3 +103,73 @@ pub(super) async fn a_next_page_the_task_already_has_is_named_by_its_step(pool: 
         assert_eq!((finished[0]["next_page"].clone(), finished[0]["next_page_step"].clone()), (json!(true), json!(2)), "stash {stash}");
     }
 }
+
+/// Review finding: the planner fetched pages 2 and 3 for one step and then
+/// sifted page 1 again, under another criterion. That step's list is page 3,
+/// so naming the step would skip page 2 unseen. The summary offers page 2's
+/// call instead, and the repeat guard, which refuses it otherwise, lets it run.
+pub(super) async fn a_page_another_page_replaced_is_fetched_again(pool: &sqlx::PgPool) {
+    let page = |step: u32, cursor: &str, next: Option<&str>, hit: &str| {
+        let mut c = search(step, hits(&[hit]));
+        c["parameters"]["cursor"] = json!(cursor);
+        if let Some(n) = next {
+            c["parameters"]["more"] = json!(n);
+        }
+        c
+    };
+    let sift_over = |over: u32, keep_if: &str| {
+        let mut c = sift(3, None);
+        c["parameters"]["over"] = json!({"step": over});
+        c["parameters"]["keep_if"] = json!(keep_if);
+        c
+    };
+    // The harness's results come from the call, so page 2's call is page 1's
+    // with another cursor only when both carry the same hits.
+    let (one, two) = (page(1, "c1", Some("c2"), "m1"), page(2, "c2", Some("c2"), "m1"));
+    let mut two_again = two.clone();
+    two_again["step"] = json!(3);
+    let script = Script::new(&[
+        json!({"steps": steps(&[1, 2, 3]), "call": one}),
+        json!({"tick": tick(1, "page 1 listed"), "call": two}),
+        json!({"call": page(2, "c3", None, "m3")}),
+        json!({"tick": tick(2, "page 3 listed"), "call": sift_over(1, "a better wording")}),
+        json!({"call": two_again}),
+        json!({"tick": tick(3, "fetched"), "answer": {"body": "Your invoices."}}),
+    ])
+    .sorting(&[keep(10)]);
+    let r = run(pool, &script, new_task(pool, 8).await).await;
+    let s = summary_seen(&script, 4);
+    assert_eq!(s["next_page"]["parameters"]["cursor"], "c2", "{s}");
+    let searches = r.tools.dispatched.lock().unwrap().iter().filter(|m| *m == "mail.search").count();
+    assert_eq!(searches, 4, "page 2's call ran again, not refused as a repeat");
+}
+
+/// The page was fetched, and its stash is gone (a suspend purges it): the
+/// step that fetched it has nothing to sift, so the call is offered.
+pub(super) async fn a_next_page_no_longer_held_is_offered_again(pool: &sqlx::PgPool) {
+    let mut page = search(1, hits(&["m1"]));
+    page["parameters"]["cursor"] = json!("c1");
+    page["parameters"]["more"] = json!("c2");
+    // Page 2 only: the stash is keyed by content, and the harness's two pages hold the same.
+    page["parameters"]["stash"] = json!("c2");
+    let mut next = page.clone();
+    next["step"] = json!(2);
+    next["parameters"]["cursor"] = json!("c2");
+    let purge = json!({"step": 3, "tool": "mail", "method": "mail.purge", "parameters": {"purge": true},
+                       "returns": "r", "done_when": "d", "classification": "Personal"});
+    let mut old_page = sift(4, None);
+    old_page["parameters"]["over"] = json!({"step": 1});
+    let script = Script::new(&[
+        json!({"steps": steps(&[1, 2, 3, 4]), "call": page}),
+        json!({"tick": tick(1, "page 1 listed"), "call": next}),
+        json!({"tick": tick(2, "page 2 listed"), "call": purge}),
+        json!({"tick": tick(3, "purged"), "call": old_page}),
+        json!({"tick": tick(4, "sorted"), "answer": {"body": "Your invoices."}}),
+    ])
+    .sorting(&[keep(10)]);
+    let r = run(pool, &script, new_task(pool, 10).await).await;
+    let s = summary_seen(&script, 4);
+    assert_eq!(s["next_page"]["parameters"]["cursor"], "c2", "{s}");
+    let finished = test_harness::rows(pool, r.task_id, "scheduler", "sift.finished").await;
+    assert_eq!((finished[0]["next_page"].clone(), finished[0]["next_page_step"].clone()), (json!(true), Value::Null));
+}

@@ -19,8 +19,8 @@
 //!    counted, so `next_from` starts there. When every read failed, nothing is sorted:
 //!    an item decided on its hit alone would read as a real answer (#956).
 //! 4. Write the kept and withheld items to the scrapbook (K6), and record the
-//!    sift as one step whose result is a summary of counts and the kept rows
-//!    (K9): that summary is all the planner sees. An error that ends the task
+//!    sift as one step whose result is a summary of counts, the kept rows and
+//!    the page after the list, if any (K9): that summary is all the planner sees. An error that ends the task
 //!    mid-sift still writes the rows kept so far when it can, and
 //!    `sift.finished` with `stopped: "error"` (#956).
 

@@ -171,7 +171,8 @@ The keys:
     skill of more than one. A skill
     without the tag is refused. A call this task already made
     **successfully**, with the same parameters (or the same skill with the
-    same `args`), is not run again — its result is the one you already had;
+    same `args`), is not run again — its result is the one you already had
+    (a `sift` `over` a step that has fetched a new list since is a new call);
     a call that **failed** may be retried.
   - `answer` — `{"body": "<the final answer>", "data_ceiling": "<class>"}`.
     Write it **from the findings**, completely and clearly, naming sources
@@ -235,7 +236,7 @@ For a **"find all / list / which"** question, do not open the candidates one
 per turn. Search broadly first — every alternative joined with `OR`, a
 generous date range, `limit` up to 200 — and accept false positives. A search
 returns **one page** of its hits, not all of them: see `next_page` below. Then one
-`sift` call goes through every hit, reads each one if you ask, and keeps only
+`sift` call goes through every hit of that page, reads each one if you ask, and keeps only
 the items that match, with the facts you name, in the task's **scrapbook**:
 
 ```json
@@ -319,8 +320,8 @@ the counts still hold.
 If the `rows` show that the criterion did not work, sift again with a better
 `keep_if`.
 `next_page` (when present) means that the list was **one page of a longer
-search**, whose other hits nobody has looked at: `remaining: 0` counts this
-page only. It is the call for the next page. For a question about **all**
+search**, whose other hits this sift did not look at: `remaining: 0` counts
+this page only. It is the call for the next page. For a question about **all**
 items (a list, a total, "which are unpaid"), do not answer yet. When this page
 kept items, record its rows as findings and, in the same reply, make that call
 exactly as `next_page` gives it, for the step you are on (never for a step that
