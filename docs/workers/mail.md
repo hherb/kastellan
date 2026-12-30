@@ -11,7 +11,7 @@ attachments delivered as extracted text **or** as original-format files.
 
 | Tool | Purpose |
 | --- | --- |
-| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`attachment_name`/`from_me`/`account_ids`/`folder_ids`/`lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, attachments, snippet` (120-char snippet), and a hit the user sent carries `from_me: true` (see *Mail the user sent*). |
+| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`attachment_name`/`from_me`/`account_ids`/`folder_ids`/`lang`, and leave mail out by `not_from`/`not_to`/`not_subject`/`not_attachment_name`/`not_lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, attachments, snippet` (120-char snippet), and a hit the user sent carries `from_me: true` (see *Mail the user sent*). |
 | `mail.get_message` | One message: headers, plaintext body, attachment list `[{index, filename, sha256, content_type, size}]` — `index` is written in by the worker. A message the user sent carries `from_me: true`. |
 | `mail.list_messages` | Browse newest-first; `account_ids`/`folder_ids` filters; `cursor`. A row the user sent carries `from_me: true`. |
 | `mail.list_accounts` | Accounts this agent may read. |
@@ -122,11 +122,11 @@ the one requested (a server ignoring it would serve page one forever), or a
 
 Search, both attachment tools and `mail.get_message` with `full_headers` first
 ask `GET /v1/version` and refuse — naming the upgrade — unless localmail reports
-`api_major` 1 and `api_minor` ≥ 9 (`MIN_API_MINOR` in
+`api_major` 1 and `api_minor` ≥ 10 (`MIN_API_MINOR` in
 `workers/mail/src/localmail_contract.rs`: 3 brought slice E's
 `fields`/`snippet_chars`, 4 the web-search query syntax, 5 the `attachments` hit
 field, 6 `date_local` and `filters.attachment_name`, 9 `from_me` and
-`filters.from_me`; slice D's index routes and paging predate them). There is no
+`filters.from_me`, 10 the `not_…` filters; slice D's index routes and paging predate them). There is no
 fallback to the older routes: an older server answers the index route with the
 same 404 as a missing message and ignores paging, so trying would give wrong
 answers rather than an error. A pass is remembered for the worker's lifetime; a
@@ -192,6 +192,18 @@ What to know about both:
 
 What this rests on is pinned against the live service by
 `scripts/mail/live-shape-gate.sh` (`core/tests/mail_live_shape_e2e/from_me.rs`).
+
+### Leaving mail out
+
+`filters.not_from`, `not_to`, `not_subject`, `not_attachment_name` and `not_lang`
+(`api_minor` 10, [localmail #498](https://github.com/hherb/localmail/issues/498))
+each take one value or a list, and leave out the mail that the filter without
+`not_` would find. The worker sends them as written; localmail checks them. The
+same is `-from:noreply@` in the query, but localmail refuses one that stands
+directly beside an `OR`, and the planner is told to search with `OR`, so it is
+told of the filters. `%`, `_` and `\` stand for themselves in every filter; none
+is a wildcard. Pinned against the live service by the gate's
+`core/tests/mail_live_shape_e2e/exclusions.rs`.
 
 ### Naming the accounts to search
 

@@ -181,6 +181,20 @@ fn search_coerces_numeric_ids_inside_filters_to_strings() {
     assert_eq!(out["sent"]["filters"]["has_attachment"], serde_json::json!(true));
 }
 
+/// The filters the tool doc offers for leaving mail out reach localmail as
+/// written, one text and a list alike: the worker owns the two id filters and
+/// no other key.
+#[test]
+fn search_sends_the_exclusions_as_written() {
+    let filters = serde_json::json!({
+        "not_from": ["noreply@", "newsletter"], "not_subject": "digest",
+        "not_to": "list@", "not_attachment_name": "logo", "not_lang": "de",
+    });
+    let mut h = MailHandler::with_client(client_with(Box::new(BodyEchoFake)));
+    let out = h.call("mail.search", serde_json::json!({"query": "invoice OR bill", "filters": filters})).unwrap();
+    assert_eq!(out["sent"]["filters"], filters);
+}
+
 #[test]
 fn search_without_id_filters_sends_no_filters_key() {
     let mut h = MailHandler::with_client(client_with(Box::new(BodyEchoFake)));

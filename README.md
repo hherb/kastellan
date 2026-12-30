@@ -243,7 +243,7 @@ What works today:
   - `web-search`: SearxNG-backed queries.
   - `web-research`: composite search → fetch → ranked passages in one call.
   - `mail`: read-only tools over a local [localmail](https://github.com/hherb/localmail)
-    archive (API 1.9+) — search with attachment names, read, and attachments
+    archive (API 1.10+) — search with attachment names, read, and attachments
     delivered to a durable per-task folder.
   - `gliner-relex`: Python entity/relation extraction under the sandbox
     (opt-in: `scripts/workers/gliner-relex/install.sh`, then

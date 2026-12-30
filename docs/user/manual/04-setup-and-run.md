@@ -696,7 +696,7 @@ search that is not a declared local endpoint`, and does not contact the address.
 
 The mail tool searches and reads a [localmail](https://github.com/hherb/localmail)
 archive — strictly read-only, and only the mail accounts you grant it. It
-needs a current localmail (API version 1.9 or newer; older versions are
+needs a current localmail (API version 1.10 or newer; older versions are
 refused by name). In short:
 
 1. In localmail, mint a dedicated **API key** (not a login token, which
