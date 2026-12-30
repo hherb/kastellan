@@ -13,25 +13,42 @@ dependencies = [
     #
     # The two floors below are COUPLED, and both are load-bearing:
     #
-    #   * `transformers>=5.10.0` is the security floor — GHSA-xrqw-3rrv-vx5w
-    #     (high), a `save_pretrained` path traversal, patched in 5.10.0:
-    #     https://github.com/advisories/GHSA-xrqw-3rrv-vx5w
+    #   * `transformers>=5.25.0` is the security floor. It is the higher of the
+    #     two advisories that have bound here, so it closes both:
+    #       - GHSA-p9cj-vqc4-6qf6 (high), a model-pin bypass in
+    #         `transformers serve` that lets another model be loaded and, under
+    #         conditions, its code run; patched in 5.25.0 (issue #1115):
+    #         https://github.com/advisories/GHSA-p9cj-vqc4-6qf6
+    #       - GHSA-xrqw-3rrv-vx5w (high), a `save_pretrained` path traversal,
+    #         patched in 5.10.0 (issue #649):
+    #         https://github.com/advisories/GHSA-xrqw-3rrv-vx5w
     #     Declared here rather than only bumped in `uv.lock`, so the
     #     vulnerable range is *unsatisfiable* rather than merely unlocked.
     #
-    #   * `gliner>=0.2.28` is what makes that floor reachable. Observed
-    #     2026-09-02: gliner 0.2.27 caps `transformers<5.7.0`, so with it in
-    #     the graph the best `uv lock --upgrade-package transformers` can
-    #     reach is 5.6.2 — still vulnerable, exiting 0 while saying nothing.
-    #     0.2.28 raised the cap to `<5.14.0`. Bumping `transformers` alone
-    #     does NOT fix the advisory; see issue #649.
+    #   * `gliner>=0.2.31` is what makes that floor reachable, because every
+    #     gliner release caps `transformers` from above. The caps, read from
+    #     each release's metadata on 2026-12-30:
+    #         0.2.27  <5.7.0      0.2.28  <5.14.0     0.2.29  <5.17.0
+    #         0.2.30  <5.23.0     0.2.31  <5.28.0
+    #     With an older gliner in the graph `uv lock --upgrade-package
+    #     transformers` stops below the patched version and still exits 0,
+    #     saying nothing (observed 2026-09-02 with 0.2.27: it reached 5.6.2).
+    #     Bumping `transformers` alone does NOT fix an advisory.
     #
     # Consequence worth keeping: with both floors declared, a resolution that
-    # tries to hold `gliner` at 0.2.27 is a hard conflict, not a silent
-    # downgrade. The upper bound is still someone else's to move — the next
-    # advisory patched at >=5.14.0 is unsatisfiable until gliner lifts its cap.
-    "gliner>=0.2.28",
-    "transformers>=5.10.0",
+    # tries to hold `gliner` below 0.2.31 is a hard conflict, not a silent
+    # downgrade. The upper bound is still someone else's to move -- the next
+    # advisory patched at >=5.28.0 is unsatisfiable until gliner lifts its cap.
+    #
+    # What else this bump moved (2026-12-30, all Apache-2.0, BSD-3-Clause or
+    # MIT): `huggingface-hub` 1.15 -> 2.8, which talks HTTP through `httpx2`
+    # and `httpcore2` (the maintained successors of `httpx`/`httpcore`), with
+    # `truststore` where `certifi` was; `transformers` now pulls `kernels`, and
+    # through it `tomlkit`; gliner no longer depends on `onnxruntime` (nor,
+    # through it, on `protobuf` and `flatbuffers`), which this worker never
+    # imported.
+    "gliner>=0.2.31",
+    "transformers>=5.25.0",
     "sentencepiece>=0.2",
     # Torch is implicit via transformers, but pin it explicitly so an
     # accidental wheel-resolution surprise (CUDA version mismatch) is
@@ -39,7 +56,8 @@ dependencies = [
     "torch>=2.13.0",
     # anyio is a SECURITY FLOOR on a transitive dependency, not an import.
     # Nothing in this worker imports it; it arrives as
-    #   gliner/transformers -> huggingface_hub -> httpx -> anyio
+    #   gliner/transformers -> huggingface_hub -> httpx2 -> anyio
+    # (`httpx` until huggingface_hub 2.x)
     # and it is declared here for the same reason `transformers` is (see
     # above): a declared floor makes the vulnerable range a hard conflict
     # rather than something a resolution can quietly satisfy.

@@ -273,16 +273,28 @@ the items that match, with the facts you name, in the task's **scrapbook**:
   Without `read`, each item is decided on the hit itself.
 - `keep_if` — what an item must contain to be kept (at most 1024
   characters). The sorter that decides sees only `keep_if` and the item,
-  never the `instruction`: write every condition of the question into it
-  (mail I **received** or mail I sent, paid or unpaid). `fields` — the facts
-  to extract from each kept item (1–16 names, each at most 64 characters).
+  never the `instruction`: write into it every condition of the question
+  that the item itself settles (mail I **received** or mail I sent, an
+  invoice or a utility bill). A condition that only **another** message
+  settles does not belong in it: an invoice does not say that it was paid
+  later, its receipt is a message of its own. Keep the items without that
+  condition, find the other messages with a search of their own, and take
+  out what they settle yourself, from the `rows`. `fields` — the facts to
+  extract from each kept item (1–16 names, each at most 64 characters):
+  every one the answer needs (an invoice's number and its amount).
 
 Its result tells you `scrapbook` (its name), `criterion`, `fields`,
 `looked_at`, `kept`, `distinct` (this sift's own kept items once each; a
 table naming a sift that continues a chain shows the whole chain, counted in
 its `chain`, and one naming several scrapbooks merges their rows, so it can
 show fewer), `withheld`, `undecided`, `failed_reads`, `reads`, `unread`,
-`remaining` and a `sample` of up to 3 kept items. `unread` counts items
+`remaining` and `rows`: the kept items, each with its `fields` and its
+`source`, the first 20 of them (`rows_not_shown`, when present, counts the
+kept items after those). For a total, a comparison, or an answer that is
+only some of the kept items, work from `rows`, never from a new read of
+each item: when you tick the sift, write a finding for every row the answer
+needs, with its values and its `source`, because you will not see the rows
+again. `unread` counts items
 decided without a read, because no read applied: a `"{name}"` named no field
 of the item or a `{name.*}` list held nothing readable. With a list of
 reads, `items_per_read` counts the items each read was used for: a read used
@@ -300,9 +312,9 @@ every item had a read and every read failed, so nothing was sorted —
 (when present) counts reads of one item that did not fit. `elements_unread`
 (when present) counts list elements a `{name.*.path}` read skipped because
 `path` named nothing in them: fix the path if they matter. When
-`sample_withheld` is true the safety screen withheld the sample,
+`sample_withheld` is true the safety screen withheld the `rows`,
 `criterion`, `fields` and `unread_why`; the ref and the counts still hold.
-If the sample shows the criterion did not work, sift again with a better
+If the `rows` show that the criterion did not work, sift again with a better
 `keep_if`.
 A sift `from` the last one's `next_from`, with the same parameters
 otherwise, goes on with it: its result says `continues`, and naming the last

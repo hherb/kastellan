@@ -19,8 +19,8 @@
 //!    counted, so `next_from` starts there. When every read failed, nothing is sorted:
 //!    an item decided on its hit alone would read as a real answer (#956).
 //! 4. Write the kept and withheld items to the scrapbook (K6), and record the
-//!    sift as one step whose result is a summary of counts and a sample (K9):
-//!    that summary is all the planner sees. An error that ends the task
+//!    sift as one step whose result is a summary of counts and the kept rows
+//!    (K9): that summary is all the planner sees. An error that ends the task
 //!    mid-sift still writes the rows kept so far when it can, and
 //!    `sift.finished` with `stopped: "error"` (#956).
 
@@ -198,7 +198,7 @@ pub(crate) async fn run_sift(
     let elements_unread = batch.elements_unread.iter().take(counts.looked_at).sum();
     let reads = Reads { made: made.outcomes.len(), unread, elements_unread, cut: batch.cut, per_read, errors: read_errors, unread_why };
     let (mut summary, blocks) = summary(&scrap, &p, &counts, &reads, &rows, remaining, stopped);
-    // Code-written, so it is never screened away with the sample.
+    // Code-written, so it is never screened away with the rows.
     if let Some(prev) = super::chain::continued(&ctx.plans, &call.parameters, p.from) {
         let distinct = chain_distinct(r.pool, ctx, &prev, scrap.sift, &rows).await;
         summary["chain"] = super::chain::totals(&ctx.plans, &prev, counts.looked_at, counts.kept, distinct);
@@ -323,8 +323,8 @@ async fn push_summary(pool: &PgPool, ctx: &mut TaskContext, call: &CallSpec, cla
         classification: class,
     };
     let record = PlanRecord::new(plan(call.returns.clone(), call.step, vec![step], class), vec![StepOutcome::Ok(summary)]);
-    // As for any recorded call (`execute::review_and_dispatch`): a sample
-    // the sink screen withheld is otherwise invisible.
+    // As for any recorded call (`execute::review_and_dispatch`): rows the
+    // sink screen withheld are otherwise invisible.
     for payload in record.sink_block_audit_payloads(ctx.task_id, ctx.plan_count) {
         if let Err(e) = kastellan_db::audit::insert(pool, "policy", "injection.blocked", payload).await {
             tracing::error!(task_id = ctx.task_id, error = %e, "sift summary injection.blocked audit insert failed");

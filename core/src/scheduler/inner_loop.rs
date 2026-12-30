@@ -31,6 +31,10 @@ pub use self::summary::PlanRecord;
 pub(crate) use self::summary::{
     notebook_block_audit_payload, screen_model_text, sorter_view, SinkBlock, STEP_ERR_DETAIL_MAX, WITHHELD_MARKER,
 };
+/// The byte budget of one step's result in the planner's view: a test of
+/// what the planner sees of a result renders it at this size.
+#[cfg(test)]
+pub(crate) use self::summary::STEP_OK_SUMMARY_MAX;
 use super::agent::AgentError;
 use super::asks;
 

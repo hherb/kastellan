@@ -239,8 +239,11 @@ call applies one criterion to every item of a candidate list: its reads are
 small "sorter" LLM call (`prompts/sift_sorter.md`, through `llm-router`), up to
 `KASTELLAN_SIFT_BATCH` items in one call, and
 the kept items with their extracted fields land in `task_scrapbook`
-(migration `0029`, append-only like the notebook). The planner sees only
-counts and a sample. An answer can name a scrapbook (`sb:<task_id>:<sift>`)
+(migration `0029`, append-only like the notebook). The planner sees the
+counts and the kept rows, each value screened: the first 20 of them
+(`sift/summary.rs` `ROWS_SHOWN`, which is what its view shows of any list),
+so that it can add them up or take some out; `rows_not_shown` counts the
+rest. An answer can name a scrapbook (`sb:<task_id>:<sift>`)
 and **code** renders it as a table. A follow-up may read an earlier turn's
 scrapbook only if that turn is in its conversation window (`sift::may_read`).
 

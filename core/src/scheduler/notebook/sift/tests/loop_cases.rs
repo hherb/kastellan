@@ -25,11 +25,13 @@ pub(super) async fn a_sift_reviews_its_reads_as_one_plan_and_keeps_true_positive
     assert_eq!(sorted.len(), 3);
     assert!(sorted[0].contains("an invoice") && sorted[0].contains("about m1") && sorted[0].contains("text of m1"), "{}", sorted[0]);
 
-    // The next turn saw the counts and a sample, not the rows' reads.
+    // The next turn saw the counts and the kept rows, not the rows' reads.
     let seen = summary_seen(&script, 2);
     assert_eq!(seen["scrapbook"], json!(format!("sb:{}:2", r.task_id)));
     assert_eq!((seen["looked_at"].clone(), seen["kept"].clone()), (json!(3), json!(2)), "{seen}");
-    assert_eq!(seen["sample"][0]["fields"], json!({"amount": 10}), "{seen}");
+    assert_eq!(seen["rows"][0]["fields"], json!({"amount": 10}), "{seen}");
+    assert_eq!(seen["rows"][1], json!({"fields": {"amount": 30}, "source": {"id": "m3", "tool": "mail"}}), "{seen}");
+    assert!(seen.get("rows_not_shown").is_none(), "both kept rows are shown: {seen}");
 }
 
 pub(super) async fn a_failed_read_does_not_stop_the_sift(pool: &sqlx::PgPool) {

@@ -1,8 +1,8 @@
 //! `sift` (#922): one planner step that goes through every item of a
 //! candidate list — reading each one if asked — keeps the items a cheap
 //! per-item decision (the "sorter") says match, with the fields it
-//! extracted, in the task's scrapbook, and tells the planner only the counts
-//! and a small sample.
+//! extracted, in the task's scrapbook, and tells the planner the counts and
+//! the rows it kept (the first twenty: [`summary::ROWS_SHOWN`]).
 //!
 //! * [`params`] — the call's parameters, scrapbook refs, the read allowlist.
 //! * [`template`] — the candidate list, and each item's reads.
