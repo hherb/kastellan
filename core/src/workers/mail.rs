@@ -156,7 +156,7 @@ impl WorkerManifest for MailManifest {
                         name: "filters",
                         description: "object: date_from, date_to, from, to, subject, has_attachment, \
                                       attachment_name, from_me, account_ids, folder_ids, lang. \
-                                      from_me: false leaves out the mail the user sent, \
+                                      from_me: false leaves out the mail known to be sent by the user, \
                                       from_me: true finds only that (true or false, not a \
                                       string). To find the \
                                       mail that carries a named file, use attachment_name: any part \
@@ -181,7 +181,13 @@ impl WorkerManifest for MailManifest {
                         required: false,
                     },
                     ToolParam { name: "limit", description: "max hits (default 50)", required: false },
-                    ToolParam { name: "cursor", description: "next_cursor from a prior page", required: false },
+                    ToolParam {
+                        name: "cursor",
+                        description: "next_cursor from a prior page. Send the same query and filters \
+                                      with it again: the cursor does not hold them. To change a \
+                                      filter, start a new search without cursor.",
+                        required: false,
+                    },
                 ],
             },
             ToolDoc {
@@ -189,7 +195,7 @@ impl WorkerManifest for MailManifest {
                 method: "mail.get_message",
                 summary: "Fetch one message: headers, plaintext body, and attachment list \
                           [{index, filename, sha256, content_type, size}]; from_me: true when \
-                          the user sent it. When the body only \
+                          the user sent it, no from_me when that is not known. When the body only \
                           points to an attachment (\"please find attached\"), the facts — \
                           amounts, dates, items — are in it: read it with \
                           mail.get_attachment_text before ruling the message out.",
@@ -209,7 +215,8 @@ impl WorkerManifest for MailManifest {
                 name: TOOL_NAME,
                 method: "mail.list_messages",
                 summary: "Browse messages newest-first; filter by account/folder. A row with \
-                          from_me: true is mail the user sent. Page with next_cursor.",
+                          from_me: true is mail the user sent; a row without it is not known \
+                          to be. Page with next_cursor.",
                 params: &[
                     ToolParam { name: "account_ids", description: "restrict to these account ids", required: false },
                     ToolParam { name: "folder_ids", description: "restrict to these folder ids", required: false },

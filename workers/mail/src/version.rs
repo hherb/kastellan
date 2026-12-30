@@ -81,8 +81,8 @@ mod tests {
         json!({"api_major": major, "api_minor": minor, "server_version": "0.3.0"})
     }
 
-    /// The live answer on both hosts, 2026-09-26, and the later minors a `>=`
-    /// pin exists to keep accepting.
+    /// The minimum itself, and the later minors a `>=` pin exists to keep
+    /// accepting.
     #[test]
     fn accepts_the_minimum_minor_and_every_later_one() {
         for m in [MIN_API_MINOR, MIN_API_MINOR + 1, 99] {

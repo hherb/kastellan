@@ -6,9 +6,12 @@
 //! invoices as received ones), so what the worker rests on is pinned here:
 //!
 //! 1. a search hit and a listed message carry `from_me`, a JSON boolean;
-//! 2. a message detail carries it too, with the value its hit had;
-//! 3. `filters.from_me` keeps the one side asked for, and both sides exist in
-//!    the archive, so neither check passes on an empty page;
+//! 2. a message detail carries it too, with the value its hit or its listed
+//!    row had (so a listing that says `false` of everything is caught as soon
+//!    as its page holds a sent message);
+//! 3. `filters.from_me` keeps the one side asked for, without a query and
+//!    beside one, and both sides exist in the archive, so neither check
+//!    passes on an empty page;
 //! 4. a value that is not a boolean is refused by name. Read as "true" or
 //!    dropped, it would be a filter the planner never stated.
 //!
@@ -28,26 +31,31 @@ pub fn check(curl: &dyn Fn(&str, &str, Option<&str>) -> Reply, ok_json: &dyn Fn(
         })
     };
 
+    // 2. What a message's detail says, for the row or hit that named it.
+    let detail_agrees = |what: &str, row: &Value| {
+        let id = row["message_id"].as_str().unwrap_or_else(|| panic!("a {what}'s message_id is a string"));
+        let detail = ok_json("/v1/messages/{id}", curl("GET", &format!("/v1/messages/{id}"), None));
+        assert_eq!(flag("message detail", &detail), flag(what, row), "message {id}: its detail and its {what} disagree");
+    };
+
     // 1. The listing, which names no fields.
     let listed = ok_json("/v1/messages", curl("GET", "/v1/messages?limit=20", None));
     let rows = listed["messages"].as_array().filter(|r| !r.is_empty()).expect("no listed message to check");
     for row in rows {
-        flag("listed message", row);
+        detail_agrees("listed message", row);
     }
 
     // 3 (and 1 for hits). Each side of the filter, in the worker's projection.
-    for wanted in [true, false] {
-        let what = format!("/v1/search with filters.from_me {wanted}");
-        let page = ok_json(&what, search(json!({"filters": {"from_me": wanted}, "limit": 20, "fields": fields})));
+    for (wanted, query) in [(true, ""), (false, ""), (true, "invoice"), (false, "invoice")] {
+        let what = format!("/v1/search for {query:?} with filters.from_me {wanted}");
+        let body = json!({"query": query, "filters": {"from_me": wanted}, "limit": 20, "fields": fields});
+        let page = ok_json(&what, search(body));
         let hits = page["results"].as_array().filter(|h| !h.is_empty());
         let hits = hits.unwrap_or_else(|| panic!("{what} found nothing, so the filter could not be checked"));
         for hit in hits {
             assert_eq!(flag("search hit", hit), wanted, "{what} returned message {}", hit["message_id"]);
         }
-        // 2. The detail agrees with the hit.
-        let id = hits[0]["message_id"].as_str().expect("pinned above: a hit's message_id is a string");
-        let detail = ok_json("/v1/messages/{id}", curl("GET", &format!("/v1/messages/{id}"), None));
-        assert_eq!(detail["from_me"].as_bool(), Some(wanted), "message {id}: its detail's `from_me` is not its hit's");
+        detail_agrees("search hit", &hits[0]);
     }
 
     // 4. Not a boolean.

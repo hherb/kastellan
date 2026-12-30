@@ -12,8 +12,9 @@
 //! user's when its sender's address is the address of one of the accounts
 //! this worker's key may read. It knows the spellings Gmail delivers to one
 //! mailbox (`first.last@`, `firstlast@`, a `+suffix`). This worker used to
-//! compare the two addresses itself, letter by letter; localmail measured
-//! that rule on the operator's archive, and it finds 39 sent messages of 3,508.
+//! compare the two addresses itself, ignoring only case and outer spaces;
+//! localmail's first version did much the same, and on the operator's archive
+//! it found 39 sent messages of 3,508.
 //!
 //! localmail serves `true` or `false` on every message. This worker passes on
 //! **only `true`**: mail sent from an alias is served as `false`, so a `false`
@@ -41,7 +42,9 @@ pub const FROM_ME_KEY: &str = "from_me";
 /// `Err` (the words for the caller's error) for anything else. A message
 /// passed on without a flag would read as "the user did not send this", with
 /// nothing to show that nobody had said so. Only a localmail older than
-/// `from_me` leaves the key out, so the words name the upgrade. Pure.
+/// `from_me` leaves the key out, so the words then name the upgrade; a key
+/// with another value is a fault of the service, which no upgrade is known to
+/// repair. Pure.
 fn settle(message: &mut Map<String, Value>) -> Result<(), String> {
     match message.get(FROM_ME_KEY) {
         Some(Value::Bool(true)) => Ok(()),
@@ -49,7 +52,10 @@ fn settle(message: &mut Map<String, Value>) -> Result<(), String> {
             message.remove(FROM_ME_KEY);
             Ok(())
         }
-        _ => Err(version::too_old("one that serves a message without `from_me`")),
+        None => Err(version::too_old("one that serves a message without `from_me`")),
+        Some(_) => Err("localmail served a message whose `from_me` is neither true nor false. This is a \
+                        service fault, not a property of the message. Tell the operator."
+            .to_string()),
     }
 }
 
@@ -86,13 +92,21 @@ mod tests {
     }
 
     /// Only the two booleans are an answer. Anything else is refused, wherever
-    /// in the page it stands, and never read as "not sent by the user".
+    /// in the page it stands, and never read as "not sent by the user". Only a
+    /// missing key means an old localmail: the operator of a current one that
+    /// serves nonsense must not be sent to upgrade it.
     #[test]
     fn a_message_without_a_true_or_false_is_an_error_that_names_the_repair() {
-        for unusable in [json!({"id": "9"}), json!({"from_me": null}), json!({"from_me": "true"}), json!({"from_me": 1})] {
+        for (unusable, says, never) in [
+            (json!({"id": "9"}), "upgrade localmail", "service fault"),
+            (json!({"from_me": null}), "service fault", "upgrade"),
+            (json!({"from_me": "true"}), "service fault", "upgrade"),
+            (json!({"from_me": 1}), "service fault", "upgrade"),
+        ] {
             let mut page = json!({"results": [{"from_me": false}, unusable.clone()]});
             let why = settle_list(&mut page, "results").unwrap_err();
-            assert!(why.contains("upgrade localmail") && why.contains(FROM_ME_KEY), "{why}");
+            assert!(why.contains(says) && why.contains(FROM_ME_KEY) && !why.contains(never), "{why}");
+            assert!(why.contains("Tell the operator"), "{why}");
             assert!(why.chars().count() <= kastellan_protocol::STEP_ERR_DETAIL_MAX, "the planner sees it whole: {why}");
             assert!(settle_detail(&mut unusable.clone()).is_err(), "{unusable}");
         }

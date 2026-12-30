@@ -368,9 +368,11 @@ fn accounts_return_id_as_a_string() {
     );
 }
 
-/// Every message says whether the user sent it, as the live gate
-/// (`mail_live_shape_e2e/from_me.rs`) pins against the real service: the mail
-/// worker refuses a message that does not. The canned mail is received mail.
+/// Every message says whether the user sent it: the mail worker refuses one
+/// that does not. The live gate (`mail_live_shape_e2e/from_me.rs`) pins that
+/// against the real service for a hit, a listed row and a detail; it does not
+/// ask `/v1/changes`, which the mail worker does not read. The canned mail is
+/// received mail.
 #[test]
 fn every_route_that_serves_a_message_says_who_sent_it() {
     let detail = routed(&format!("GET /v1/messages/{CANNED_MESSAGE_ID} HTTP/1.1"));

@@ -48,6 +48,7 @@ fn get_message_passes_localmails_per_occurrence_header_list_through() {
     let served: serde_json::Value = serde_json::from_slice(body).unwrap();
     assert_eq!(out["headers"], served["headers"], "wire order and spelling must survive");
     assert_eq!(out["id"], "5", "the rest of the message must pass through unchanged");
+    assert!(out.get("from_me").is_none(), "a read with full headers settles `from_me` like a compact one");
 }
 
 /// The fail-closed half of the above: a name-keyed object — what

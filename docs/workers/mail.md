@@ -163,9 +163,17 @@ What to know about both:
   accounts to another is marked. For Gmail the dots before the `@` and a
   `+suffix` do not matter: an account stored as `first.last@gmail.com` also
   sends as `firstlast@gmail.com`. Until 2026-12-30 the worker compared the two
-  addresses itself, letter by letter; localmail measured that rule on the
-  operator's archive, where it finds 39 of 3,508 sent messages.
+  addresses itself, ignoring only case and outer spaces; localmail's first
+  version did much the same, and on the operator's archive it found 39 of
+  3,508 sent messages.
 - `filters.from_me: false` also leaves out what the user sent to themselves.
+- **The filter must be sent again with every `cursor`**, like the query and
+  every other filter. localmail's cursor does not hold them: a date-ordered
+  page (every search without a query is one) is built from the filters sent
+  with it, so without them the next page is unfiltered; a rank page comes from
+  the first page's results, so a filter added later is ignored. Both answer
+  200. The description of `cursor` tells the planner. The hits of such a page
+  still carry the mark.
 - A message without a `true` or `false` **fails the call**. Passed on, it would
   read as "the user did not send this" with nothing to show that nobody had
   said so.
@@ -178,7 +186,9 @@ What to know about both:
 - It repeats what the message's `From:` header says, and the sender writes that
   header: a hostile mail can claim the user's own address
   ([threat model](../threat-model.md), "`from_me` repeats the `From:` header").
-  No code decides anything by it; it informs the planner and the sorter.
+  No code decides anything by the mark; it informs the planner and the sorter.
+  The filter does act on the header: with `from_me: false`, a mail that forges
+  the user's address is left out before the agent sees it.
 
 What this rests on is pinned against the live service by
 `scripts/mail/live-shape-gate.sh` (`core/tests/mail_live_shape_e2e/from_me.rs`).

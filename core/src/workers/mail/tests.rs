@@ -120,7 +120,7 @@ fn search_advertises_query_as_optional_and_says_how_to_filter_only() {
 /// `plainto_tsquery('simple', …)` until API 1.4: `OR` was one more required
 /// word, so DGX task 211's `flight booking OR flight confirmation OR airline`
 /// matched two 2025 emails, and task 231's `invoice OR bill` found nothing.
-/// Since hherb/localmail#420 (API 1.4, the worker's minimum) it is
+/// Since hherb/localmail#420 (API 1.4) it is
 /// `websearch_to_tsquery`: OR, "phrase" and -word work, and plain words are
 /// still ALL required. The description is the only place the planner can
 /// learn the dialect, so it must say both halves (#922).
@@ -379,4 +379,31 @@ fn search_query_asks_for_short_keywords_not_a_sentence() {
     let search = docs.iter().find(|d| d.method == "mail.search").expect("search");
     let q = search.params.iter().find(|p| p.name == "query").expect("query");
     assert!(q.description.contains("not a sentence"), "{:?}", q.description);
+}
+
+/// localmail's cursor does not carry the filters. A date-ordered page is built
+/// from the filters sent with it, so leaving them out returns the unfiltered
+/// archive; a rank page comes from the first page's results, so a filter added
+/// on page 2 is ignored. Both answer 200, and the user's own mail is back in a
+/// search that had `from_me: false`. The planner can only learn it here.
+#[test]
+fn search_cursor_says_to_repeat_the_query_and_the_filters() {
+    let docs = MailManifest.tool_docs();
+    let d = docs.iter().find(|d| d.method == "mail.search").expect("mail.search");
+    let cursor = d.params.iter().find(|p| p.name == "cursor").expect("cursor").description;
+    assert!(cursor.contains("same query and filters"), "must say what to send again: {cursor:?}");
+    assert!(cursor.contains("without cursor"), "must say how to change a filter: {cursor:?}");
+}
+
+/// The worker forwards any filter, so nothing fails when this one is not
+/// advertised: the planner just stops asking for received mail, and a sift
+/// keeps the user's own invoices again.
+#[test]
+fn search_advertises_the_from_me_filter_and_that_it_is_a_boolean() {
+    let docs = MailManifest.tool_docs();
+    let d = docs.iter().find(|d| d.method == "mail.search").expect("mail.search");
+    let filters = d.params.iter().find(|p| p.name == "filters").expect("filters").description;
+    assert!(filters.contains("from_me: false leaves out"), "{filters:?}");
+    assert!(filters.contains("true or false, not a string"), "localmail refuses a string: {filters:?}");
+    assert!(d.summary.contains("filters.from_me: false"), "must say when to use it: {:?}", d.summary);
 }

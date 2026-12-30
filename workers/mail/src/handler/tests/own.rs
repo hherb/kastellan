@@ -87,10 +87,12 @@ fn a_page_without_the_flag_fails_the_call_and_names_the_upgrade() {
 }
 
 /// `filters.from_me` reaches localmail as the planner wrote it, `false`
-/// included: a falsy value must not be taken for an absent one.
+/// included: a falsy value must not be taken for an absent one. So does a
+/// string, which localmail refuses by name: dropped here, the search would run
+/// unfiltered and say nothing.
 #[test]
 fn the_from_me_filter_reaches_localmail_as_written() {
-    struct FilterFake(bool);
+    struct FilterFake(serde_json::Value);
     impl HttpGet for FilterFake {
         fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
         fn transport_kind(&self) -> &'static str { "fake" }
@@ -100,8 +102,8 @@ fn the_from_me_filter_reaches_localmail_as_written() {
             Ok(json_resp(br#"{"results":[],"next_cursor":null}"#))
         }
     }
-    for wanted in [true, false] {
-        let mut h = MailHandler::with_client(client_with(Box::new(FilterFake(wanted))));
+    for wanted in [serde_json::json!(true), serde_json::json!(false), serde_json::json!("false")] {
+        let mut h = MailHandler::with_client(client_with(Box::new(FilterFake(wanted.clone()))));
         h.call("mail.search", serde_json::json!({"query": "invoice", "filters": {"from_me": wanted}})).unwrap();
     }
 }
