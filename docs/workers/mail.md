@@ -174,6 +174,11 @@ What to know about both:
   the first page's results, so a filter added later is ignored. Both answer
   200. The description of `cursor` tells the planner. The hits of such a page
   still carry the mark.
+- **After a `sift` the planner gets that call ready-made.** A sift that reached
+  the end of a page whose result had a `next_cursor` says so in its summary:
+  `next_page` is the search's own call, query and filters included, with the
+  new `cursor` (`core/src/scheduler/notebook/sift/next_page.rs`). Without it
+  the sift's `remaining: 0` read as "that was the whole search".
 - A message without a `true` or `false` **fails the call**. Passed on, it would
   read as "the user did not send this" with nothing to show that nobody had
   said so.
