@@ -198,6 +198,8 @@ pub(crate) async fn run_sift(
     let elements_unread = batch.elements_unread.iter().take(counts.looked_at).sum();
     let reads = Reads { made: made.outcomes.len(), unread, elements_unread, cut: batch.cut, per_read, errors: read_errors, unread_why };
     let more_pages = over.next_page.is_some();
+    // The step the next page was already fetched for: a number, never the cursor.
+    let next_page_step = over.next_page.as_ref().map_or(Value::Null, |n| n[super::next_page::FETCHED_BY_STEP].clone());
     let left = Left { remaining, next_page: over.next_page };
     let (mut summary, blocks) = summary(&scrap, &p, &counts, &reads, &rows, left, stopped);
     // Code-written, so it is never screened away with the rows.
@@ -214,7 +216,7 @@ pub(crate) async fn run_sift(
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "looked_at": counts.looked_at, "kept": counts.kept, "withheld": counts.withheld,
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
-        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining, "next_page": more_pages,
+        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining, "next_page": more_pages, "next_page_step": next_page_step,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
         "group_calls": group_calls, "asked_alone": asked_alone, "group_error": group_error,
         "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,

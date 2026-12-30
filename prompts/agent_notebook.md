@@ -324,8 +324,11 @@ page only. It is the call for the next page. For a question about **all**
 items (a list, a total, "which are unpaid"), do not answer yet. When this page
 kept items, record its rows as findings and, in the same reply, make that call
 exactly as `next_page` gives it, for the step you are on (never for a step that
-is done); then `sift` `over` that step with the same `keep_if`. Go on until no
-`next_page` comes back. When this page kept nothing or almost nothing, do not go on
+is done); then `sift` `over` the step that call was made for, not the earlier
+page's, with the same `keep_if`. When `next_page` is `{"fetched_by_step": n}`
+you already have that page: do not fetch it again, `sift` `over` step n. Go on
+until no `next_page` comes back, and name every page's scrapbook in the
+answer's `table`. When this page kept nothing or almost nothing, do not go on
 through its pages: search again more narrowly (`filters.attachment_name`, a
 date range, a more telling word) and sift that. If the time runs out first,
 say in your answer that the search was not gone through to its end.

@@ -179,4 +179,5 @@ async fn the_sift_loop_legs() {
     an_item_decided_past_the_one_that_failed_is_not_counted(&pool).await;
     no_item_of_a_group_is_asked_alone_past_the_deadline(&pool).await;
     a_sift_at_the_end_of_a_page_names_the_next_one(&pool).await;
+    a_next_page_the_task_already_has_is_named_by_its_step(&pool).await;
 }

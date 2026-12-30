@@ -178,7 +178,9 @@ What to know about both:
   the end of a page whose result had a `next_cursor` says so in its summary:
   `next_page` is the search's own call, query and filters included, with the
   new `cursor` (`core/src/scheduler/notebook/sift/next_page.rs`). Without it
-  the sift's `remaining: 0` read as "that was the whole search".
+  the sift's `remaining: 0` read as "that was the whole search". When the task
+  already fetched that page, `next_page` is `{"fetched_by_step": n}` instead:
+  the same call would be refused as a repeat, so the planner sifts step n.
 - A message without a `true` or `false` **fails the call**. Passed on, it would
   read as "the user did not send this" with nothing to show that nobody had
   said so.

@@ -69,5 +69,37 @@ pub(super) async fn a_sift_at_the_end_of_a_page_names_the_next_one(pool: &sqlx::
         let finished = test_harness::rows(pool, r.task_id, "scheduler", "sift.finished").await;
         let said: Vec<Value> = finished.iter().map(|v| v["next_page"].clone()).collect();
         assert_eq!(said, [json!(true), json!(true), json!(false)], "stash {stash}: {finished:?}");
+        assert!(finished.iter().all(|v| v["next_page_step"].is_null()), "stash {stash}: not fetched yet: {finished:?}");
+    }
+}
+
+/// The planner fetched page 2 under a step of its own and then sifted page 1
+/// again. Page 2's call would be refused as a repeat, so the summary must say
+/// which step holds that page, not offer the call: kbench `mail.list_since`
+/// 1301 (campaign 20261230T104808) made the refused call until the deadline.
+/// A stashed page is held too, so it is named as well.
+pub(super) async fn a_next_page_the_task_already_has_is_named_by_its_step(pool: &sqlx::PgPool) {
+    for stash in [false, true] {
+        let mut page = search(1, hits(&["m1"]));
+        page["parameters"]["cursor"] = json!("c1");
+        page["parameters"]["more"] = json!("c2");
+        page["parameters"]["stash"] = json!(stash);
+        let mut next = page.clone();
+        next["step"] = json!(2);
+        next["parameters"]["cursor"] = json!("c2");
+        let mut old_page = sift(3, None);
+        old_page["parameters"]["over"] = json!({"step": 1});
+        let script = Script::new(&[
+            json!({"steps": steps(&[1, 2, 3]), "call": page}),
+            json!({"tick": tick(1, "page 1 listed"), "call": next}),
+            json!({"tick": tick(2, "page 2 listed"), "call": old_page}),
+            json!({"tick": tick(3, "sorted"), "answer": {"body": "Your invoices."}}),
+        ])
+        .sorting(&[keep(10)]);
+        let r = run(pool, &script, new_task(pool, 8).await).await;
+        let s = summary_seen(&script, 3);
+        assert_eq!((s["looked_at"].clone(), s["next_page"].clone()), (json!(1), json!({"fetched_by_step": 2})), "stash {stash}: {s}");
+        let finished = test_harness::rows(pool, r.task_id, "scheduler", "sift.finished").await;
+        assert_eq!((finished[0]["next_page"].clone(), finished[0]["next_page_step"].clone()), (json!(true), json!(2)), "stash {stash}");
     }
 }

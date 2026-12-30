@@ -17,8 +17,8 @@ use crate::scheduler::inner_loop::{StepDispatcher, StepOutcome, TaskContext};
 use crate::scheduler::notebook::reply::CallSpec;
 
 /// The list a sift goes through: the items, the tool whose output they are
-/// (it selects the screen's profile), their class, and the call for the page
-/// after them when they are one page of a longer result.
+/// (it selects the screen's profile), their class, and what the summary says
+/// of the page after them when they are one page of a longer result.
 pub(super) struct OverList {
     pub items: Vec<Value>,
     pub tool: String,
@@ -120,7 +120,7 @@ under a new id, call it, and sift `over` that id"
                 items: items_at(result, p.items.as_deref())?,
                 tool: step.tool.clone(),
                 class: step.classification,
-                next_page: next_page(result, step),
+                next_page: next_page(result, step, &ctx.plans, |h| dispatcher.stashed(ctx.task_id, h).is_some()),
             })
         }
         Over::Scrapbook(r) => {

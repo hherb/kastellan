@@ -81,7 +81,7 @@ pub(crate) struct Reads {
 
 /// What a sift did not look at: the items of its list past the ones it took,
 /// and, when the list was one page of a longer result, the call that fetches
-/// the page after it ([`super::next_page`]).
+/// the page after it, or the step that already did ([`super::next_page`]).
 pub(crate) struct Left {
     pub remaining: usize,
     pub next_page: Option<Value>,
@@ -94,7 +94,7 @@ pub(crate) struct Left {
 /// out. At most [`ROWS_SHOWN`] are shown; `rows_not_shown` counts the kept
 /// rows past those and is absent when every one is shown. A withheld row
 /// has no fields to show: it is counted in `withheld` only. `next_page` is
-/// the call for the page after this list, once no item of it is left.
+/// the page after this list, once no item of it is left ([`Left`]).
 ///
 /// The rows' values are model-written from tool output, so each is screened
 /// (shown as [`WITHHELD_MARKER`] if blocked), and if the whole summary would
@@ -132,9 +132,9 @@ pub(crate) fn summary(
     }
     if remaining > 0 {
         s["next_from"] = json!(p.from + c.looked_at);
-    } else if let Some(call) = next_page {
+    } else if let Some(page) = next_page {
         // Only at the page's end: before it, the way on is `next_from`.
-        s["next_page"] = call;
+        s["next_page"] = page;
     }
     if reads.per_read.len() > 1 {
         s["items_per_read"] = json!(reads.per_read);

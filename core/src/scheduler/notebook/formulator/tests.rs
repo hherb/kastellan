@@ -181,4 +181,6 @@ fn the_notebook_prompt_says_what_a_next_page_means() {
     assert!(prompt.contains("`remaining: 0` counts this page only"), "what `remaining` does not say");
     assert!(prompt.contains("make that call exactly as `next_page` gives it, for the step you are on"), "how to go on: a done step cannot be called");
     assert!(prompt.contains("search again more narrowly"), "when not to go on");
+    assert!(prompt.contains("`{\"fetched_by_step\": n}` you already have that page"), "a page fetched before is sifted, not fetched again");
+    assert!(prompt.contains("name every page's scrapbook in the answer's `table`"), "one page's table is not the whole list");
 }
