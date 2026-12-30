@@ -9,11 +9,20 @@ use serde_json::{json, Value};
 use super::params::{ScrapRef, SiftParams};
 use super::table::{as_stored, distinct_kept, Counts};
 use super::SIFT_TOOL;
+use crate::scheduler::inner_loop::result_view::DEFAULT_ITEMS;
 use crate::scheduler::inner_loop::{screen_model_text, sorter_view, SinkBlock, WITHHELD_MARKER};
 
-/// How many kept rows the planner is shown, so it can judge whether the
-/// criterion worked (K9).
-pub(crate) const SAMPLE_ROWS: usize = 3;
+/// The most kept rows the planner is shown: what its view shows of any list
+/// ([`DEFAULT_ITEMS`]). Tied to it because a longer list would be cut by
+/// the view itself, with a marker where a row is expected, and the rows past
+/// the cut would not be in the text the summary's own screen reads.
+///
+/// It was 3, a sample to judge the criterion by (K9). That left the planner
+/// unable to work anything out from what a sift kept: asked for a total of
+/// invoices, it had every amount in the scrapbook, saw three, and read the
+/// others again one per turn until the deadline (kbench `mail.currently_due`,
+/// 2026-12-29, both worlds).
+pub(crate) const ROWS_SHOWN: usize = DEFAULT_ITEMS;
 
 /// Why a sift stopped before the end of its list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,13 +80,20 @@ pub(crate) struct Reads {
 }
 
 /// What the planner is shown (K9): the ref, the criterion, the counts — with
-/// `distinct`, the kept rows a table shows ([`distinct_kept`]) — and a
-/// sample of what was kept. The sample's values are model-written from tool
-/// output, so each is screened (shown as [`WITHHELD_MARKER`] if blocked), and
-/// if the whole summary would still fail the record's screen, the
-/// model-written and tool-derived parts go (`sample_withheld`): the ref and
-/// the counts must always get through, or the planner can neither show the
-/// sift nor run it again. Every block is returned for its audit row.
+/// `distinct`, the kept rows a table shows ([`distinct_kept`]) — and the kept
+/// rows themselves (`rows`: each one's `fields` and `source`, in the order
+/// they were kept), so that it can add them up, compare them or take some
+/// out. At most [`ROWS_SHOWN`] are shown; `rows_not_shown` counts the kept
+/// rows past those and is absent when every one is shown. A withheld row
+/// has no fields to show: it is counted in `withheld` only.
+///
+/// The rows' values are model-written from tool output, so each is screened
+/// (shown as [`WITHHELD_MARKER`] if blocked), and if the whole summary would
+/// still fail the record's screen, the model-written and tool-derived parts
+/// go (`sample_withheld`, the key's name from when the rows were a sample of
+/// three: stored turn records hold it): the ref and the counts must always
+/// get through, or the planner can neither show the sift nor run it again.
+/// Every block is returned for its audit row.
 pub(crate) fn summary(
     scrap: &ScrapRef,
     p: &SiftParams,
@@ -88,19 +104,22 @@ pub(crate) fn summary(
     stopped: Option<Stop>,
 ) -> (Value, Vec<SinkBlock>) {
     let mut blocks = Vec::new();
-    let sample: Vec<Value> = rows
-        .iter()
-        .filter(|r| r.kind == RowKind::Kept)
-        .take(SAMPLE_ROWS)
+    let kept = || rows.iter().filter(|r| r.kind == RowKind::Kept);
+    let shown: Vec<Value> = kept()
+        .take(ROWS_SHOWN)
         .map(|r| json!({"fields": screened(&r.fields, &mut blocks), "source": screened(&r.source, &mut blocks)}))
         .collect();
+    let not_shown = kept().count() - shown.len();
     let mut s = json!({
         "scrapbook": scrap.to_string(), "criterion": p.keep_if, "fields": p.fields,
         "looked_at": c.looked_at, "kept": c.kept, "withheld": c.withheld, "undecided": c.undecided,
         "failed_reads": c.failed_reads, "reads": reads.made, "unread": reads.unread,
         "distinct": distinct_kept(&as_stored(scrap.task_id, scrap.sift, rows)),
-        "remaining": remaining, "sample": sample,
+        "remaining": remaining, "rows": shown,
     });
+    if not_shown > 0 {
+        s["rows_not_shown"] = json!(not_shown);
+    }
     if remaining > 0 {
         s["next_from"] = json!(p.from + c.looked_at);
     }
@@ -126,7 +145,9 @@ pub(crate) fn summary(
         blocks.push(block);
         if let Some(o) = s.as_object_mut() {
             // `unread_why` lists an item's field names: tool output too.
-            for k in ["sample", "criterion", "fields", "unread_why"] {
+            // `rows_not_shown` is a count, but beside no rows it would say
+            // that some were shown.
+            for k in ["rows", "rows_not_shown", "criterion", "fields", "unread_why"] {
                 o.remove(k);
             }
         }
@@ -155,3 +176,6 @@ fn screened(v: &Value, blocks: &mut Vec<SinkBlock>) -> Value {
         other => other.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests;

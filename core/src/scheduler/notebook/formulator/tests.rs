@@ -15,7 +15,7 @@ fn the_notebook_prompt_documents_every_reply_key() {
         "current_step", "last_result", "last_failure", "turn_budget", "directive", "blocks", "advisories",
         // `sift` (#922): its call, its summary, and the answer's table.
         "sift", "sift.run", "over", "items", "from", "read", "keep_if", "fields", "scrapbook", "looked_at", "kept",
-        "withheld", "undecided", "failed_reads", "reads", "unread", "remaining", "next_from", "stopped", "sample", "table", "columns",
+        "withheld", "undecided", "failed_reads", "reads", "unread", "remaining", "next_from", "stopped", "rows", "rows_not_shown", "sample_withheld", "table", "columns",
         "order_by", "distinct", "chain", "items_per_read", "read_errors", "reads_failed", "unread_why",
         "elements_unread",
         // The agent-raised plan features (#996).
