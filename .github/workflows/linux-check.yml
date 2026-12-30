@@ -238,7 +238,7 @@ jobs:
   # other. Advisories are covered separately, by Dependabot alerts on the repo
   # (that is what filed #649 and opened #647); this job is a DRIFT gate and
   # nothing more. What it does catch, and what makes it worth having here, is a
-  # silently WEAKENED floor: reverting `transformers>=5.10.0` without
+  # silently WEAKENED floor: reverting the `transformers>=` floor without
   # regenerating the lock exits 1, because uv compares recorded requirements
   # for equality rather than satisfaction.
   #
