@@ -102,7 +102,7 @@ fn spawn_mock() -> (String, std::thread::JoinHandle<()>) {
                 ("GET", "/v1/version") => (
                     "200 OK",
                     "application/json",
-                    br#"{"api_major":1,"api_minor":6,"server_version":"0.3.0"}"#.to_vec(),
+                    br#"{"api_major":1,"api_minor":9,"server_version":"0.3.0"}"#.to_vec(),
                 ),
                 // Live localmail serves ids as STRINGS on every route.
                 ("GET", "/v1/accounts") => (
@@ -117,10 +117,9 @@ fn spawn_mock() -> (String, std::thread::JoinHandle<()>) {
                 ("POST", "/v1/search") => (
                     "200 OK",
                     "application/json",
-                    // The second hit is one the account itself sent: its
-                    // sender is the address `/v1/accounts` gives for account 1.
+                    // The second hit is one localmail says the user sent.
                     format!(
-                        r#"{{"results":[{{"message_id":"{CANNED_MESSAGE_ID}","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"billing@shop.example","name":"Shop"}}}},{{"message_id":"8","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"Me@Work.example","name":"Me"}}}}],"next_cursor":null}}"#
+                        r#"{{"results":[{{"message_id":"{CANNED_MESSAGE_ID}","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"billing@shop.example","name":"Shop"}},"from_me":false}},{{"message_id":"8","snippet":"…","account":{{"id":"1","name":null}},"from":{{"address":"Me@Work.example","name":"Me"}},"from_me":true}}],"next_cursor":null}}"#
                     )
                     .into_bytes(),
                 ),
@@ -151,7 +150,7 @@ fn spawn_mock() -> (String, std::thread::JoinHandle<()>) {
                         "200 OK",
                         "application/json",
                         format!(
-                            r#"{{"id":"{id}","subject":"invoice","attachments":[{{"filename":"booking.pdf","sha256":"{CANNED_SHA}","content_type":"application/pdf","size":20}}]{headers}}}"#
+                            r#"{{"id":"{id}","subject":"invoice","from_me":false,"attachments":[{{"filename":"booking.pdf","sha256":"{CANNED_SHA}","content_type":"application/pdf","size":20}}]{headers}}}"#
                         )
                             .into_bytes(),
                     )
@@ -303,12 +302,12 @@ fn mail_worker_stdio_roundtrip_against_mock() {
     std::fs::remove_dir_all(&tmp).ok();
 }
 
-/// The `from_me` mark through the real worker: a search costs a second
-/// request (the account list), and the hit the account itself sent comes back
-/// marked while the received one gains no key. The unit tests pin the rule;
-/// this pins that the shipped binary applies it over real HTTP.
+/// The `from_me` mark through the real worker: the hit localmail says the
+/// user sent comes back marked, and the received one carries no key. The unit
+/// tests pin the rule; this pins that the shipped binary applies it over real
+/// HTTP.
 #[test]
-fn a_search_marks_the_hit_the_account_itself_sent() {
+fn a_search_marks_the_hit_the_user_sent() {
     let (base, _mock) = spawn_mock();
     let tmp = std::env::temp_dir().join(format!("mail-own-{}", std::process::id()));
     let (mut child, mut stdin, mut stdout) = spawn_worker(&base, &tmp, None);
@@ -316,8 +315,8 @@ fn a_search_marks_the_hit_the_account_itself_sent() {
     let r = rpc(&mut stdin, &mut stdout, 1, "mail.search", serde_json::json!({"query": "invoice"}));
     let hits = &r["result"]["results"];
     assert_eq!(hits[1]["message_id"], "8", "resp: {r}");
-    assert_eq!(hits[1]["from_me"], true, "the account's own mail is marked; resp: {r}");
-    assert!(hits[0].get("from_me").is_none(), "received mail gains no key; resp: {r}");
+    assert_eq!(hits[1]["from_me"], true, "the mail the user sent is marked; resp: {r}");
+    assert!(hits[0].get("from_me").is_none(), "received mail carries no key; resp: {r}");
 
     drop(stdin);
     let _ = child.wait();

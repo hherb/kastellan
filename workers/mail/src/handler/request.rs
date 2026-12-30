@@ -179,15 +179,16 @@ impl Request {
         }
     }
 
-    /// Does this call use a route or request field localmail added after
-    /// `/v1` began (see `crate::version`), and so must not run against an
-    /// older server? The rest use routes every `/v1` serves, and keep working
-    /// against one — a mail worker that could still list accounts is more use
-    /// to an operator diagnosing an upgrade than one that refuses everything.
+    /// Must localmail's version be asked **before** this call? Yes where an
+    /// older server would answer wrongly without saying so (see
+    /// `crate::version`). `mail.list_accounts` works against any `/v1`, which
+    /// an operator diagnosing an upgrade can use. `mail.list_messages` and a
+    /// compact `mail.get_message` need no question: an older server's answer
+    /// has no `from_me`, and `crate::own` refuses it for that.
     ///
     /// `mail.get_message` is gated only when it asks for headers: it then sends
     /// `?headers=list`, which an older server answers with a 200 and **no**
-    /// `headers` key rather than an error. A compact read works everywhere.
+    /// `headers` key rather than an error.
     /// Decided from the **parsed** `full_headers`, so the gate and the request
     /// that follows cannot disagree about whether headers were asked for.
     ///

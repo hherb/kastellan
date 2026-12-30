@@ -17,8 +17,8 @@ use kastellan_tests_common::live_localmail;
 /// one, and passing. The file's own header says what it may contain.
 #[path = "mail_live_shape_e2e/hit_fields.rs"]
 mod hit_fields;
-#[path = "mail_live_shape_e2e/own_address.rs"]
-mod own_address;
+#[path = "mail_live_shape_e2e/from_me.rs"]
+mod from_me;
 
 mod contract {
     include!("../../workers/mail/src/localmail_contract.rs");
@@ -214,9 +214,9 @@ fn mock_localmail_shapes_match_real_localmail() {
     // 1c. #947: the hit fields `hits::shape` rewrites, and the filter the tool
     //     doc promises — in their own file (this one is over the size cap).
     hit_fields::check(&curl, &ok_json, &fields);
-    // 1d. The `from_me` mark: the account addresses and where a message names
-    //     its account and its sender (its own file, for the same reason).
-    own_address::check(&curl, &ok_json, &fields);
+    // 1d. `from_me` on every message, and the filter of that name (its own
+    //     file, for the same reason).
+    from_me::check(&curl, &ok_json, &fields);
 
     // 2. accounts → JSON array.
     let accounts = ok_json("/v1/accounts", curl("GET", "/v1/accounts", None));

@@ -1,48 +1,33 @@
 //! `from_me` on what the three message tools return (see [`crate::own`]):
-//! which request each makes for it, and what a failure of that request does.
+//! localmail's own flag is passed on when it is `true`, no other request is
+//! made for it, and a message without the flag fails the call.
 
 use super::*;
 use crate::own::FROM_ME_KEY;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
-/// One sent and one received message of account 1, as a search hit or a
-/// listed message carries them.
+/// One sent and one received message, as localmail serves them since
+/// `api_minor` 9. The sent one's sender is spelled another way than the
+/// account's address (Gmail ignores the dots), which only localmail resolves.
 const TWO_MESSAGES: &str = r#"[
     {"message_id":"4946","account":{"id":"1","name":null},"subject":"Invoice XT-86857 for Kestrel Tiling",
-     "from":{"address":"dorian@example.com","name":"Dorian Ashcombe"}},
+     "from":{"address":"dorianashcombe@gmail.com","name":"Dorian Ashcombe"},"from_me":true},
     {"message_id":"4067","account":{"id":"1","name":null},"subject":"Invoice WV-31490 from Juniper Glazing",
-     "from":{"address":"accounts@juniper.example.com","name":"Juniper Glazing"}}
+     "from":{"address":"accounts@juniper.example.com","name":"Juniper Glazing"},"from_me":false}
 ]"#;
 
-/// What the account list answers.
-enum Accounts {
-    /// The list, with account 1 at `dorian@example.com`.
-    Listed,
-    /// An HTTP status and no list.
-    Status(u16),
-    /// A body of another shape than a list.
-    NotAList,
-}
+/// The same page as an older localmail serves it: no flag on any row.
+const TWO_UNFLAGGED: &str = r#"[
+    {"message_id":"4946","account":{"id":"1","name":null},"from":{"address":"dorian@example.com","name":null}},
+    {"message_id":"4067","account":{"id":"1","name":null},"from":{"address":"a@b.example","name":null}}
+]"#;
 
-/// A localmail that serves [`TWO_MESSAGES`] to a search (`results`) and to a
-/// listing (`messages`), or an empty page of either, and counts how often the
-/// account list was asked for.
-struct MailboxFake {
-    accounts: Accounts,
-    empty: bool,
-    asked: Arc<AtomicUsize>,
-}
+/// A localmail that serves `rows` to a search (`results`) and to a listing
+/// (`messages`), and panics on any other request: the flag must cost none.
+struct MailboxFake(&'static str);
 
 impl MailboxFake {
-    fn new(accounts: Accounts) -> (Self, Arc<AtomicUsize>) {
-        let asked = Arc::new(AtomicUsize::new(0));
-        (Self { accounts, empty: false, asked: asked.clone() }, asked)
-    }
-
     fn page(&self, key: &str) -> RawResponse {
-        let list = if self.empty { "[]" } else { TWO_MESSAGES };
-        json_resp(format!(r#"{{"{key}":{list},"next_cursor":null}}"#).as_bytes())
+        json_resp(format!(r#"{{"{key}":{},"next_cursor":null}}"#, self.0).as_bytes())
     }
 }
 
@@ -50,23 +35,8 @@ impl HttpGet for MailboxFake {
     fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
     fn transport_kind(&self) -> &'static str { "fake" }
     fn get_authed(&self, url: &Url, _b: &str, _m: usize) -> Result<RawResponse, String> {
-        match url.path() {
-            "/v1/messages" => Ok(self.page("messages")),
-            "/v1/accounts" => {
-                self.asked.fetch_add(1, Ordering::SeqCst);
-                Ok(match self.accounts {
-                    Accounts::Listed => json_resp(br#"[{"id":"1","name":"private","address":"Dorian@Example.com"}]"#),
-                    Accounts::Status(status) => RawResponse {
-                        status,
-                        location: None,
-                        content_type: "application/problem+json".into(),
-                        body: br#"{"detail":"no"}"#.to_vec(),
-                    },
-                    Accounts::NotAList => json_resp(br#"{"accounts":[]}"#),
-                })
-            }
-            other => panic!("unexpected GET {other}"),
-        }
+        assert_eq!(url.path(), "/v1/messages", "no other request is made for the flag");
+        Ok(self.page("messages"))
     }
     fn post_authed(&self, url: &Url, _: &str, _: &str, _: &[u8], _m: usize) -> Result<RawResponse, String> {
         assert_eq!(url.path(), "/v1/search");
@@ -82,59 +52,61 @@ fn params(method: &str) -> serde_json::Value {
 }
 
 #[test]
-fn a_search_and_a_listing_mark_the_message_the_user_sent_and_no_other() {
+fn a_search_and_a_listing_pass_on_the_mark_of_the_sent_message_and_no_other() {
     for (method, key) in LIST_TOOLS {
-        let (fake, asked) = MailboxFake::new(Accounts::Listed);
-        let mut h = MailHandler::with_client(client_with(Box::new(fake)));
+        let mut h = MailHandler::with_client(client_with(Box::new(MailboxFake(TWO_MESSAGES))));
         let out = h.call(method, params(method)).unwrap();
         let hits = out[key].as_array().unwrap();
         assert_eq!(hits[0][FROM_ME_KEY], serde_json::json!(true), "{method}: the sent one");
-        assert!(hits[1].get(FROM_ME_KEY).is_none(), "{method}: the received one gains no key");
+        assert!(hits[1].get(FROM_ME_KEY).is_none(), "{method}: the received one carries no key, not a `false`");
         assert_eq!(hits[0]["message_id"], "4946", "{method}: ids are never touched");
-        assert_eq!(asked.load(Ordering::SeqCst), 1, "{method}: the account list is asked for once");
     }
 }
 
-/// An empty page has nothing to mark, so it costs no second request.
 #[test]
-fn a_page_without_messages_does_not_ask_for_the_account_list() {
+fn an_empty_page_is_served_as_it_is() {
     for (method, key) in LIST_TOOLS {
-        let (mut fake, asked) = MailboxFake::new(Accounts::Listed);
-        fake.empty = true;
-        let mut h = MailHandler::with_client(client_with(Box::new(fake)));
+        let mut h = MailHandler::with_client(client_with(Box::new(MailboxFake("[]"))));
         let out = h.call(method, params(method)).unwrap();
         assert_eq!(out[key], serde_json::json!([]), "{method}");
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "{method}");
     }
 }
 
-/// A page whose messages could not be marked would read as "the user sent
-/// none of these", which is the fault this key is there to end. So the call
-/// fails, with the error any other localmail request of that kind gives.
+/// A page passed on without the flag would read as "the user sent none of
+/// these". `mail.list_messages` has no version gate, so this refusal is what
+/// an older localmail meets there, and it names the repair.
 #[test]
-fn an_account_list_that_cannot_be_read_fails_the_call_instead_of_marking_nothing() {
-    let cases = [
-        (Accounts::Status(500), codes::OPERATION_FAILED, "localmail 500"),
-        (Accounts::Status(403), codes::UPSTREAM_AUTH_FAILED, "localmail"),
-        (Accounts::NotAList, codes::OPERATION_FAILED, "service fault"),
-    ];
-    for (accounts, code, words) in cases {
-        for (method, _) in LIST_TOOLS {
-            let (fake, _) = MailboxFake::new(match accounts {
-                Accounts::Status(s) => Accounts::Status(s),
-                Accounts::NotAList => Accounts::NotAList,
-                Accounts::Listed => unreachable!(),
-            });
-            let mut h = MailHandler::with_client(client_with(Box::new(fake)));
-            let err = h.call(method, params(method)).unwrap_err();
-            assert_eq!(err.code, code, "{method}: {}", err.message);
-            assert!(err.message.contains(words), "{method}: {}", err.message);
+fn a_page_without_the_flag_fails_the_call_and_names_the_upgrade() {
+    for (method, _) in LIST_TOOLS {
+        let mut h = MailHandler::with_client(client_with(Box::new(MailboxFake(TWO_UNFLAGGED))));
+        let err = h.call(method, params(method)).unwrap_err();
+        assert_eq!(err.code, codes::OPERATION_FAILED, "{method}: {}", err.message);
+        assert!(err.message.contains("upgrade localmail"), "{method}: {}", err.message);
+        assert!(err.message.contains(FROM_ME_KEY), "{method}: {}", err.message);
+    }
+}
+
+/// `filters.from_me` reaches localmail as the planner wrote it, `false`
+/// included: a falsy value must not be taken for an absent one.
+#[test]
+fn the_from_me_filter_reaches_localmail_as_written() {
+    struct FilterFake(bool);
+    impl HttpGet for FilterFake {
+        fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
+        fn transport_kind(&self) -> &'static str { "fake" }
+        fn post_authed(&self, _: &Url, _: &str, _: &str, body: &[u8], _m: usize) -> Result<RawResponse, String> {
+            let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(sent["filters"], serde_json::json!({"from_me": self.0}));
+            Ok(json_resp(br#"{"results":[],"next_cursor":null}"#))
         }
     }
+    for wanted in [true, false] {
+        let mut h = MailHandler::with_client(client_with(Box::new(FilterFake(wanted))));
+        h.call("mail.search", serde_json::json!({"query": "invoice", "filters": {"from_me": wanted}})).unwrap();
+    }
 }
 
-/// A message detail carries its account's address, so it is marked from the
-/// one response: the fake panics on any request but the message's.
+/// Serves one message detail, and panics on any other request.
 struct DetailFake(&'static [u8]);
 impl HttpGet for DetailFake {
     fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
@@ -146,16 +118,20 @@ impl HttpGet for DetailFake {
 }
 
 #[test]
-fn a_message_detail_is_marked_from_its_own_account_without_another_request() {
-    let sent = br#"{"id":"5","from":{"address":"dorian@example.com","name":"Dorian Ashcombe"},"to":[{"address":"accounts@kestrel.example.com","name":null}],"account":{"id":"1","name":"private","address":"dorian@example.com"},"attachments":[]}"#;
-    let mut h = MailHandler::with_client(client_with(Box::new(DetailFake(sent))));
-    let out = h.call("mail.get_message", serde_json::json!({"message_id": 5})).unwrap();
-    assert_eq!(out[FROM_ME_KEY], serde_json::json!(true));
+fn a_message_detail_keeps_the_mark_only_when_the_user_sent_it() {
+    let detail = |body: &'static [u8]| {
+        let mut h = MailHandler::with_client(client_with(Box::new(DetailFake(body))));
+        h.call("mail.get_message", serde_json::json!({"message_id": 5}))
+    };
+    let sent = detail(br#"{"id":"5","from_me":true,"attachments":[]}"#).unwrap();
+    assert_eq!(sent[FROM_ME_KEY], serde_json::json!(true));
 
-    let received = br#"{"id":"5","from":{"address":"accounts@juniper.example.com","name":"Juniper Glazing"},"to":[{"address":"dorian@example.com","name":null}],"account":{"id":"1","name":"private","address":"dorian@example.com"},"attachments":[]}"#;
-    let mut h = MailHandler::with_client(client_with(Box::new(DetailFake(received))));
-    let out = h.call("mail.get_message", serde_json::json!({"message_id": 5})).unwrap();
     // No tool output in the message: the code scanner takes everything `call`
     // returns for mail content and flags printing it (see `tests/mod.rs`).
-    assert!(out.get(FROM_ME_KEY).is_none(), "a received message gains no key");
+    let received = detail(br#"{"id":"5","from_me":false,"attachments":[]}"#).unwrap();
+    assert!(received.get(FROM_ME_KEY).is_none(), "a received message carries no key");
+
+    let err = detail(br#"{"id":"5","attachments":[]}"#).unwrap_err();
+    assert_eq!(err.code, codes::OPERATION_FAILED);
+    assert!(err.message.contains("upgrade localmail"), "{}", err.message);
 }

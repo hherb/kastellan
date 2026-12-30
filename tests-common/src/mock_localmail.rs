@@ -58,7 +58,7 @@ pub const CANNED_MESSAGE_ID: i64 = 7;
 pub const CANNED_ACCOUNT_ID: &str = "1";
 /// The canned account's name, paired with [`CANNED_ACCOUNT_ID`].
 pub const CANNED_ACCOUNT_NAME: &str = "horst-gmail";
-/// That account's own address: what the mail worker's `from_me` mark compares a sender with.
+/// That account's own address. The canned mail is not from it, so every route says `from_me: false`.
 pub const CANNED_ACCOUNT_ADDRESS: &str = "horst@example.test";
 /// A realistic opaque paging token. Base64 of `d|2026-08-08T22:01:58+00:00|37474`,
 /// copied from a live `/v1/messages` response. It is here because the live audit
@@ -278,7 +278,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
         // which every client of this mock sends). The mail worker's version
         // gate (#760) asks before every tool that uses a slice D/E feature.
         json(serde_json::json!({
-            "api_major": 1, "api_minor": 6, "server_version": "0.3.0",
+            "api_major": 1, "api_minor": 9, "server_version": "0.3.0",
             "build_hash": null, "build_source": "wheel", "version_source": "installed"
         }).to_string())
     } else if let Some(rest) = by_index_rest {
@@ -304,6 +304,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                 "subject": "invoice",
                 "from": {"address": "billing@example.test", "name": "Billing"},
                 "date": "2026-07-28T00:00:00+00:00",
+                "from_me": false,
                 "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
             }],
             // Deliberately a plain id rather than [`CANNED_NEXT_CURSOR`]:
@@ -356,6 +357,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                     "content_type": "application/pdf",
                     "size": CANNED_ATTACHMENT_BYTES.len()
                 }],
+                "from_me": false,
                 "snippet": "…"
             }],
             "next_cursor": CANNED_NEXT_CURSOR
@@ -406,6 +408,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
             "subject": "invoice",
             "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
             "date": "2026-07-28T00:00:00+00:00",
+            "from_me": false,
             "body_text": CANNED_BODY_TEXT,
             "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME, "address": CANNED_ACCOUNT_ADDRESS},
             "attachments": [{
@@ -450,6 +453,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                 "message_id": CANNED_MESSAGE_ID.to_string(),
                 "subject": "invoice",
                 "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
+                "from_me": false,
                 "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
             }],
             "next_cursor": CANNED_NEXT_CURSOR

@@ -118,10 +118,11 @@ impl WorkerManifest for MailManifest {
                           hit: message_id, account, subject, from, date (on the sender's \
                           clock when known), has_attachments, attachments (the file names), a \
                           short snippet. A hit with from_me: true is mail the user SENT (its \
-                          sender is that account's own address); a hit without it is not known \
-                          to be. For mail the user received, leave those out: in a sift say so \
-                          in keep_if ('an invoice I received, not one I sent'). Page forward \
-                          with next_cursor.",
+                          sender is one of the user's own addresses); a hit without it is not \
+                          known to be. For mail the user received, search with \
+                          filters.from_me: false; in a sift over hits of a search without it, \
+                          say so in keep_if ('an invoice I received, not one I sent'). Page \
+                          forward with next_cursor.",
                 params: &[
                     ToolParam {
                         name: "query",
@@ -154,7 +155,10 @@ impl WorkerManifest for MailManifest {
                     ToolParam {
                         name: "filters",
                         description: "object: date_from, date_to, from, to, subject, has_attachment, \
-                                      attachment_name, account_ids, folder_ids, lang. To find the \
+                                      attachment_name, from_me, account_ids, folder_ids, lang. \
+                                      from_me: false leaves out the mail the user sent, \
+                                      from_me: true finds only that (true or false, not a \
+                                      string). To find the \
                                       mail that carries a named file, use attachment_name: any part \
                                       of the file name ('Quote 0712' finds 'Builder Quote \
                                       230712.pdf'). It matches exactly, where a query ranks other \

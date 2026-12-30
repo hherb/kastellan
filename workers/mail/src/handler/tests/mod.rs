@@ -60,7 +60,8 @@ impl HttpGet for VersionFake {
             });
         }
         if url.path().starts_with("/v1/messages/") {
-            // Message-shaped, so a compact `get_message` is a real read.
+            // Message-shaped, so a compact `get_message` is a real read. An
+            // older server's: it carries no `from_me`.
             return Ok(json_resp(br#"{"id":"5","subject":"s"}"#));
         }
         Ok(json_resp(br#"[{"id":"1"}]"#))
@@ -70,13 +71,13 @@ impl HttpGet for VersionFake {
     }
 }
 
-const CURRENT: &str = r#"{"api_major":1,"api_minor":6,"server_version":"0.3.0"}"#;
+const CURRENT: &str = r#"{"api_major":1,"api_minor":9,"server_version":"0.3.0"}"#;
 const SLICE_D_ONLY: &str = r#"{"api_major":1,"api_minor":2,"server_version":"0.2.9"}"#;
 
 #[test]
 fn a_current_localmail_passes_the_gate() {
     let mut h = MailHandler::with_client_unverified(client_with(Box::new(VersionFake(Some(CURRENT)))));
-    h.call("mail.search", serde_json::json!({"query": "q"})).expect("1.6 is current");
+    h.call("mail.search", serde_json::json!({"query": "q"})).expect("1.9 is current");
 }
 
 /// Every gated tool — the slice D/E routes, and `get_message` asking for
@@ -88,7 +89,7 @@ fn every_gated_tool_is_refused_against_an_older_localmail() {
         ("mail.search", serde_json::json!({"query": "q"})),
         ("mail.get_attachment_text", serde_json::json!({"sha256": "a".repeat(64)})),
         ("mail.get_attachment", serde_json::json!({"sha256": "a".repeat(64)})),
-        // Gated with the rest, by the one minimum (1.6). `?headers=list`
+        // Gated with the rest, by the one minimum (1.9). `?headers=list`
         // itself is api_minor 1, which an older server answers with a
         // header-less 200 rather than an error.
         ("mail.get_message", serde_json::json!({"message_id": 5, "full_headers": true})),
@@ -103,10 +104,12 @@ fn every_gated_tool_is_refused_against_an_older_localmail() {
     }
 }
 
-/// The tools that use only routes every `/v1` serves keep working, and do not
-/// even ask — so an operator diagnosing an old localmail still has them.
+/// Three calls do not ask for the version. `mail.list_accounts` works
+/// against any `/v1`, so an operator diagnosing an old localmail still has it.
+/// The other two find out from the answer itself: a message without `from_me`
+/// is refused with the same words, and no request is spent on asking first.
 #[test]
-fn ungated_tools_work_against_an_older_localmail() {
+fn an_ungated_message_read_is_refused_by_what_an_older_localmail_leaves_out() {
     let calls = [
         ("mail.list_accounts", serde_json::json!({})),
         ("mail.list_messages", serde_json::json!({})),
@@ -119,10 +122,9 @@ fn ungated_tools_work_against_an_older_localmail() {
     }
     let mut h = MailHandler::with_client_unverified(client_with(Box::new(VersionFake(Some(SLICE_D_ONLY)))));
     h.call("mail.list_accounts", serde_json::json!({})).expect("list_accounts is not gated");
-    let msg = h.call("mail.get_message", serde_json::json!({"message_id": 5})).expect("a compact read is not gated");
-    // No tool output in the message: CodeQL taints everything `call` returns
-    // (one arm is `list_accounts`) and flags formatting it as cleartext logging.
-    assert!(msg["id"] == "5", "a compact get_message did not return the fake's message");
+    let err = h.call("mail.get_message", serde_json::json!({"message_id": 5})).unwrap_err();
+    assert_eq!(err.code, codes::OPERATION_FAILED);
+    assert!(err.message.contains("upgrade localmail"), "{}", err.message);
 }
 
 /// A `full_headers` that is not a JSON bool is invalid params — never coerced
@@ -216,7 +218,7 @@ fn a_refusal_is_asked_again_and_a_pass_is_remembered() {
     let mut h = MailHandler::with_client_unverified(client_with(Box::new(fake)));
     let q = serde_json::json!({"query": "q"});
     assert!(h.call("mail.search", q.clone()).is_err(), "1.2 refused");
-    h.call("mail.search", q.clone()).expect("upgraded to 1.4");
+    h.call("mail.search", q.clone()).expect("upgraded to 1.9");
     h.call("mail.search", q).expect("remembered; the fake panics on a third ask");
 }
 

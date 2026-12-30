@@ -368,28 +368,23 @@ fn accounts_return_id_as_a_string() {
     );
 }
 
-/// What the mail worker's `from_me` mark reads, in the shapes the live gate
-/// (`mail_live_shape_e2e/own_address.rs`) pins against the real service: an
-/// account's `address`, the same address on a message detail's `account`,
-/// and a sender's address and an account id on a hit and a listed message.
+/// Every message says whether the user sent it, as the live gate
+/// (`mail_live_shape_e2e/from_me.rs`) pins against the real service: the mail
+/// worker refuses a message that does not. The canned mail is received mail.
 #[test]
-fn accounts_and_messages_carry_what_the_from_me_mark_reads() {
-    let accounts = routed("GET /v1/accounts HTTP/1.1");
-    assert_eq!(accounts[0]["address"], CANNED_ACCOUNT_ADDRESS);
+fn every_route_that_serves_a_message_says_who_sent_it() {
     let detail = routed(&format!("GET /v1/messages/{CANNED_MESSAGE_ID} HTTP/1.1"));
-    assert_eq!(detail["account"]["address"], CANNED_ACCOUNT_ADDRESS);
-    assert_eq!(detail["account"]["id"], CANNED_ACCOUNT_ID);
     let listed = routed("GET /v1/messages HTTP/1.1");
     let hits = routed("POST /v1/search HTTP/1.1");
-    for row in [&listed["messages"][0], &hits["results"][0]] {
-        assert_eq!(row["from"]["address"], CANNED_FROM_ADDRESS, "{row}");
+    let changes = routed("GET /v1/changes?subscription=s HTTP/1.1");
+    for row in [&detail, &listed["messages"][0], &hits["results"][0], &changes["new_messages"][0]] {
+        assert_eq!(row["from_me"], false, "{row}");
         assert_eq!(row["account"]["id"], CANNED_ACCOUNT_ID, "{row}");
+        assert_ne!(row["from"]["address"], CANNED_ACCOUNT_ADDRESS, "{row}");
     }
-    // The canned mail is received mail: its sender is not the account.
-    assert_ne!(CANNED_FROM_ADDRESS, CANNED_ACCOUNT_ADDRESS);
 }
 
-/// #760/#922: the mail worker refuses a localmail older than API 1.4, so the
+/// #760/#922: the mail worker refuses a localmail older than its minimum, so the
 /// mock must claim one it accepts — and in localmail's own field types.
 #[test]
 fn version_reports_an_api_the_mail_worker_accepts() {

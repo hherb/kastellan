@@ -12,8 +12,9 @@ impl HttpGet for PathFake {
         };
         assert_eq!(got, self.0, "unexpected request path");
         // An empty header list, so a path test that asks for headers passes
-        // `headers::header_list_error`; harmless for every other route.
-        Ok(json_resp(br#"{"ok":true,"headers":[]}"#))
+        // `headers::header_list_error`, and the `from_me` every message
+        // carries; harmless for every other route.
+        Ok(json_resp(br#"{"ok":true,"headers":[],"from_me":false}"#))
     }
 }
 
@@ -41,7 +42,7 @@ impl HttpGet for BodyFake {
 /// worker passes that list on unchanged — order and case variants included.
 #[test]
 fn get_message_passes_localmails_per_occurrence_header_list_through() {
-    let body = br#"{"id":"5","headers":[{"name":"Received","value":"by a"},{"name":"X-Forward-All-Mail-To-attacker@evil.example","value":"1"},{"name":"received","value":"from b"}]}"#;
+    let body = br#"{"id":"5","from_me":false,"headers":[{"name":"Received","value":"by a"},{"name":"X-Forward-All-Mail-To-attacker@evil.example","value":"1"},{"name":"received","value":"from b"}]}"#;
     let mut h = MailHandler::with_client(client_with(Box::new(BodyFake(body))));
     let out = h.call("mail.get_message", serde_json::json!({"message_id": 5, "full_headers": true})).unwrap();
     let served: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -218,7 +219,7 @@ impl HttpGet for OneAttachmentFake {
     fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
     fn transport_kind(&self) -> &'static str { "fake" }
     fn get_authed(&self, _: &Url, _b: &str, _m: usize) -> Result<RawResponse, String> {
-        Ok(json_resp(br#"{"id":"7","attachments":[{"filename":"a"},{"filename":"a"}]}"#))
+        Ok(json_resp(br#"{"id":"7","from_me":false,"attachments":[{"filename":"a"},{"filename":"a"}]}"#))
     }
 }
 

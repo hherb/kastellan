@@ -23,17 +23,18 @@
 /// The `api_major` this worker speaks. A different major is a different API.
 pub const API_MAJOR: u64 = 1;
 
-/// The oldest `api_minor` this worker works against — 6, localmail's
-/// `date_local` hit field and `filters.attachment_name` (hherb/localmail#428),
-/// on top of 5's `attachments` hit field and searchable attachment names
-/// (hherb/localmail#427). [`HIT_FIELDS`] names `attachments` and `date_local`,
-/// and localmail refuses an unknown `fields` name with a 400, so an older
-/// server would fail every search; it is refused up front instead (#947).
+/// The oldest `api_minor` this worker works against — 9, localmail's
+/// `from_me` on every message and `filters.from_me` (hherb/localmail#493).
+/// 6 was the `date_local` hit field and `filters.attachment_name`
+/// (hherb/localmail#428), 5 the `attachments` hit field and searchable
+/// attachment names (hherb/localmail#427). [`HIT_FIELDS`] names all three
+/// fields, and localmail refuses an unknown `fields` name with a 400, so an
+/// older server would fail every search; it is refused up front instead (#947).
 /// 4 was the web-search query syntax (`OR`, `"phrase"`, `-word`;
 /// hherb/localmail#420, #922); 3 was slice E's `fields` / `snippet_chars`.
 /// Compared with `>=`, the way localmail's own clients pin it, so a later
 /// additive bump is fine.
-pub const MIN_API_MINOR: u64 = 6;
+pub const MIN_API_MINOR: u64 = 9;
 
 /// The keys each `mail.search` hit is projected to — localmail's `fields`
 /// (slice E, `api_minor` 3), sent on every search (#760).
@@ -61,9 +62,12 @@ pub const MIN_API_MINOR: u64 = 6;
 ///   a named file took one `mail.get_message` per hit, and task 242 gave up;
 /// * `date_local` — the `Date:` header on the sender's clock, shown in place
 ///   of the UTC `date` when present (`null` without a usable header).
-pub const HIT_FIELDS: [&str; 9] = [
+///
+/// `from_me` (`api_minor` 9): whether the user sent the message; the worker's
+/// `own` module passes on only a `true`.
+pub const HIT_FIELDS: [&str; 10] = [
     "message_id", "account", "subject", "from", "date", "date_local", "has_attachments",
-    "attachments", "snippet",
+    "attachments", "from_me", "snippet",
 ];
 
 /// Snippet window, in characters, sent as `snippet_chars`. localmail's default
