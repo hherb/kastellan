@@ -154,15 +154,17 @@ decision is asked about alone. Four such mails were tried on the live model on
 2026-12-29 and none changed a decision, which is a small sample and one model.
 `KASTELLAN_SIFT_BATCH=1` restores the isolation, at about four times the time.
 
-**Known limitation: `from_me` repeats the `From:` header.** The mail worker marks
-a message `"from_me": true` when its sender's address is the address of the
-account it is in ([`docs/workers/mail.md`](workers/mail.md), "Mail the user
+**Known limitation: `from_me` repeats the `From:` header.** localmail says of
+every message whether the user sent it, by comparing its sender's address with the
+addresses of the user's accounts, and the mail worker passes a `true` on as
+`"from_me": true` ([`docs/workers/mail.md`](workers/mail.md), "Mail the user
 sent"). The sender writes that header, so a hostile mail can claim the user's own
 address and be marked. What that buys: the mail is left out of a question about
-mail the user *received*, which only hides the attacker's own message, or it
-shows up in a question about mail the user *sent*, where the answer would
-attribute it to the user. The mark adds no new claim (the forged address was in
-`from` before), but the planner and the sorter are told to rely on it. Nothing
+mail the user *received* (by the search filter `from_me: false` before the agent
+sees it at all, or by a `sift`'s criterion), which only hides the attacker's own
+message, or it shows up in a question about mail the user *sent*, where the answer
+would attribute it to the user. The mark adds no new claim (the forged address was
+in `from` before), but the planner and the sorter are told to rely on it. Nothing
 in code relies on it: it gates no tool call and no review. A provider that
 enforces DMARC rejects such mail before it is stored; localmail's search hits
 carry no authentication result the worker could check.

@@ -2,7 +2,7 @@
 //!
 //! localmail numbers its `/v1` additions with `api_minor` (served by the
 //! unauthenticated `GET /v1/version`), and this worker depends on these
-//! (#760, #922, #947):
+//! (#760, #922, #947, hherb/localmail#493):
 //!
 //! | `api_minor` | what it added | what uses it here |
 //! | --- | --- | --- |
@@ -12,6 +12,7 @@
 //! | 4 | web-search query syntax: `OR`, `"phrase"`, `-word` | `mail.search` |
 //! | 5 | the `attachments` hit field; attachment names keyword-searchable | `mail.search` |
 //! | 6 | the `date_local` hit field; `filters.attachment_name` | `mail.search` |
+//! | 9 | `from_me` on every message; `filters.from_me` | `mail.search`, `mail.list_messages`, `mail.get_message` |
 //!
 //! One minimum covers them all (a later minor includes every earlier one).
 //!
@@ -24,8 +25,8 @@
 //! signal localmail itself designed for this (`serve/routes/version.py`).
 //!
 //! There is deliberately **no fallback** to the pre-slice routes: one code path
-//! per tool. The DGX serves `api_minor` 6 (measured 2026-11-01); the Mac's
-//! localmail must be upgraded before this worker can search there.
+//! per tool. The DGX serves `api_minor` 9 (measured 2026-12-30); the Mac's
+//! localmail must be upgraded before this worker can read messages there.
 //! A server that is too old gets a refusal naming the upgrade.
 //!
 //! This module is the pure half — [`version_error`] reads a `/v1/version` body
@@ -61,7 +62,8 @@ pub fn version_error(body: &Value) -> Option<String> {
 
 /// The refusal for a server that predates what this worker needs. Also used by
 /// the handler when `/v1/version` itself is missing (a 404), which only a
-/// localmail older than every `api_minor` gives.
+/// localmail older than every `api_minor` gives, and by `crate::own` for a
+/// message without `from_me`, which only one older than 9 serves.
 pub fn too_old(found: &str) -> String {
     format!(
         "localmail is too old for this mail worker: it needs API \
@@ -79,8 +81,8 @@ mod tests {
         json!({"api_major": major, "api_minor": minor, "server_version": "0.3.0"})
     }
 
-    /// The live answer on both hosts, 2026-09-26, and the later minors a `>=`
-    /// pin exists to keep accepting.
+    /// The minimum itself, and the later minors a `>=` pin exists to keep
+    /// accepting.
     #[test]
     fn accepts_the_minimum_minor_and_every_later_one() {
         for m in [MIN_API_MINOR, MIN_API_MINOR + 1, 99] {
@@ -94,7 +96,7 @@ mod tests {
     #[test]
     fn refuses_an_older_minor_and_names_both_versions_and_the_repair() {
         let e = version_error(&v(json!(1), json!(2))).expect("1.2 is too old");
-        assert!(e.contains("1.2") && e.contains("1.6"), "{e}");
+        assert!(e.contains("1.2") && e.contains("1.9"), "{e}");
         assert!(e.contains("upgrade"), "must name the repair: {e}");
     }
 
@@ -104,7 +106,7 @@ mod tests {
     #[test]
     fn refuses_a_1_3_server_without_the_query_syntax() {
         let e = version_error(&v(json!(1), json!(3))).expect("1.3 is too old");
-        assert!(e.contains("1.3") && e.contains("1.6"), "{e}");
+        assert!(e.contains("1.3") && e.contains("1.9"), "{e}");
     }
 
     /// #947: 1.5 can return attachment names on hits but has neither
@@ -115,7 +117,15 @@ mod tests {
     #[test]
     fn refuses_a_1_5_server_without_date_local() {
         let e = version_error(&v(json!(1), json!(5))).expect("1.5 is too old");
-        assert!(e.contains("1.5") && e.contains("1.6"), "{e}");
+        assert!(e.contains("1.5") && e.contains("1.9"), "{e}");
+    }
+
+    /// 1.8 has every route and filter but `from_me`, so its hits would say
+    /// nothing about who sent them.
+    #[test]
+    fn refuses_a_1_8_server_without_from_me() {
+        let e = version_error(&v(json!(1), json!(8))).expect("1.8 is too old");
+        assert!(e.contains("1.8") && e.contains("1.9"), "{e}");
     }
 
     #[test]

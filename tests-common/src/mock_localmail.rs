@@ -30,6 +30,9 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+mod query;
+use query::{header_mode, text_page_body};
+
 /// The attachment sha the canned message advertises and the attachment
 /// endpoints key on: the **real** sha256 of [`CANNED_ATTACHMENT_BYTES`], as
 /// localmail's own is of the blob's bytes. It has to be — since #760 the mail
@@ -55,7 +58,7 @@ pub const CANNED_MESSAGE_ID: i64 = 7;
 pub const CANNED_ACCOUNT_ID: &str = "1";
 /// The canned account's name, paired with [`CANNED_ACCOUNT_ID`].
 pub const CANNED_ACCOUNT_NAME: &str = "horst-gmail";
-/// That account's own address: what the mail worker's `from_me` mark compares a sender with.
+/// That account's own address. The canned mail is not from it, so every route says `from_me: false`.
 pub const CANNED_ACCOUNT_ADDRESS: &str = "horst@example.test";
 /// A realistic opaque paging token. Base64 of `d|2026-08-08T22:01:58+00:00|37474`,
 /// copied from a live `/v1/messages` response. It is here because the live audit
@@ -232,46 +235,6 @@ fn content_length(head: &str) -> usize {
     0
 }
 
-/// Which header shape a message-detail request-target asks for — localmail's
-/// `headers` query parameter (`compact` when absent), read as the real
-/// service reads it: by the exact pair, not a substring, so a client sending
-/// some *other* parameter name (#500's `full_headers=true`) gets the same
-/// header-less compact 200 a real localmail would give it.
-///
-/// `None` for a value localmail refuses: since localmail #381 an unknown mode
-/// is a 400, where it used to be a silent compact 200.
-fn header_mode(path: &str) -> Option<&str> {
-    let query = path.split_once('?').map_or("", |(_, q)| q);
-    let mode = query.split('&').find_map(|pair| pair.strip_prefix("headers=")).unwrap_or("compact");
-    ["compact", "full", "list"].contains(&mode).then_some(mode)
-}
-
-/// localmail's text-route body since slice D (`api_minor` 2): one page plus
-/// its paging fields. The canned text is short, so every window holds all
-/// that is left of it and is the last page (`next_offset: null`).
-///
-/// `offset` is **echoed** from the request, as localmail does
-/// (`text_window.py`): the mail worker refuses a page whose offset is not the
-/// one it asked for, so a mock that always said `0` would hide a server
-/// ignoring the parameter — or fail a worker that is right.
-fn text_page_body(path: &str) -> String {
-    let offset: usize = path
-        .split_once('?')
-        .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("offset=")))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let total = CANNED_ATTACHMENT_TEXT.chars().count();
-    let text: String = CANNED_ATTACHMENT_TEXT.chars().skip(offset).collect();
-    serde_json::json!({
-        "text": text,
-        "offset": offset,
-        "limit": 8000,
-        "total": total,
-        "next_offset": null
-    })
-    .to_string()
-}
-
 /// Pure request-line/headers → (status, content-type, body). Asserts a
 /// non-empty bearer so the auth wiring is exercised, then routes by path.
 fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
@@ -315,7 +278,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
         // which every client of this mock sends). The mail worker's version
         // gate (#760) asks before every tool that uses a slice D/E feature.
         json(serde_json::json!({
-            "api_major": 1, "api_minor": 6, "server_version": "0.3.0",
+            "api_major": 1, "api_minor": 9, "server_version": "0.3.0",
             "build_hash": null, "build_source": "wheel", "version_source": "installed"
         }).to_string())
     } else if let Some(rest) = by_index_rest {
@@ -341,6 +304,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                 "subject": "invoice",
                 "from": {"address": "billing@example.test", "name": "Billing"},
                 "date": "2026-07-28T00:00:00+00:00",
+                "from_me": false,
                 "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
             }],
             // Deliberately a plain id rather than [`CANNED_NEXT_CURSOR`]:
@@ -393,6 +357,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                     "content_type": "application/pdf",
                     "size": CANNED_ATTACHMENT_BYTES.len()
                 }],
+                "from_me": false,
                 "snippet": "…"
             }],
             "next_cursor": CANNED_NEXT_CURSOR
@@ -443,6 +408,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
             "subject": "invoice",
             "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
             "date": "2026-07-28T00:00:00+00:00",
+            "from_me": false,
             "body_text": CANNED_BODY_TEXT,
             "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME, "address": CANNED_ACCOUNT_ADDRESS},
             "attachments": [{
@@ -487,6 +453,7 @@ fn route(head: &str) -> (&'static str, &'static str, Vec<u8>) {
                 "message_id": CANNED_MESSAGE_ID.to_string(),
                 "subject": "invoice",
                 "from": {"address": CANNED_FROM_ADDRESS, "name": "Billing"},
+                "from_me": false,
                 "account": {"id": CANNED_ACCOUNT_ID, "name": CANNED_ACCOUNT_NAME}
             }],
             "next_cursor": CANNED_NEXT_CURSOR

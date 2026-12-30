@@ -258,7 +258,7 @@ impl HttpGet for AttachmentHitFake {
     fn get(&self, _: &Url) -> Result<RawResponse, String> { unreachable!() }
     fn transport_kind(&self) -> &'static str { "fake" }
     fn post_authed(&self, _: &Url, _: &str, _: &str, _: &[u8], _m: usize) -> Result<RawResponse, String> {
-        Ok(json_resp(br#"{"results":[{"message_id":"4242","date":"2023-07-11T23:58:24+00:00",
+        Ok(json_resp(br#"{"results":[{"message_id":"4242","from_me":false,"date":"2023-07-11T23:58:24+00:00",
             "date_local":"2023-07-12T09:58:24+10:00","has_attachments":true,
             "attachments":[{"filename":"Fee Proposal 230712.pdf","sha256":"209afeee","content_type":"application/pdf","size":247579}]}],
             "next_cursor":null}"#))

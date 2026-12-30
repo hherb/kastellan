@@ -114,10 +114,10 @@ mod tests {
 
     /// localmail's permitted names (`api/search_projection.py::HIT_FIELDS`,
     /// slice E spec). An entry outside this set is a 400 on every search.
-    const LOCALMAIL_HIT_FIELDS: [&str; 15] = [
+    const LOCALMAIL_HIT_FIELDS: [&str; 16] = [
         "message_id", "account", "folder", "subject", "from", "to", "date", "snippet_html",
         "has_attachments", "score", "matched_arms", "snippet", "attachment_filename",
-        "attachments", "date_local",
+        "attachments", "date_local", "from_me",
     ];
 
     #[test]
@@ -132,6 +132,14 @@ mod tests {
     #[test]
     fn the_projection_keeps_the_id_every_follow_up_call_needs() {
         assert!(HIT_FIELDS.contains(&"message_id"));
+    }
+
+    /// localmail sends a projected hit only the keys it is asked for, and
+    /// `crate::own` refuses a hit without this one: left out, every search
+    /// that finds something would fail.
+    #[test]
+    fn the_projection_asks_who_sent_the_message() {
+        assert!(HIT_FIELDS.contains(&crate::own::FROM_ME_KEY));
     }
 
     #[test]

@@ -11,9 +11,9 @@ attachments delivered as extracted text **or** as original-format files.
 
 | Tool | Purpose |
 | --- | --- |
-| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`account_ids`/`folder_ids`/`lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, attachments, snippet` (120-char snippet), and a hit the user sent gains `from_me: true` (see *Mail the user sent*). |
-| `mail.get_message` | One message: headers, plaintext body, attachment list `[{index, filename, sha256, content_type, size}]` — `index` is written in by the worker, and so is `from_me: true` on a message the user sent. |
-| `mail.list_messages` | Browse newest-first; `account_ids`/`folder_ids` filters; `cursor`. A row the user sent gains `from_me: true`. |
+| `mail.search` | Hybrid semantic + full-text search. Filter by `date_from`/`date_to`/`from`/`to`/`subject`/`has_attachment`/`attachment_name`/`from_me`/`account_ids`/`folder_ids`/`lang`; `sort` = `rank`\|`date`; page with `cursor`/`next_cursor`. Each hit is projected to `message_id, account, subject, from, date, has_attachments, attachments, snippet` (120-char snippet), and a hit the user sent carries `from_me: true` (see *Mail the user sent*). |
+| `mail.get_message` | One message: headers, plaintext body, attachment list `[{index, filename, sha256, content_type, size}]` — `index` is written in by the worker. A message the user sent carries `from_me: true`. |
+| `mail.list_messages` | Browse newest-first; `account_ids`/`folder_ids` filters; `cursor`. A row the user sent carries `from_me: true`. |
 | `mail.list_accounts` | Accounts this agent may read. |
 | `mail.get_attachment_text` | Server-extracted text of an attachment, **one 8,000-character page at a time** (`offset` + the returned `next_offset`/`total`). Use to **read** it. Address it by `{message_id, filename}` or `{message_id, index}` — or by `{sha256}`, but see *Addressing an attachment* below. |
 | `mail.get_attachment` | Save an attachment in its **original format** (PDF, etc.) to the task output dir; returns `{path, size, content_type, filename, sha256, index}` (`index` is `null` for a bare-`sha256` fetch). Use to **deliver** a file. |
@@ -120,55 +120,78 @@ the one requested (a server ignoring it would serve page one forever), or a
 
 ### localmail version
 
-Search and both attachment tools first ask `GET /v1/version` and refuse — naming
-the upgrade — unless localmail reports `api_major` 1 and `api_minor` ≥ 6
-(`MIN_API_MINOR` in `workers/mail/src/localmail_contract.rs`: 3 brought slice E's
+Search, both attachment tools and `mail.get_message` with `full_headers` first
+ask `GET /v1/version` and refuse — naming the upgrade — unless localmail reports
+`api_major` 1 and `api_minor` ≥ 9 (`MIN_API_MINOR` in
+`workers/mail/src/localmail_contract.rs`: 3 brought slice E's
 `fields`/`snippet_chars`, 4 the web-search query syntax, 5 the `attachments` hit
-field, 6 `date_local` and `filters.attachment_name`; slice D's index routes and
-paging predate them). There is no
+field, 6 `date_local` and `filters.attachment_name`, 9 `from_me` and
+`filters.from_me`; slice D's index routes and paging predate them). There is no
 fallback to the older routes: an older server answers the index route with the
 same 404 as a missing message and ignores paging, so trying would give wrong
-answers rather than an error. The other three tools keep working against an
-older localmail. A pass is remembered for the worker's lifetime; a refusal is
-asked again.
+answers rather than an error. A pass is remembered for the worker's lifetime; a
+refusal is asked again.
+
+`mail.list_messages` and a compact `mail.get_message` do not ask first. An older
+localmail serves their messages without `from_me`, and the worker refuses such an
+answer with the same words. So against an older localmail only
+`mail.list_accounts` still works.
 
 ### Mail the user sent
 
-A search hit names its sender and the id of the account it is in. Nothing in it
-says which address is the user's own, so a `sift` asked to keep "an invoice I
-received" kept the invoices the user had **sent** as well: on the benchmark's
-two worlds that made one question wrong in four of six runs, each time with
-every right invoice found (2026-12-29). So the worker marks them
-(`workers/mail/src/own.rs`):
+A search hit names its sender, and nothing in it says which address is the
+user's own, so a `sift` asked to keep "an invoice I received" kept the invoices
+the user had **sent** as well: on the benchmark's two worlds that made one
+question wrong in four of six runs, each time with every right invoice found
+(2026-12-29). localmail answers this (`api_minor` 9,
+[localmail #493](https://github.com/hherb/localmail/issues/493)), in two ways:
 
-- A message is marked **`"from_me": true`** when its sender's address is the
-  address of **the account the message is in** (letter case and surrounding
-  spaces aside). The key is only ever `true`. A message without it is *not
-  known* to be the user's own: one sent from an alias, or from one account
-  into another, is not marked, and a `false` would claim more than the worker
-  knows.
-- `mail.get_message` reads the account's address from the message itself.
-  `mail.search` and `mail.list_messages` get only the account's id, so each
-  makes **one more request**, `GET /v1/accounts`, to the same localmail (none
-  for a page without messages). The route is on every `/v1`.
-- If that request fails, or answers something that is not a list, **the call
-  fails** with the error the request gave. A page passed on unmarked would say
-  "the user sent none of these" with nothing to show that it was never checked.
+- **The filter.** `filters.from_me: false` leaves the mail the user sent out of
+  a search, and `true` finds only that. It must be a JSON boolean: localmail
+  refuses `"true"` with a 400 that names the filter. The worker passes it
+  through as written.
+- **The mark.** A message the user sent carries **`"from_me": true`** in all
+  three message tools (`workers/mail/src/own.rs`). localmail serves `true` or
+  `false`; the worker passes on only the `true`, because a message sent from an
+  alias is served as `false`, and in front of a model that would claim more
+  than is known.
+
+What to know about both:
+
+- A message counts as the user's when its sender's address is the address of
+  one of the accounts **this worker's key may read**. Mail from one of those
+  accounts to another is marked. For Gmail the dots before the `@` and a
+  `+suffix` do not matter: an account stored as `first.last@gmail.com` also
+  sends as `firstlast@gmail.com`. Until 2026-12-30 the worker compared the two
+  addresses itself, ignoring only case and outer spaces; localmail's first
+  version did much the same, and on the operator's archive it found 39 of
+  3,508 sent messages.
+- `filters.from_me: false` also leaves out what the user sent to themselves.
+- **The filter must be sent again with every `cursor`**, like the query and
+  every other filter. localmail's cursor does not hold them: a date-ordered
+  page (every search without a query is one) is built from the filters sent
+  with it, so without them the next page is unfiltered; a rank page comes from
+  the first page's results, so a filter added later is ignored. Both answer
+  200. The description of `cursor` tells the planner. The hits of such a page
+  still carry the mark.
+- A message without a `true` or `false` **fails the call**. Passed on, it would
+  read as "the user did not send this" with nothing to show that nobody had
+  said so.
 - The mark does nothing by itself. The model that sorts a `sift` drops the
   marked items only when the criterion asks for mail the user *received*: with
   such a criterion it kept exactly the received invoices in 32 of 32 trials,
   and with one that said only "an actual invoice" it kept all of them, rightly.
-  The tool's description and the notebook prompt tell the planner to write
-  that condition into `keep_if`.
-
-- The mark repeats what the message's `From:` header says, and the sender
-  writes that header: a hostile mail can claim the user's own address
+  The tool's description tells the planner to use the filter, and to write the
+  condition into `keep_if` when it sifts a search made without it.
+- It repeats what the message's `From:` header says, and the sender writes that
+  header: a hostile mail can claim the user's own address
   ([threat model](../threat-model.md), "`from_me` repeats the `From:` header").
-  Nothing in code relies on the mark; it informs the planner and the sorter.
+  No code decides anything by the mark; it informs the planner and the sorter.
+  The filter does act on the header: with `from_me: false`, a mail that forges
+  the user's address is left out before the agent sees it.
 
-The four facts about localmail this rests on are pinned against the live
-service by `scripts/mail/live-shape-gate.sh`
-(`core/tests/mail_live_shape_e2e/own_address.rs`).
+What this rests on is pinned against the live service by
+`scripts/mail/live-shape-gate.sh` (`core/tests/mail_live_shape_e2e/from_me.rs`).
 
 ### Naming the accounts to search
 
