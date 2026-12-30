@@ -59,12 +59,13 @@ impl SiftParams {
     /// scrapbook's ref names one already, and `items` is not read over a
     /// scrapbook (`resolve_over`), so it is no part of that key. Pure.
     ///
-    /// shortcut: one `over` and `items` is one list, even when the step was
-    /// run again between two sifts (#959); carry the result's identity if
-    /// that is seen live.
-    pub(crate) fn list_key(&self, task_id: i64) -> String {
+    /// `nth` says which of the step's lists it was, from 1: a step that
+    /// fetches one page of a search after another holds a list for each
+    /// ([`super::chain::span_of`] counts them). The first is left unmarked.
+    pub(crate) fn list_key(&self, task_id: i64, nth: usize) -> String {
         let items = self.items.as_deref().unwrap_or("");
         match &self.over {
+            Over::Step(n) if nth > 1 => format!("{task_id}:step {n} list {nth}:{items}"),
             Over::Step(n) => format!("{task_id}:step {n}:{items}"),
             Over::Scrapbook(r) => r.to_string(),
         }

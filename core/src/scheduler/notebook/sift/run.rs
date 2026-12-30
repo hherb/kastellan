@@ -31,7 +31,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use super::params::{ScrapRef, SiftParams};
-use super::summary::{summary, Reads, Stop};
+use super::summary::{summary, Left, Reads, Stop};
 use super::table::{as_stored, distinct_kept, Counts, SOURCE_TOOL_KEY};
 use super::reads::plan_reads;
 use super::template::{scrap_parts, unread_why};
@@ -197,7 +197,9 @@ pub(crate) async fn run_sift(
     let unread_why = all_unread.then(|| unread_why(&p.read, &items[..counts.looked_at], p.from));
     let elements_unread = batch.elements_unread.iter().take(counts.looked_at).sum();
     let reads = Reads { made: made.outcomes.len(), unread, elements_unread, cut: batch.cut, per_read, errors: read_errors, unread_why };
-    let (mut summary, blocks) = summary(&scrap, &p, &counts, &reads, &rows, remaining, stopped);
+    let more_pages = over.next_page.is_some();
+    let left = Left { remaining, next_page: over.next_page };
+    let (mut summary, blocks) = summary(&scrap, &p, &counts, &reads, &rows, left, stopped);
     // Code-written, so it is never screened away with the rows.
     if let Some(prev) = super::chain::continued(&ctx.plans, &call.parameters, p.from) {
         let distinct = chain_distinct(r.pool, ctx, &prev, scrap.sift, &rows).await;
@@ -212,7 +214,7 @@ pub(crate) async fn run_sift(
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "looked_at": counts.looked_at, "kept": counts.kept, "withheld": counts.withheld,
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
-        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining,
+        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining, "next_page": more_pages,
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
         "group_calls": group_calls, "asked_alone": asked_alone, "group_error": group_error,
         "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,

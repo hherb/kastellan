@@ -55,7 +55,8 @@ impl ReviewStage for FixedVerdict {
 }
 
 /// A step whose method is `fail` fails; a call with a `hits` parameter
-/// returns them as `{"results": hits}` (a search, for `sift`) — stashed in
+/// returns them as `{"results": hits}` (a search, for `sift`), with its `more`
+/// as `next_cursor` when it has one (a page of a longer search) — stashed in
 /// a real handoff cache, the planner seeing its placeholder, when the call
 /// also says `"stash": true`; a call with `"purge": true` drops the task's
 /// stash, as a suspend does; a read of `{"id": "bad"}` fails, a read of any
@@ -96,7 +97,10 @@ impl StepDispatcher for Tools {
             self.handoff.purge_task(task_id);
             StepOutcome::Ok(json!({"result": "purged"}))
         } else if let Some(hits) = step.parameters.get("hits") {
-            let result = json!({"results": hits});
+            let mut result = json!({"results": hits});
+            if let Some(cursor) = step.parameters.get("more") {
+                result["next_cursor"] = cursor.clone();
+            }
             match step.parameters.get("stash") == Some(&json!(true)) {
                 true => StepOutcome::Ok(self.handoff.stash_if_oversized(task_id, &result, 0).expect("cap 0").placeholder),
                 false => StepOutcome::Ok(result),

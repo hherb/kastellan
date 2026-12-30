@@ -5,6 +5,7 @@ use kastellan_db::scrapbook::{self, RowKind};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
+use super::super::next_page::next_page;
 use super::super::params::{check_read, parse_params, Over, SiftParams};
 use super::super::template::items_at;
 use super::super::answer::row_class;
@@ -16,11 +17,13 @@ use crate::scheduler::inner_loop::{StepDispatcher, StepOutcome, TaskContext};
 use crate::scheduler::notebook::reply::CallSpec;
 
 /// The list a sift goes through: the items, the tool whose output they are
-/// (it selects the screen's profile), and their class.
+/// (it selects the screen's profile), their class, and the call for the page
+/// after them when they are one page of a longer result.
 pub(super) struct OverList {
     pub items: Vec<Value>,
     pub tool: String,
     pub class: DataClass,
+    pub next_page: Option<Value>,
 }
 
 /// Step 1: everything that refuses a sift before anything runs.
@@ -113,7 +116,12 @@ under a new id, call it, and sift `over` that id"
                 None => None,
             };
             let result = stashed.as_ref().unwrap_or(result);
-            Ok(OverList { items: items_at(result, p.items.as_deref())?, tool: step.tool.clone(), class: step.classification })
+            Ok(OverList {
+                items: items_at(result, p.items.as_deref())?,
+                tool: step.tool.clone(),
+                class: step.classification,
+                next_page: next_page(result, step),
+            })
         }
         Over::Scrapbook(r) => {
             if !may_read(ctx, *r) {
@@ -126,7 +134,7 @@ under a new id, call it, and sift `over` that id"
             let kept: Vec<&scrapbook::Row> = rows.iter().filter(|row| row.kind == RowKind::Kept).collect();
             let class = kept.iter().map(|row| row_class(row)).fold(ctx.classification_floor, DataClass::max);
             let items = kept.iter().map(|row| json!({"fields": row.fields, "source": row.source})).collect();
-            Ok(OverList { items, tool: SIFT_TOOL.into(), class })
+            Ok(OverList { items, tool: SIFT_TOOL.into(), class, next_page: None })
         }
     }
 }

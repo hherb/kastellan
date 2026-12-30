@@ -15,6 +15,7 @@
 //! * [`answer`] — an answer's `table`: the scrapbook rows it names, rendered.
 //! * [`run`] — a sift in the notebook loop: one reviewed plan of reads, a
 //!   sorter call per group of items, the scrapbook rows.
+//! * [`next_page`] — the call for the page after the one a sift went over.
 //! * [`summary`] — the summary the planner sees, and why a sift stopped.
 //! * [`chain`] — a sift that goes on where an earlier one stopped, and the
 //!   whole chain an answer's table shows.
@@ -26,6 +27,7 @@ pub mod config;
 pub(crate) mod params;
 pub mod router_sorter;
 pub(crate) mod item_views;
+mod next_page;
 pub(crate) mod reads;
 pub(crate) mod run;
 pub mod sorter;

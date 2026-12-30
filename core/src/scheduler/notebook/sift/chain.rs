@@ -10,9 +10,10 @@
 use serde_json::{json, Value};
 
 use super::is_sift_plan;
-use super::params::{parse_params, Over, SiftParams};
+use super::params::{parse_params, Over, ScrapRef, SiftParams};
 use super::SIFT_TOOL;
 use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
+use crate::scheduler::notebook::repeat::call_key;
 use crate::scheduler::notebook::reply::notebook_step_of;
 
 /// This run's sifts, newest first: each one's index in `plans`, its call's
@@ -29,9 +30,44 @@ pub(crate) fn summary_of<'a>(plans: &'a [PlanRecord], name: &str) -> Option<&'a 
     sifts(plans).find(|(_, _, s)| s["scrapbook"] == name).map(|(_, _, s)| s)
 }
 
-/// The parameters, as parsed, of this run's sift `name`, if it ran in this run.
-pub(crate) fn params_of(plans: &[PlanRecord], name: &str) -> Option<SiftParams> {
-    sifts(plans).find(|(_, _, s)| s["scrapbook"] == name).and_then(|(_, p, _)| parse_params(p).ok())
+/// Where this run's sift `name` began in its list, and that list's key
+/// ([`SiftParams::list_key`]); `None` if it did not run in this run, or its
+/// parameters do not parse.
+pub(crate) fn span_of(plans: &[PlanRecord], name: &str) -> Option<(usize, String)> {
+    let (at, params, _) = sifts(plans).find(|(_, _, s)| s["scrapbook"] == name)?;
+    let p = parse_params(params).ok()?;
+    let nth = match p.over {
+        Over::Step(n) => nth_list(&plans[..at], n),
+        Over::Scrapbook(_) => 1,
+    };
+    Some((p.from, p.list_key(ScrapRef::parse(name).ok()?.task_id, nth)))
+}
+
+/// Which of step `n`'s lists is its newest in `plans`, from 1, in the order
+/// their calls were first made. A call made again (its stash was gone, #964)
+/// fetched the same list, not another. 1 when the step has no list.
+fn nth_list(plans: &[PlanRecord], n: u32) -> usize {
+    let mut calls = Vec::new();
+    let mut newest = 1;
+    for step in plans.iter().filter(|rec| is_list_of(rec, n)).filter_map(|rec| rec.plan.steps.last()) {
+        let call = call_key(step);
+        newest = 1 + calls.iter().position(|c| *c == call).unwrap_or_else(|| {
+            calls.push(call);
+            calls.len() - 1
+        });
+    }
+    newest
+}
+
+/// Does a sift with these parameters, made now, go through the list it would
+/// have gone through as record `earlier` of `plans`? `over: {"step": n}` is
+/// step `n`'s *newest* result, so not once step `n` succeeded again after
+/// that record. A scrapbook's rows are written once: always the same.
+pub(crate) fn same_list(plans: &[PlanRecord], over: &Over, earlier: usize) -> bool {
+    match over {
+        Over::Step(n) => list_index(plans, *n).is_some_and(|list| list < earlier),
+        Over::Scrapbook(_) => true,
+    }
 }
 
 /// The index in `plans` of the record whose result is notebook step `n`'s
@@ -39,11 +75,14 @@ pub(crate) fn params_of(plans: &[PlanRecord], name: &str) -> Option<SiftParams> 
 /// for that step that is not a sift's and whose every step succeeded (a plan
 /// stops at its first error, so a last `Ok` means all did).
 pub(crate) fn list_index(plans: &[PlanRecord], n: u32) -> Option<usize> {
-    plans.iter().rposition(|rec| {
-        notebook_step_of(&rec.plan) == Some(n)
-            && !is_sift_plan(&rec.plan)
-            && matches!(rec.outcomes().last(), Some(StepOutcome::Ok(_)))
-    })
+    plans.iter().rposition(|rec| is_list_of(rec, n))
+}
+
+/// Is `rec` a call whose result was notebook step `n`'s list ([`list_index`])?
+fn is_list_of(rec: &PlanRecord, n: u32) -> bool {
+    notebook_step_of(&rec.plan) == Some(n)
+        && !is_sift_plan(&rec.plan)
+        && matches!(rec.outcomes().last(), Some(StepOutcome::Ok(_)))
 }
 
 /// A notebook call (not a sift) that review blocked or the loop rejected as
@@ -80,21 +119,16 @@ pub(crate) fn failed_since(plans: &[PlanRecord], refused: &[RefusedCall], n: u32
 /// goes over. Anything else — a new criterion, another list, a sift back
 /// over items already seen — is a sift of its own.
 ///
-/// "The same list" (#959): `over: {"step": n}` is step n's *newest* result,
-/// so if step n succeeded again after the earlier sift ran, this sift goes
-/// over that new list and linking it would join rows of two lists in one
-/// table. A scrapbook's rows are written once, so it is always the same list.
+/// "The same list" (#959) is [`same_list`]: if step n succeeded again after
+/// the earlier sift ran, this sift goes over that new list and linking it
+/// would join rows of two lists in one chain.
 pub(crate) fn continued(plans: &[PlanRecord], params: &Value, from: usize) -> Option<String> {
     if from == 0 {
         return None;
     }
     let mine = but_from(params)?;
-    let same_list = |sift: usize| match &mine.over {
-        Over::Step(n) => list_index(plans, *n).is_some_and(|list| list < sift),
-        Over::Scrapbook(_) => true,
-    };
     let (_, _, prev) = sifts(plans).find(|(i, p, s)| {
-        s["next_from"].as_u64() == Some(from as u64) && but_from(p).as_ref() == Some(&mine) && same_list(*i)
+        s["next_from"].as_u64() == Some(from as u64) && but_from(p).as_ref() == Some(&mine) && same_list(plans, &mine.over, *i)
     })?;
     prev["scrapbook"].as_str().map(String::from)
 }
@@ -274,6 +308,26 @@ pub(crate) mod tests {
         plans.push(sift_record(over_sb(0), json!({"scrapbook": "sb:9:5", "next_from": 30})));
         plans.push(search_record(1, StepOutcome::Ok(json!([]))));
         assert_eq!(continued(&plans, &over_sb(30), 30).as_deref(), Some("sb:9:5"), "a scrapbook's rows never change");
+    }
+
+    /// A step that fetches one page of a search after another holds a list for
+    /// each, so the sifts over them, whose parameters are the same, looked at
+    /// two lists: a table joining them counts both pages. A page fetched again
+    /// (its stash was gone, #964) is the list it was.
+    #[test]
+    fn each_page_a_step_fetched_is_a_list_of_its_own() {
+        let page = |cursor: &str| {
+            let rationale = format!("{NOTEBOOK_STEP_RATIONALE}1");
+            record("mail", rationale, json!({"q": "invoices", "cursor": cursor}), vec![StepOutcome::Ok(json!([]))])
+        };
+        let sift = |n: u32| sift_record(params(0, "an invoice"), json!({"scrapbook": format!("sb:9:{n}")}));
+        let plans = [page("a"), sift(2), sift(3), page("b"), sift(5), page("a"), sift(7)];
+        let list = |n: u32| span_of(&plans, &format!("sb:9:{n}")).expect("it ran").1;
+        assert_eq!(list(2), "9:step 1:");
+        assert_eq!(list(3), list(2), "two sifts over one page");
+        assert_eq!(list(5), "9:step 1 list 2:");
+        assert_eq!(list(7), list(2), "page a again");
+        assert_eq!(span_of(&plans, "sb:9:4"), None, "no such sift");
     }
 
     /// #956: a sift `over` step 1 goes through step 1's newest *success*; when

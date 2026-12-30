@@ -218,11 +218,13 @@ fn two_earlier_sifts_over_one_list_count_it_once() {
     assert_eq!(coverage(&[entry(2, None), entry(3, None)]), (60, 100), "records stored without the key");
 }
 
-/// Issue 1058: this run's link keys its list from its parameters and its
-/// own task, so it groups with an earlier turn's record of the same list.
+/// Issue 1058: this run's link takes its list's key from this run's plans, so
+/// it groups with an earlier turn's record of the same list.
 #[test]
-fn this_runs_link_keys_its_list_from_its_parameters() {
-    let p = super::super::params::parse_params(&serde_json::json!({"over": {"step": 1}, "items": "hits", "keep_if": "x", "fields": ["a"]})).unwrap();
-    let link = Link::of("sb:5:6".into(), None, Some(p), 0);
-    assert_eq!(link.list.as_deref(), Some("5:step 1:hits"));
+fn this_runs_link_keys_its_list_from_its_plans() {
+    use super::super::chain::{span_of, tests::sift_record};
+    let params = serde_json::json!({"over": {"step": 1}, "items": "hits", "keep_if": "x", "fields": ["a"], "from": 30});
+    let plans = [sift_record(params, serde_json::json!({"scrapbook": "sb:5:6"}))];
+    let link = Link::of("sb:5:6".into(), None, span_of(&plans, "sb:5:6"), 0);
+    assert_eq!((link.from, link.list.as_deref()), (30, Some("5:step 1:hits")));
 }

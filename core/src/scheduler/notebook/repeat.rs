@@ -11,7 +11,9 @@
 //!
 //! "Identical" is the same tool, method and parameters with every scalar
 //! read as text, because the model writes a message id as `"38996"` one turn
-//! and `38996` the next. A new page (`offset`) is a different call.
+//! and `38996` the next. A new page (`offset`) is a different call. So is a
+//! sift `over` a step that has fetched a new list since: its parameters are
+//! the same words, but they name the step's newest result.
 //!
 //! A call whose result was handoff-stashed and is no longer held (purged at
 //! a suspend, or evicted) is not a repeat: its result is gone, so making it
@@ -25,6 +27,7 @@ use serde_json::Value;
 use crate::cassandra::types::{InvokeDirective, PlannedStep};
 use crate::handoff::{self, HandoffRef};
 use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
+use crate::scheduler::notebook::sift::{chain::same_list, params::parse_params, SIFT_READS_DECISION, SIFT_TOOL};
 
 /// The block reason shown to the model for a repeated call: a result
 /// stashed whole is named, since the model saw only its placeholder.
@@ -55,12 +58,17 @@ pub(crate) enum Made {
 /// means the call may be made. Pure.
 pub(crate) fn already_made(plans: &[PlanRecord], step: &PlannedStep, held: impl Fn(&HandoffRef) -> bool) -> Option<Made> {
     let key = call_key(step);
+    // The list a sift goes over, if `step` is one that parses.
+    let over = (step.tool == SIFT_TOOL).then(|| parse_params(&step.parameters).ok()).flatten().map(|p| p.over);
     // A sift's reads reached the planner only as the sift's counts, so they
-    // do not count: reading one of those items is a first read.
+    // do not count: reading one of those items is a first read. Nor does a
+    // sift made before its step fetched a new list, the next page of a search.
     plans
         .iter()
-        .filter(|r| !r.plan.decision.starts_with(crate::scheduler::notebook::sift::SIFT_READS_DECISION))
-        .flat_map(|r| r.plan.steps.iter().zip(r.outcomes()))
+        .enumerate()
+        .filter(|(_, r)| !r.plan.decision.starts_with(SIFT_READS_DECISION))
+        .filter(|(i, _)| over.as_ref().map_or(true, |o| same_list(plans, o, *i)))
+        .flat_map(|(_, r)| r.plan.steps.iter().zip(r.outcomes()))
         .find_map(|(s, o)| match o {
             StepOutcome::Ok(v) if call_key(s) == key => match handoff::placeholder_ref(v) {
                 None => Some(Made::Shown),
@@ -96,7 +104,8 @@ pub(crate) fn already_invoked(plans: &[PlanRecord], d: &InvokeDirective, held: i
     })
 }
 
-fn call_key(step: &PlannedStep) -> (String, String, Value) {
+/// What makes two calls the same one: the tool, the method and the parameters as text.
+pub(crate) fn call_key(step: &PlannedStep) -> (String, String, Value) {
     (step.tool.clone(), step.method.clone(), textual(&step.parameters))
 }
 
@@ -227,6 +236,27 @@ mod tests {
         let mut r = record(read.clone(), true);
         r.plan.decision = format!("{}an invoice", crate::scheduler::notebook::sift::SIFT_READS_DECISION);
         assert!(!made(&[r], &read));
+    }
+
+    /// `over: {"step": 1}` names step 1's newest result, so once step 1 has
+    /// fetched the next page, the same sift goes over another list: kept as a
+    /// repeat, the planner could not sift the second page of a search. The
+    /// same sift over the same page is still a repeat.
+    #[test]
+    fn a_sift_over_a_steps_new_page_is_not_a_repeat() {
+        use crate::scheduler::notebook::sift::chain::tests::{params, search_record, sift_record};
+        let mut plans = vec![
+            search_record(1, StepOutcome::Ok(json!([]))),
+            sift_record(params(0, "an invoice"), json!({"scrapbook": "sb:9:2"})),
+        ];
+        let again = plans[1].plan.steps[0].clone();
+        assert!(made(&plans, &again), "the same page");
+        plans.push(search_record(2, StepOutcome::Ok(json!([]))));
+        assert!(made(&plans, &again), "another step's list changes nothing");
+        plans.push(search_record(1, StepOutcome::Ok(json!([]))));
+        assert!(!made(&plans, &again), "step 1's next page");
+        plans.push(sift_record(params(0, "an invoice"), json!({"scrapbook": "sb:9:5"})));
+        assert!(made(&plans, &again), "which has now been sifted");
     }
 
     /// #964: a stashed result the planner saw only as its placeholder is a

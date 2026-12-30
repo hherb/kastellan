@@ -233,7 +233,8 @@ while a timeout may.
 
 For a **"find all / list / which"** question, do not open the candidates one
 per turn. Search broadly first — every alternative joined with `OR`, a
-generous date range, `limit` up to 200 — and accept false positives. Then one
+generous date range, `limit` up to 200 — and accept false positives. A search
+returns **one page** of its hits, not all of them: see `next_page` below. Then one
 `sift` call goes through every hit, reads each one if you ask, and keeps only
 the items that match, with the facts you name, in the task's **scrapbook**:
 
@@ -313,9 +314,20 @@ every item had a read and every read failed, so nothing was sorted —
 (when present) counts list elements a `{name.*.path}` read skipped because
 `path` named nothing in them: fix the path if they matter. When
 `sample_withheld` is true the safety screen withheld the `rows`,
-`criterion`, `fields` and `unread_why`; the ref and the counts still hold.
+`criterion`, `fields`, `unread_why` and the call in `next_page`; the ref and
+the counts still hold.
 If the `rows` show that the criterion did not work, sift again with a better
 `keep_if`.
+`next_page` (when present) means that the list was **one page of a longer
+search**, whose other hits nobody has looked at: `remaining: 0` counts this
+page only. It is the call for the next page. For a question about **all**
+items (a list, a total, "which are unpaid"), do not answer yet. When this page
+kept items, make that call exactly as `next_page` gives it, for the same step,
+and `sift` its result with the same `keep_if`; go on until no `next_page`
+comes back. When this page kept nothing or almost nothing, do not go on
+through its pages: search again more narrowly (`filters.attachment_name`, a
+date range, a more telling word) and sift that. If the time runs out first,
+say in your answer that the search was not gone through to its end.
 A sift `from` the last one's `next_from`, with the same parameters
 otherwise, goes on with it: its result says `continues`, and naming the last
 sift's scrapbook shows the whole chain, in this task or a later one. Its

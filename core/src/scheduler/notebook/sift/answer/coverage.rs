@@ -3,7 +3,6 @@
 //! ([`coverage`]), and a line for each question that stopped part way
 //! ([`stop_lines`]). Split out of `answer.rs`. Pure.
 
-use super::super::params::{ScrapRef, SiftParams};
 
 /// An included scrapbook: the list it went over, the span of it it looked
 /// at, and what it left.
@@ -12,7 +11,7 @@ pub(super) struct Link {
     pub(super) name: String,
     /// The link it continues, if it is a chain's later link.
     pub(super) continues: Option<String>,
-    /// Its list's key ([`SiftParams::list_key`]): sifts with the same went
+    /// Its list's key ([`SiftParams::list_key`](super::super::params::SiftParams::list_key)): sifts with the same went
     /// through one list. `None` for an earlier turn's ref whose record has
     /// none (stored before issue 1058, or its parameters did not parse): a
     /// list of its own.
@@ -24,14 +23,14 @@ pub(super) struct Link {
 
 impl Link {
     /// From `facts` (this run's summary, else an earlier turn's record, #956)
-    /// and the parameters this run has. A record stored before its counts
+    /// and `span`, where this run's sift began and its list's key
+    /// ([`super::super::chain::span_of`]). A record stored before its counts
     /// has only rows: "looked at" is kept plus withheld, a lower bound.
-    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, params: Option<SiftParams>, rows: usize) -> Self {
+    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, span: Option<(usize, String)>, rows: usize) -> Self {
         let n = |k: &str| facts.and_then(|s| s[k].as_u64()).map(|v| v as usize);
-        let from = params.as_ref().map_or_else(|| n("from").unwrap_or(0), |p| p.from);
-        let list = match params {
-            Some(p) => ScrapRef::parse(&name).ok().map(|r| p.list_key(r.task_id)),
-            None => facts.and_then(|s| s["list"].as_str()).map(String::from),
+        let (from, list) = match span {
+            Some((from, list)) => (from, Some(list)),
+            None => (n("from").unwrap_or(0), facts.and_then(|s| s["list"].as_str()).map(String::from)),
         };
         Link {
             name,
@@ -50,8 +49,8 @@ impl Link {
 /// links are adjacent spans of one list, so they add up; a link left out
 /// (the table's cap, an unreadable one) leaves its span unread. Pure.
 ///
-/// "One list" is one [`SiftParams::list_key`]; see its shortcut for a step
-/// re-run between two sifts (#959). A sift's
+/// "One list" is one [`Link::list`]: two pages of one search, fetched by one
+/// step, are two. A sift's
 /// unread span that another covered is not counted here: [`stop_lines`]
 /// names it (issue 1026).
 pub(super) fn coverage(links: &[Link]) -> (usize, usize) {

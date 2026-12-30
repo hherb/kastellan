@@ -139,8 +139,9 @@ fn read_takes_one_read_or_a_list_of_them() {
 #[test]
 fn a_list_key_names_the_task_only_for_a_step() {
     let p = |over: Value| parse_params(&json!({"over": over, "items": "hits", "keep_if": "x", "fields": ["a"]})).unwrap();
-    assert_eq!(p(json!({"step": 2})).list_key(7), "7:step 2:hits");
-    assert_eq!(p(json!({"scrapbook": "sb:301:1"})).list_key(7), "sb:301:1", "`items` is not read over a scrapbook");
+    assert_eq!(p(json!({"step": 2})).list_key(7, 1), "7:step 2:hits");
+    assert_eq!(p(json!({"step": 2})).list_key(7, 3), "7:step 2 list 3:hits", "the third list the step fetched");
+    assert_eq!(p(json!({"scrapbook": "sb:301:1"})).list_key(7, 1), "sb:301:1", "`items` is not read over a scrapbook");
     let bare = parse_params(&json!({"over": {"step": 2}, "keep_if": "x", "fields": ["a"]})).unwrap();
-    assert_eq!(bare.list_key(7), "7:step 2:", "no `items`: the result itself");
+    assert_eq!(bare.list_key(7, 1), "7:step 2:", "no `items`: the result itself");
 }

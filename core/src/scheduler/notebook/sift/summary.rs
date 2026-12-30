@@ -79,13 +79,22 @@ pub(crate) struct Reads {
     pub unread_why: Option<String>,
 }
 
+/// What a sift did not look at: the items of its list past the ones it took,
+/// and, when the list was one page of a longer result, the call that fetches
+/// the page after it ([`super::next_page`]).
+pub(crate) struct Left {
+    pub remaining: usize,
+    pub next_page: Option<Value>,
+}
+
 /// What the planner is shown (K9): the ref, the criterion, the counts — with
 /// `distinct`, the kept rows a table shows ([`distinct_kept`]) — and the kept
 /// rows themselves (`rows`: each one's `fields` and `source`, in the order
 /// they were kept), so that it can add them up, compare them or take some
 /// out. At most [`ROWS_SHOWN`] are shown; `rows_not_shown` counts the kept
 /// rows past those and is absent when every one is shown. A withheld row
-/// has no fields to show: it is counted in `withheld` only.
+/// has no fields to show: it is counted in `withheld` only. `next_page` is
+/// the call for the page after this list, once no item of it is left.
 ///
 /// The rows' values are model-written from tool output, so each is screened
 /// (shown as [`WITHHELD_MARKER`] if blocked), and if the whole summary would
@@ -100,9 +109,10 @@ pub(crate) fn summary(
     c: &Counts,
     reads: &Reads,
     rows: &[NewRow],
-    remaining: usize,
+    left: Left,
     stopped: Option<Stop>,
 ) -> (Value, Vec<SinkBlock>) {
+    let Left { remaining, next_page } = left;
     let mut blocks = Vec::new();
     let kept = || rows.iter().filter(|r| r.kind == RowKind::Kept);
     let shown: Vec<Value> = kept()
@@ -122,6 +132,9 @@ pub(crate) fn summary(
     }
     if remaining > 0 {
         s["next_from"] = json!(p.from + c.looked_at);
+    } else if let Some(call) = next_page {
+        // Only at the page's end: before it, the way on is `next_from`.
+        s["next_page"] = call;
     }
     if reads.per_read.len() > 1 {
         s["items_per_read"] = json!(reads.per_read);
@@ -149,6 +162,11 @@ pub(crate) fn summary(
             // that some were shown.
             for k in ["rows", "rows_not_shown", "criterion", "fields", "unread_why"] {
                 o.remove(k);
+            }
+            // The call holds the tool's cursor, so it goes too; that there is
+            // a next page stays, or the counts read as the whole search's.
+            if let Some(call) = o.get_mut("next_page") {
+                *call = json!(WITHHELD_MARKER);
             }
         }
         s["sample_withheld"] = json!(true);

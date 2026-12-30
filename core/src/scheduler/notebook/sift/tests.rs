@@ -25,6 +25,8 @@ mod unread_reply_findings;
 use unread_reply_findings::*;
 mod group_findings;
 use group_findings::*;
+mod page_findings;
+use page_findings::*;
 
 fn search(step: u32, hits: Value) -> Value {
     json!({"step": step, "tool": "mail", "method": "mail.search", "parameters": {"hits": hits},
@@ -176,4 +178,5 @@ async fn the_sift_loop_legs() {
     a_failed_group_call_is_followed_by_one_call_per_item(&pool).await;
     an_item_decided_past_the_one_that_failed_is_not_counted(&pool).await;
     no_item_of_a_group_is_asked_alone_past_the_deadline(&pool).await;
+    a_sift_at_the_end_of_a_page_names_the_next_one(&pool).await;
 }
