@@ -407,3 +407,18 @@ fn search_advertises_the_from_me_filter_and_that_it_is_a_boolean() {
     assert!(filters.contains("true or false, not a string"), "localmail refuses a string: {filters:?}");
     assert!(d.summary.contains("filters.from_me: false"), "must say when to use it: {:?}", d.summary);
 }
+
+/// localmail has the `not_` filters since `api_minor` 10, and the doc is the
+/// only place the planner can learn that they exist, what one takes, and what
+/// it can cost: leaving out `noreply` also leaves out real invoices.
+#[test]
+fn search_advertises_every_filter_that_leaves_mail_out() {
+    let docs = MailManifest.tool_docs();
+    let d = docs.iter().find(|d| d.method == "mail.search").expect("mail.search");
+    let filters = d.params.iter().find(|p| p.name == "filters").expect("filters").description;
+    for name in ["not_from,", "not_to,", "not_subject,", "not_attachment_name,", "not_lang."] {
+        assert!(filters.contains(name), "must list {name}: {filters:?}");
+    }
+    assert!(filters.contains("one text or a list"), "must say what one takes: {filters:?}");
+    assert!(filters.contains("real invoices also come from noreply"), "must say what one can cost: {filters:?}");
+}

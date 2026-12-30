@@ -23,9 +23,11 @@
 /// The `api_major` this worker speaks. A different major is a different API.
 pub const API_MAJOR: u64 = 1;
 
-/// The oldest `api_minor` this worker works against — 9, localmail's
-/// `from_me` on every message and `filters.from_me` (hherb/localmail#493).
-/// 6 was the `date_local` hit field and `filters.attachment_name`
+/// The oldest `api_minor` this worker works against — 10, localmail's filters
+/// that leave mail out (`filters.not_from` and the like, hherb/localmail#498),
+/// which `mail.search`'s tool doc offers and an older server refuses with a 400.
+/// 9 was `from_me` on every message and `filters.from_me`
+/// (hherb/localmail#493), 6 the `date_local` hit field and `filters.attachment_name`
 /// (hherb/localmail#428), 5 the `attachments` hit field and searchable
 /// attachment names (hherb/localmail#427). [`HIT_FIELDS`] names all three
 /// fields, and localmail refuses an unknown `fields` name with a 400, so an
@@ -34,7 +36,7 @@ pub const API_MAJOR: u64 = 1;
 /// hherb/localmail#420, #922); 3 was slice E's `fields` / `snippet_chars`.
 /// Compared with `>=`, the way localmail's own clients pin it, so a later
 /// additive bump is fine.
-pub const MIN_API_MINOR: u64 = 9;
+pub const MIN_API_MINOR: u64 = 10;
 
 /// The keys each `mail.search` hit is projected to — localmail's `fields`
 /// (slice E, `api_minor` 3), sent on every search (#760).

@@ -155,10 +155,15 @@ impl WorkerManifest for MailManifest {
                     ToolParam {
                         name: "filters",
                         description: "object: date_from, date_to, from, to, subject, has_attachment, \
-                                      attachment_name, from_me, account_ids, folder_ids, lang. \
+                                      attachment_name, from_me, account_ids, folder_ids, lang, not_from, \
+                                      not_to, not_subject, not_attachment_name, not_lang. \
                                       from_me: false leaves out the mail known to be sent by the user, \
                                       from_me: true finds only that (true or false, not a \
-                                      string). To find the \
+                                      string). A not_ filter leaves mail out: one text or a \
+                                      list, each any part of the value (not_from: ['newsletter', \
+                                      'noreply@shop.example']; not_lang: a two-letter code). Use \
+                                      one when newsletters crowd out the mail you want, but many \
+                                      real invoices also come from noreply addresses. To find the \
                                       mail that carries a named file, use attachment_name: any part \
                                       of the file name ('Quote 0712' finds 'Builder Quote \
                                       230712.pdf'). It matches exactly, where a query ranks other \

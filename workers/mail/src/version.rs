@@ -2,7 +2,7 @@
 //!
 //! localmail numbers its `/v1` additions with `api_minor` (served by the
 //! unauthenticated `GET /v1/version`), and this worker depends on these
-//! (#760, #922, #947, hherb/localmail#493):
+//! (#760, #922, #947, hherb/localmail#493, hherb/localmail#498):
 //!
 //! | `api_minor` | what it added | what uses it here |
 //! | --- | --- | --- |
@@ -13,6 +13,7 @@
 //! | 5 | the `attachments` hit field; attachment names keyword-searchable | `mail.search` |
 //! | 6 | the `date_local` hit field; `filters.attachment_name` | `mail.search` |
 //! | 9 | `from_me` on every message; `filters.from_me` | `mail.search`, `mail.list_messages`, `mail.get_message` |
+//! | 10 | filters that leave mail out: `not_from`, `not_to`, `not_subject`, `not_attachment_name`, `not_lang` | `mail.search` |
 //!
 //! One minimum covers them all (a later minor includes every earlier one).
 //!
@@ -25,7 +26,7 @@
 //! signal localmail itself designed for this (`serve/routes/version.py`).
 //!
 //! There is deliberately **no fallback** to the pre-slice routes: one code path
-//! per tool. The DGX serves `api_minor` 9 (measured 2026-12-30); the Mac's
+//! per tool. The DGX serves `api_minor` 10 (measured 2026-12-30); the Mac's
 //! localmail must be upgraded before this worker can read messages there.
 //! A server that is too old gets a refusal naming the upgrade.
 //!
@@ -96,7 +97,7 @@ mod tests {
     #[test]
     fn refuses_an_older_minor_and_names_both_versions_and_the_repair() {
         let e = version_error(&v(json!(1), json!(2))).expect("1.2 is too old");
-        assert!(e.contains("1.2") && e.contains("1.9"), "{e}");
+        assert!(e.contains("1.2") && e.contains("1.10"), "{e}");
         assert!(e.contains("upgrade"), "must name the repair: {e}");
     }
 
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn refuses_a_1_3_server_without_the_query_syntax() {
         let e = version_error(&v(json!(1), json!(3))).expect("1.3 is too old");
-        assert!(e.contains("1.3") && e.contains("1.9"), "{e}");
+        assert!(e.contains("1.3") && e.contains("1.10"), "{e}");
     }
 
     /// #947: 1.5 can return attachment names on hits but has neither
@@ -117,7 +118,7 @@ mod tests {
     #[test]
     fn refuses_a_1_5_server_without_date_local() {
         let e = version_error(&v(json!(1), json!(5))).expect("1.5 is too old");
-        assert!(e.contains("1.5") && e.contains("1.9"), "{e}");
+        assert!(e.contains("1.5") && e.contains("1.10"), "{e}");
     }
 
     /// 1.8 has every route and filter but `from_me`, so its hits would say
@@ -125,7 +126,15 @@ mod tests {
     #[test]
     fn refuses_a_1_8_server_without_from_me() {
         let e = version_error(&v(json!(1), json!(8))).expect("1.8 is too old");
-        assert!(e.contains("1.8") && e.contains("1.9"), "{e}");
+        assert!(e.contains("1.8") && e.contains("1.10"), "{e}");
+    }
+
+    /// 1.9 refuses `filters.not_from`, which the tool doc offers the planner.
+    /// Two digits against one: compared as text, "9" would pass "10".
+    #[test]
+    fn refuses_a_1_9_server_without_the_exclusions() {
+        let e = version_error(&v(json!(1), json!(9))).expect("1.9 is too old");
+        assert!(e.contains("found 1.9") && e.contains("1.10"), "{e}");
     }
 
     #[test]
