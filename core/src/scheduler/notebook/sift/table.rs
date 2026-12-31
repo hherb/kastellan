@@ -391,7 +391,7 @@ fn note(c: &Counts, merged: usize, cut: Option<(usize, usize)>, order: Option<(&
         parts.push(format!("{} not yet looked at", c.remaining));
     }
     if c.more_pages {
-        parts.push("the search has further pages that were not looked at".into());
+        parts.push("the search has further pages that were not gone through".into());
     }
     if merged > 0 {
         parts.push(format!("{merged} duplicate{} shown once", if merged == 1 { "" } else { "s" }));

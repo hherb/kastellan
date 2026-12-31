@@ -126,13 +126,15 @@ pub(crate) async fn run_sift(
     // What every early `sift.finished` row starts with.
     let head = json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(), "over_older": over_older});
     let class = call.classification.max(ctx.classification_floor).max(over.class);
+    // It begins inside a page, which is asked about whole.
+    let kept_before = if p.from > over.first { super::chain::kept_before(&ctx.plans, &call.parameters, p.from) } else { 0 };
     let mut page = over.page;
     page.items.drain(..p.from - over.first);
     let page = Ready::new(page, &p, &cfg, ctx);
     audit(r.pool, ACTION_SIFT_STARTED, started_payload(ctx, &scrap, &p, page.items.len(), page.batch.reads.len(), !page.reads_run, meta)).await;
 
-    let going = Going { run: &r, call, params: &p, sorter, cfg: &cfg, tool: &over.tool, class, meta, started };
-    let Through { sorted, reads, done, remaining, next, pages_stopped, fetch_error, ended } = going.through(ctx, st, page, over.seen).await;
+    let going = Going { run: &r, call, params: &p, sorter, cfg: &cfg, tool: &over.tool, class, kept_before, meta, started };
+    let Through { sorted, reads, done, class, remaining, next, pages_stopped, fetch_error, ended } = going.through(ctx, st, page, over.seen).await;
     let Sorted {
         counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error,
         undecided_reasons, failure, ..

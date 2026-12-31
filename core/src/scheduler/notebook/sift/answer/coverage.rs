@@ -107,27 +107,42 @@ fn list_coverage(group: &[&Link]) -> (usize, usize) {
 /// search. For each list its furthest link says it: one that stopped earlier
 /// left pages that the later one went through. Pure.
 pub(super) fn pages_left(links: &[Link]) -> bool {
-    let end = |l: &Link| (l.from + l.looked_at + l.remaining, l.from + l.looked_at);
     links.iter().any(|l| {
         l.more_pages
             && match &l.list {
-                Some(k) => links.iter().filter(|o| o.list.as_ref() == Some(k)).all(|o| end(o) <= end(l)),
+                Some(_) => is_furthest(l, links),
                 None => !links.iter().any(|o| o.continues.as_ref() == Some(&l.name)),
             }
     })
 }
 
+/// Did no other sift of `l`'s list get further than `l` did? Pure.
+fn is_furthest(l: &Link, links: &[Link]) -> bool {
+    let end = |l: &Link| (l.from + l.looked_at + l.remaining, l.from + l.looked_at);
+    links.iter().filter(|o| o.list == l.list).all(|o| end(o) <= end(l))
+}
+
 /// Issue 1026 (d): when a table joins more than one question (sifts no
 /// later included link continues), a line for each that stopped with items
 /// unread — the note's "not yet looked at" is per list, so another question
-/// covering those items hides that this one never judged them. Pure.
+/// covering those items hides that this one never judged them. So does one
+/// that went on to pages of the search this one did not ([`pages_left`] is
+/// per list too). Pure.
 pub(super) fn stop_lines(links: &[Link]) -> Vec<String> {
     let last: Vec<&Link> = links.iter().filter(|l| !links.iter().any(|o| o.continues.as_ref() == Some(&l.name))).collect();
     if last.len() < 2 {
         return Vec::new();
     }
     last.iter()
-        .filter(|l| l.remaining > 0)
-        .map(|l| format!("(sift {} stopped after {} of its {} items)", l.name, l.from + l.looked_at, l.from + l.looked_at + l.remaining))
+        .filter_map(|l| {
+            let (name, looked) = (&l.name, l.from + l.looked_at);
+            if l.remaining > 0 {
+                Some(format!("(sift {name} stopped after {looked} of its {} items)", looked + l.remaining))
+            } else if l.more_pages && l.list.is_some() && !is_furthest(l, links) {
+                Some(format!("(sift {name} stopped after {looked} items and did not go through the further pages of its search)"))
+            } else {
+                None
+            }
+        })
         .collect()
 }

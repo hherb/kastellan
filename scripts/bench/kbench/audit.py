@@ -96,7 +96,8 @@ def _count(payload: dict, name: str) -> int:
 def usage(rows: list) -> dict:
     """What a task used beside its planner calls: its sifts, its failed planner calls, pages not there.
 
-    - `sifts`, `sift_items`: how many sifts began, and over how many items in all (`sift.started`).
+    - `sifts`, `sift_items`: how many sifts began, and over how many items in all: those of the
+      first page (`sift.started`) and of the pages it went on to (`page_items` of `sift.finished`).
     - `sift_looked_at`, `sorter_calls`: how many of those items were looked at, and how often the
       sorter asked the model for it (`sift.finished`). The daemon's own count of planner calls leaves
       the sorter's out, so this is the only place they show.
@@ -115,6 +116,8 @@ def usage(rows: list) -> dict:
             found["sifts"] += 1
             found["sift_items"] += _count(payload, "items")
         elif action == "sift.finished":
+            pages = payload.get("page_items")
+            found["sift_items"] += sum(pages[1:]) if isinstance(pages, list) else 0
             found["sift_looked_at"] += _count(payload, "looked_at")
             found["sorter_calls"] += _count(payload, "sorter_calls")
         elif action == "plan.formulate_failed":

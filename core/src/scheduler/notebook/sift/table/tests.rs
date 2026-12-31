@@ -84,7 +84,7 @@ fn the_note_names_only_what_happened() {
     assert!(
         t.ends_with(
             "18 kept of 63 looked at; 1 withheld by the safety screen; 2 could not be read; 3 undecided; \
-             7 not yet looked at; the search has further pages that were not looked at."
+             7 not yet looked at; the search has further pages that were not gone through."
         ),
         "{t}"
     );

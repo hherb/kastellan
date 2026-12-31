@@ -130,6 +130,13 @@ class UsageTest(unittest.TestCase):
         self.assertEqual((found["sifts"], found["sift_items"], found["sift_looked_at"], found["sorter_calls"]),
                          (2, 27, 25, 22))
 
+    def test_the_items_of_the_pages_a_sift_went_on_to_are_counted(self):
+        # `sift.started` knows the first page only; `page_items` holds each page's.
+        rows = [row(1, "sift.started", "scheduler", items=50, reads=50),
+                row(2, "sift.finished", "scheduler", sorter_calls=9, looked_at=120, page_items=[50, 50, 30])]
+        found = usage(rows)
+        self.assertEqual((found["sifts"], found["sift_items"], found["sift_looked_at"]), (1, 130, 120))
+
     def test_a_sift_that_did_not_finish_and_a_count_that_is_no_number_add_nothing(self):
         rows = [row(1, "sift.started", "scheduler", items=20), row(2, "sift.finished", "scheduler", sorter_calls=None),
                 row(3, "sift.finished", "scheduler", sorter_calls=True, looked_at="4")]

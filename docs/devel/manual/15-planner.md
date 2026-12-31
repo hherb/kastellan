@@ -307,7 +307,7 @@ What binds when you change it:
   there are lists with one number a page, `next_page_error` says why a page could
   not be fetched.
 - **A table says when its search goes on**: "the search has further pages that
-  were not looked at" (`answer/coverage.rs` `pages_left`, `chain::pages_left`),
+  were not gone through" (`answer/coverage.rs` `pages_left`, `chain::pages_left`),
   and a turn's record keeps `more_pages` for a follow-up.
 - **Several items share a sorter call** (`sift/batch.rs`, `sift/run/sort_items.rs`):
   a group is `KASTELLAN_SIFT_BATCH` items, or fewer when they are long

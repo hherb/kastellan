@@ -195,4 +195,8 @@ async fn the_sift_loop_legs() {
     a_cancel_between_two_pages_ends_the_task_and_keeps_the_rows(&pool).await;
     an_escalated_page_suspends_the_task(&pool).await;
     a_cursor_that_leads_back_ends_the_pages(&pool).await;
+    the_end_of_a_page_that_kept_something_leads_on(&pool).await;
+    a_page_that_was_read_takes_back_why_none_was(&pool).await;
+    a_page_used_again_keeps_its_class(&pool).await;
+    a_page_begun_at_its_start_is_judged_by_itself(&pool).await;
 }

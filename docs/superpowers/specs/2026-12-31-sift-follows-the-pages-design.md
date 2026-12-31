@@ -30,8 +30,8 @@ which the planner asks for pages; following the pages of a scrapbook.
 
 ## The rules
 
-1. **When a sift goes on.** All of: the page was gone through to its end, it kept at least one item, there is a page
-   after it, no planner step holds that page already, the sift has taken fewer than `KASTELLAN_SIFT_MAX_PAGES`
+1. **When a sift goes on.** All of: the page was gone through to its end, it kept at least one item (a sift that begins inside a page counts
+   what the sifts it continues kept), there is a page after it, no planner step holds that page already, the sift has taken fewer than `KASTELLAN_SIFT_MAX_PAGES`
    pages (default 5, from 1 to 20; 1 is one page, as before), and the time allows it.
 2. **The time.** The pages after the first may take half of the time that was left when the sift started. A page is
    begun only when the longest page so far would still fit in what is left of that half. A page once begun is
@@ -47,9 +47,14 @@ which the planner asks for pages; following the pages of a scrapbook.
    search has pages this sift did not look at). `next_page` stays as it is.
 6. **When something goes wrong on a later page**, the rows kept so far are written. A search that fails or is blocked
    ends the sift at the end of the page before (`pages_stopped`). Reads that are blocked end it at the start of
-   their page (`stopped: "blocked"`, `next_from`). A reviewer's escalation or an operator's cancel ends the turn, as for any plan.
-7. **The note under a table** says "the search has further pages that were not looked at", and a turn's record keeps
-   `more_pages` for each scrapbook (parts 1 and 2 of issue 1157; part 3 stays open).
+   their page (`stopped: "blocked"`, `next_from`). A reviewer's escalation or an operator's cancel ends the turn, as for any plan;
+   the rows are stored, but the sift leaves no summary, so after an approval the planner sifts again from page 1.
+7. **The note under a table** says "the search has further pages that were not gone through", and a turn's record keeps
+   `more_pages` for each scrapbook (parts 1 and 2 of issue 1157; part 3 stays open). A sift of the same question that
+   began the next page speaks for the pages after it. When a table joins two questions over one search, the one that
+   went through fewer of its pages gets a line of its own.
+8. **The class.** A page used again keeps the class of the call that fetched it, and from there on the sift's rows and
+   calls have at least that class.
 
 ## What it changes for security
 

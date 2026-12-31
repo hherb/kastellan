@@ -45,7 +45,7 @@ pub(super) async fn check<'a>(
         check_read(t, cfg)?;
     }
     let over = resolve_over(r.pool, r.dispatcher, ctx, &p).await?;
-    check_from(p.from, over.first + over.page.items.len())?;
+    check_from(p.from, over.first + over.page.items.len(), over.page.next.as_ref())?;
     // Last, so a sift refused for its own parameters costs no write.
     record_turn(r.pool, ctx).await?;
     Ok((p, sorter, over))
@@ -69,14 +69,23 @@ async fn record_turn(pool: &PgPool, ctx: &TaskContext) -> Result<(), String> {
 /// A `from` at or past the end of the list would take no items and report
 /// an empty sift as a success (DGX task 322: a scrapbook of 27 rows sifted
 /// `from` the search's `next_from`, 64). Refuse it, naming the length; an
-/// empty list from 0 is a real empty sift and runs.
-pub(super) fn check_from(from: usize, len: usize) -> Result<(), String> {
-    if from > 0 && from >= len {
-        return Err(format!(
-            "`from` {from} is at or past the end of this list ({len} items): `next_from` counts items of the list it came from"
-        ));
+/// empty list from 0 is a real empty sift and runs. `next`: the page after
+/// those `len` items, if there is one. The list then does not end there, and
+/// `from` may be a `next_from` code gave when that page was still held (its
+/// stash went since, or a step of the planner's fetched it again), so the
+/// refusal says how to get at the page.
+pub(super) fn check_from(from: usize, len: usize, next: Option<&Next>) -> Result<(), String> {
+    if from == 0 || from < len {
+        return Ok(());
     }
-    Ok(())
+    Err(match next {
+        None => format!("`from` {from} is at or past the end of this list ({len} items): `next_from` counts items of the list it came from"),
+        Some(Next::FetchedBy(n)) => format!("this list has {len} items, and the page after them is step {n}'s list: sift `over` step {n}, without `from`"),
+        Some(Next::Call(_)) => format!(
+            "`from` {from} is past the {len} items of this list that are held, and the page after them is not held: \
+sift without `from`, or fetch that page for a step of its own and sift `over` that step"
+        ),
+    })
 }
 
 /// The list `p.over` names. A step's list is the raw result of its last
@@ -142,7 +151,7 @@ under a new id, call it, and sift `over` that id"
             let kept: Vec<&scrapbook::Row> = rows.iter().filter(|row| row.kind == RowKind::Kept).collect();
             let class = kept.iter().map(|row| row_class(row)).fold(ctx.classification_floor, DataClass::max);
             let items = kept.iter().map(|row| json!({"fields": row.fields, "source": row.source})).collect();
-            Ok(OverList { page: ListPage { items, next: None }, first: 0, seen: Vec::new(), tool: SIFT_TOOL.into(), class })
+            Ok(OverList { page: ListPage { items, next: None, class }, first: 0, seen: Vec::new(), tool: SIFT_TOOL.into(), class })
         }
     }
 }

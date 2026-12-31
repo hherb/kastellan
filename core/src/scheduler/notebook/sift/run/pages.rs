@@ -40,12 +40,14 @@ pub(super) struct ListPage {
     pub items: Vec<Value>,
     /// `None`: this is the last page, as far as the tool said.
     pub next: Option<Next>,
+    /// The class of the call that fetched it: a page another sift fetched may
+    /// be of a higher one than this sift declares.
+    pub class: DataClass,
 }
 
 /// The page `result` is, which `step` returned: read back whole when it was
 /// stashed. `Ok(None)`: its stash is gone. An error says that it holds no
-/// list. A next page that is one of `seen` is none: a cursor that leads back
-/// would be followed for ever, its items counted again each time.
+/// list. `seen`: the pages up to and including it ([`next_page`]).
 pub(super) fn open(
     dispatcher: &dyn StepDispatcher,
     ctx: &TaskContext,
@@ -63,9 +65,8 @@ pub(super) fn open(
         None => None,
     };
     let result = stashed.as_ref().unwrap_or(result);
-    let next = next_page(result, step, &ctx.plans, |h| held(h).is_some())
-        .filter(|n| !matches!(n, Next::Call(c) if seen.contains(&call_key(c))));
-    Ok(Some(ListPage { items: items_at(result, path)?, next }))
+    let next = next_page(result, step, &ctx.plans, seen, |h| held(h).is_some());
+    Ok(Some(ListPage { items: items_at(result, path)?, next, class: step.classification }))
 }
 
 /// The page `call` fetches, if a sift of this run fetched it already.
@@ -82,13 +83,14 @@ pub(super) struct Ready {
     /// sorter would stop at the first item anyway (#956).
     pub reads_run: bool,
     pub next: Option<Next>,
+    pub class: DataClass,
 }
 
 impl Ready {
     pub(super) fn new(page: ListPage, p: &SiftParams, cfg: &SiftConfig, ctx: &TaskContext) -> Self {
         let batch = plan_reads(&p.read, &page.items, cfg.max_reads);
         let reads_run = !batch.reads.is_empty() && !past_deadline(ctx);
-        Ready { items: page.items, batch, reads_run, next: page.next }
+        Ready { items: page.items, batch, reads_run, next: page.next, class: page.class }
     }
 }
 
@@ -103,7 +105,11 @@ pub(super) struct PageDone {
 pub(super) struct Through {
     pub sorted: Sorted,
     pub reads: Reads,
+    /// The pages an item of which was looked at (an empty page counts, and so
+    /// does the first, whatever became of it).
     pub done: Vec<PageDone>,
+    /// The highest class of the pages so far, and at least the sift's own.
+    pub class: DataClass,
     /// The items of the last page that were not looked at.
     pub remaining: usize,
     /// The page after the last one.
@@ -126,8 +132,11 @@ pub(super) struct Going<'a> {
     pub cfg: &'a SiftConfig,
     /// The tool whose output the items are.
     pub tool: &'a str,
-    /// The class of the list, the reads and the rows.
+    /// The class of the first page, its reads and its rows.
     pub class: DataClass,
+    /// What the sifts this one continues kept, when it begins inside a page
+    /// they began ([`super::super::chain::kept_before`]).
+    pub kept_before: usize,
     /// The planner's turn: its model cost goes on the first page's reads only.
     pub meta: &'a FormulationMeta,
     /// When the sift began.
@@ -144,6 +153,7 @@ impl Going<'_> {
             sorted: Sorted::default(),
             reads: Reads::none(self.params.read.len()),
             done: Vec::new(),
+            class: self.class,
             remaining: 0,
             next: None,
             pages_stopped: None,
@@ -151,11 +161,15 @@ impl Going<'_> {
             ended: None,
         };
         loop {
-            let kept_before = t.sorted.counts.kept;
+            t.class = t.class.max(page.class);
+            let (kept_before, looked_before) = (t.sorted.counts.kept, t.sorted.counts.looked_at);
             self.sort_page(ctx, st, &page, &mut t).await;
             let took = begun.elapsed();
             let kept = t.sorted.counts.kept - kept_before;
-            t.done.push(PageDone { items: page.items.len(), kept, ms: took.as_millis() as u64 });
+            let first = t.done.is_empty();
+            if first || page.items.is_empty() || t.sorted.counts.looked_at > looked_before {
+                t.done.push(PageDone { items: page.items.len(), kept, ms: took.as_millis() as u64 });
+            }
             t.next = page.next;
             if t.ended.is_some() || t.remaining > 0 || t.sorted.stopped.is_some() || t.sorted.failure.is_some() {
                 break;
@@ -165,7 +179,7 @@ impl Going<'_> {
             let so_far = SoFar {
                 pages: t.done.len(),
                 max_pages: self.cfg.max_pages,
-                kept_on_last: kept,
+                kept_on_last: if first { kept + self.kept_before } else { kept },
                 left_at_start,
                 on_more_pages: first_ended.get_or_insert_with(Instant::now).elapsed(),
                 longest_page: longest,
@@ -195,7 +209,7 @@ impl Going<'_> {
         t.remaining = page.items.len();
         let mut made = ReadsMade { outcomes: Vec::new(), tools: Vec::new() };
         if page.reads_run {
-            let plan = reads_plan(self.call, self.params, &page.batch.reads, self.class);
+            let plan = reads_plan(self.call, self.params, &page.batch.reads, t.class);
             let policy = StepPolicy::SiftReads { cap: self.cfg.max_reads };
             match self.dispatch(ctx, st, plan, first, policy).await {
                 Ok(Executed::Dispatched) => {}
@@ -233,7 +247,7 @@ impl Going<'_> {
         }
         let before = t.sorted.counts.looked_at;
         let sorting = Sorting {
-            run: self.run, sorter: self.sorter, params: self.params, tool: self.tool, made: &made, class: self.class,
+            run: self.run, sorter: self.sorter, params: self.params, tool: self.tool, made: &made, class: t.class,
             batch: self.cfg.batch, step: self.call.step,
         };
         sorting.sort(ctx, &page.items, &page.batch.per_item, &mut t.sorted).await;
@@ -246,8 +260,10 @@ impl Going<'_> {
         }
         t.reads.elements_unread += batch.elements_unread.iter().take(looked).sum::<usize>();
         let none_read = batch.per_item.iter().take(looked).all(|r| r.is_empty());
-        if !self.params.read.is_empty() && looked > 0 && none_read && t.reads.unread_why.is_none() {
-            t.reads.unread_why = Some(unread_why(&self.params.read, &page.items[..looked], self.params.from + before));
+        if !self.params.read.is_empty() && looked > 0 && none_read && before == 0 {
+            // Shown only when no item of any page was read ([`Self::through`]),
+            // so the first page looked at says it for all.
+            t.reads.unread_why = Some(unread_why(&self.params.read, &page.items[..looked], self.params.from));
         }
     }
 
@@ -259,8 +275,8 @@ impl Going<'_> {
         if let Some(page) = open_fetched(dispatcher, ctx, call, path, seen) {
             return Some(page);
         }
-        let step = PlannedStep { classification: self.class, ..call.clone() };
-        let plan = plan(SIFT_PAGE_DECISION.into(), self.call.step, vec![step], self.class);
+        let step = PlannedStep { classification: t.class, ..call.clone() };
+        let plan = plan(SIFT_PAGE_DECISION.into(), self.call.step, vec![step], t.class);
         let error = match self.dispatch(ctx, st, plan, false, StepPolicy::Plan).await {
             Ok(Executed::Dispatched) => {
                 let record = last_record(ctx);

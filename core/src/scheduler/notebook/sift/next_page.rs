@@ -153,9 +153,11 @@ pub(super) fn fetched_by_a_sift<'a>(plans: &'a [PlanRecord], call: &PlannedStep,
 /// returned: the call that fetches it, or `{"fetched_by_step": n}` when
 /// it is what a sift `over` notebook step `n` goes through. `held` says whether
 /// a stashed result is still held; one that is gone can be fetched again, as
-/// for the repeat guard. `None` when there is no next page.
-pub(super) fn next_page(result: &Value, step: &PlannedStep, plans: &[PlanRecord], held: impl Fn(&HandoffRef) -> bool) -> Option<Next> {
-    let call = next_call(result, step)?;
+/// for the repeat guard. `None` when there is no next page, or it is one of
+/// `seen`, the pages gone through already: a cursor that leads back would be
+/// followed for ever, its items counted again each time.
+pub(super) fn next_page(result: &Value, step: &PlannedStep, plans: &[PlanRecord], seen: &[CallKey], held: impl Fn(&HandoffRef) -> bool) -> Option<Next> {
+    let call = next_call(result, step).filter(|c| !seen.contains(&call_key(c)))?;
     Some(match fetched_by(plans, &call, held) {
         Some(n) => Next::FetchedBy(n),
         None => Next::Call(call),
@@ -208,7 +210,7 @@ mod tests {
 
     /// With nothing fetched before.
     fn next_page(result: &Value, step: &PlannedStep) -> Option<Value> {
-        super::next_page(result, step, &[], |_| true).map(|n| n.shown())
+        super::next_page(result, step, &[], &[], |_| true).map(|n| n.shown())
     }
 
     /// Step 1's page and the one after it, fetched for step 2 with `outcome`,
@@ -218,7 +220,7 @@ mod tests {
         let mut page_2 = search_record(2, outcome);
         page_2.plan.steps[0].parameters["cursor"] = json!("c2");
         let step_1 = page_1.plan.steps[0].clone();
-        super::next_page(&json!({"next_cursor": "c2"}), &step_1, &[page_1, page_2], |_| held).expect("there is a next page").shown()
+        super::next_page(&json!({"next_cursor": "c2"}), &step_1, &[page_1, page_2], &[], |_| held).expect("there is a next page").shown()
     }
 
     #[test]
@@ -247,7 +249,7 @@ mod tests {
 
     /// What a sift over page 1, the first of `plans`, says of page 2.
     fn after_page_1(plans: &[PlanRecord], held: impl Fn(&HandoffRef) -> bool) -> Value {
-        super::next_page(&json!({"next_cursor": "c2"}), &plans[0].plan.steps[0], plans, held).expect("there is a next page").shown()
+        super::next_page(&json!({"next_cursor": "c2"}), &plans[0].plan.steps[0], plans, &[], held).expect("there is a next page").shown()
     }
 
     /// Review finding: a sift `over` step 2 goes through step 2's newest list.
@@ -258,6 +260,17 @@ mod tests {
         let plans = [page(1, None, "c2"), page(2, Some("c2"), "c3"), page(2, Some("c3"), "c4")];
         assert_eq!(after_page_1(&plans, |_| true)["parameters"]["cursor"], "c2");
         assert_eq!(after_page_1(&plans[..2], |_| true), json!({"fetched_by_step": 2}), "while page 2 is step 2's list");
+    }
+
+    /// A page gone through is not gone to again, whether its call would be
+    /// offered or a step holds it: page 2 leads back to page 1, step 1's list.
+    #[test]
+    fn a_page_gone_through_already_is_no_next_page() {
+        let plans = [page(1, Some("c1"), "c2"), page(2, Some("c2"), "c1")];
+        let (first, second) = (&plans[0].plan.steps[0], &plans[1].plan.steps[0]);
+        let after_2 = |seen: &[CallKey]| super::next_page(&json!({"next_cursor": "c1"}), second, &plans, seen, |_| true);
+        assert_eq!(after_2(&[]), Some(Next::FetchedBy(1)));
+        assert_eq!(after_2(&[call_key(first), call_key(second)]), None);
     }
 
     /// A cursor sent with another query fetched another search's page.
@@ -377,7 +390,7 @@ mod tests {
         let after = |method: &str| {
             let mut s = step(json!({"query": "invoice"}));
             s.method = method.into();
-            super::next_page(&json!({"next_cursor": "c2"}), &s, &[], |_| true).expect("offered either way")
+            super::next_page(&json!({"next_cursor": "c2"}), &s, &[], &[], |_| true).expect("offered either way")
         };
         assert!(after("mail.search").followable().is_some() && after("mail.list_messages").followable().is_some());
         assert!(after("mail.send").followable().is_none() && after("web.fetch").followable().is_none());

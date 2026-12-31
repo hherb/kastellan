@@ -262,3 +262,26 @@ fn pages_left_are_those_after_each_lists_furthest_sift() {
     assert!(Link::of("sb:5:2".into(), Some(&recorded), None, None, 1).more_pages, "from its record");
     assert!(!Link::of("sb:9:2".into(), Some(&recorded), None, Some(false), 1).more_pages, "this run's own word wins");
 }
+
+/// Review of the paging sift: two questions over one search. The one that
+/// went through every page made the note silent about the pages the other
+/// never saw, so that one gets its line.
+#[test]
+fn a_question_that_saw_fewer_pages_gets_its_line() {
+    let link = |name: &str, list: u32, looked_at, more_pages| Link {
+        name: name.into(),
+        continues: None,
+        list: Some(format!("9:step {list}:")),
+        from: 0,
+        looked_at,
+        remaining: 0,
+        more_pages,
+    };
+    let both = [link("sb:9:2", 1, 50, true), link("sb:9:3", 1, 250, false)];
+    assert!(!pages_left(&both), "the list itself was gone through");
+    assert_eq!(stop_lines(&both), ["(sift sb:9:2 stopped after 50 items and did not go through the further pages of its search)"]);
+    // The furthest sift of a list is the note's to speak for.
+    assert!(stop_lines(&[link("sb:9:2", 1, 50, true), link("sb:9:3", 2, 250, false)]).is_empty(), "another list");
+    assert!(stop_lines(&[link("sb:9:2", 1, 50, true), link("sb:9:3", 1, 50, true)]).is_empty(), "both as far");
+    assert!(stop_lines(&both[..1]).is_empty(), "one question");
+}
