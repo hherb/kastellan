@@ -15,6 +15,7 @@
 //! * [`answer`] — an answer's `table`: the scrapbook rows it names, rendered.
 //! * [`run`] — a sift in the notebook loop: one reviewed plan of reads, a
 //!   sorter call per group of items, the scrapbook rows.
+//! * [`next_page`] — the call for the page after the one a sift went over.
 //! * [`summary`] — the summary the planner sees, and why a sift stopped.
 //! * [`chain`] — a sift that goes on where an earlier one stopped, and the
 //!   whole chain an answer's table shows.
@@ -26,6 +27,7 @@ pub mod config;
 pub(crate) mod params;
 pub mod router_sorter;
 pub(crate) mod item_views;
+pub(crate) mod next_page;
 pub(crate) mod reads;
 pub(crate) mod run;
 pub mod sorter;
@@ -54,8 +56,9 @@ pub(crate) fn is_sift_summary(plan: &crate::cassandra::types::Plan) -> bool {
 /// Is `plan` a sift's reads ([`SIFT_READS_DECISION`]) or the record of a
 /// sift itself (its one step is [`SIFT_TOOL`])? A sift over a step skips
 /// both: the reads were never shown to the planner, and a sift's record
-/// holds a summary, not a list. (The repeat guard skips only the reads, so
-/// an identical second sift is still a repeat.) The prefix is code-written:
+/// holds a summary, not a list. (The repeat guard skips the reads, and a
+/// sift made before its step fetched a new list, so an identical second sift
+/// over the same list is still a repeat.) The prefix is code-written:
 /// `reply::validate` refuses a call whose `returns` begins with it.
 pub(crate) fn is_sift_plan(plan: &crate::cassandra::types::Plan) -> bool {
     plan.decision.starts_with(SIFT_READS_DECISION) || is_sift_summary(plan)

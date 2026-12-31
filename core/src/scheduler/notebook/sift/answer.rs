@@ -57,7 +57,7 @@ pub(crate) async fn with_table(pool: &PgPool, ctx: &TaskContext, body: &str, t: 
                 add_counts(&mut counts, summary.as_ref());
                 // An earlier turn's sift has no summary here: its record does.
                 let facts = summary.as_ref().or_else(|| chain::recorded(&ctx.conversation, &r.to_string()));
-                links.push(Link::of(r.to_string(), facts, chain::params_of(&ctx.plans, &r.to_string()), got.len()));
+                links.push(Link::of(r.to_string(), facts, chain::span_of(&ctx.plans, &r.to_string()), got.len()));
                 // Every included sift's fields, in order: separate sifts of a
                 // forced table (#1012) may each have asked for others.
                 let into = if got.is_empty() { &mut empty_fields } else { &mut fields };

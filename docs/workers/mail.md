@@ -174,6 +174,15 @@ What to know about both:
   the first page's results, so a filter added later is ignored. Both answer
   200. The description of `cursor` tells the planner. The hits of such a page
   still carry the mark.
+- **After a `sift` the planner gets that call ready-made.** A sift that reached
+  the end of a page whose result had a `next_cursor` says so in its summary:
+  `next_page` is the search's own call, query and filters included, with the
+  new `cursor` (`core/src/scheduler/notebook/sift/next_page.rs`). Without it
+  the sift's `remaining: 0` read as "that was the whole search". When the task
+  already fetched that page, `next_page` is `{"fetched_by_step": n}` instead:
+  the same call would be refused as a repeat, so the planner sifts step n. If
+  step n has fetched another list since, that page cannot be sifted there any
+  more: the call is offered, and the repeat guard lets it run again.
 - A message without a `true` or `false` **fails the call**. Passed on, it would
   read as "the user did not send this" with nothing to show that nobody had
   said so.

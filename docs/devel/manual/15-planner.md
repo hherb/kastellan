@@ -160,7 +160,9 @@ growing prompt with external working memory:
   nothing gathered the task fails with `plan_iteration_cap_exceeded`.
 - **Repeats are not re-dispatched** (`repeat.rs`): a call identical to one
   that already succeeded (scalars compared as text) is set aside with a
-  `plan.discarded` row and the model is told why.
+  `plan.discarded` row and the model is told why. Two calls are no repeat: a
+  sift over a step that has fetched a new list since, and a call a sift's
+  `next_page` has offered since it was last made.
 - **Thinking** (`thinking.rs`): planning, replanning and writing the answer
   think; routine turns follow `KASTELLAN_LLM_DISABLE_THINKING`; the forced
   answer never thinks, nor does any re-ask but the plain retry of an empty
@@ -243,7 +245,9 @@ the kept items with their extracted fields land in `task_scrapbook`
 counts and the kept rows, each value screened: the first 20 of them
 (`sift/summary.rs` `ROWS_SHOWN`, which is what its view shows of any list),
 so that it can add them up or take some out; `rows_not_shown` counts the
-rest. An answer can name a scrapbook (`sb:<task_id>:<sift>`)
+rest. At the end of a page of a longer search it also sees `next_page`: the
+call for the next page, or the step whose list that page already is
+(`sift/next_page.rs`). An answer can name a scrapbook (`sb:<task_id>:<sift>`)
 and **code** renders it as a table. A follow-up may read an earlier turn's
 scrapbook only if that turn is in its conversation window (`sift::may_read`).
 
@@ -260,7 +264,8 @@ What binds when you change it:
   `chain::expand` / `chain::recorded`). `over: {"step": n}` continues an
   earlier sift only while step n's list is the one it went over; a re-run of
   that step ends the chain. `SiftParams::list_key` identifies a list, so two
-  sifts over one list are counted once.
+  sifts over one list are counted once; each page one step fetched is a list
+  of its own (`step 2 list 3`, numbered by `chain::span_of`).
 - **The table code adds is of one question** (`sift/answer/left_out.rs`).
   When an answer names no table, code offers one (the show-back) or
   attaches one (a forced answer). Both name the sifts of the question asked
@@ -280,7 +285,9 @@ What binds when you change it:
   when a newer call on the listed step failed, and `stopped`
   (`summary::Stop`: `time`, `cancelled`, `sorter_failed`, `reads_failed`,
   `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
-  the same.
+  the same, except that `next_page` there only says whether the list has a next
+  page (also while items of this one are left), and `next_page_step` names the
+  step that holds it; never the cursor.
 - **Several items share a sorter call** (`sift/batch.rs`, `sift/run/sort_items.rs`):
   a group is `KASTELLAN_SIFT_BATCH` items, or fewer when they are long
   (`GROUP_BYTES`). Each decision carries its item's number. An item with no

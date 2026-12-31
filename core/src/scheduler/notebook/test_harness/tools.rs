@@ -55,9 +55,11 @@ impl ReviewStage for FixedVerdict {
 }
 
 /// A step whose method is `fail` fails; a call with a `hits` parameter
-/// returns them as `{"results": hits}` (a search, for `sift`) — stashed in
+/// returns them as `{"results": hits}` (a search, for `sift`), with its `more`
+/// as `next_cursor` when it has one (a page of a longer search) — stashed in
 /// a real handoff cache, the planner seeing its placeholder, when the call
-/// also says `"stash": true`; a call with `"purge": true` drops the task's
+/// also says `"stash": true`, or names its own `cursor` there (so that of two
+/// pages, whose calls differ in the cursor only, one is stashed); a call with `"purge": true` drops the task's
 /// stash, as a suspend does; a read of `{"id": "bad"}` fails, a read of any
 /// other `id` returns `text of <id>` (stashed, past 2 KiB of filler, when it
 /// also says `"stash": true`; `"stash": "gone"` then drops the task's stash,
@@ -96,8 +98,12 @@ impl StepDispatcher for Tools {
             self.handoff.purge_task(task_id);
             StepOutcome::Ok(json!({"result": "purged"}))
         } else if let Some(hits) = step.parameters.get("hits") {
-            let result = json!({"results": hits});
-            match step.parameters.get("stash") == Some(&json!(true)) {
+            let mut result = json!({"results": hits});
+            if let Some(cursor) = step.parameters.get("more") {
+                result["next_cursor"] = cursor.clone();
+            }
+            let stash = step.parameters.get("stash");
+            match stash == Some(&json!(true)) || stash.is_some_and(|s| Some(s) == step.parameters.get("cursor")) {
                 true => StepOutcome::Ok(self.handoff.stash_if_oversized(task_id, &result, 0).expect("cap 0").placeholder),
                 false => StepOutcome::Ok(result),
             }

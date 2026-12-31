@@ -164,3 +164,23 @@ fn the_sorter_prompt_documents_its_reply() {
         assert!(prompt.contains(needle), "missing {needle}");
     }
 }
+
+/// A sift over one page of a longer search ends with `remaining: 0` and a
+/// `next_page` (`sift/next_page.rs`). The prompt must say what both mean, or
+/// the planner answers from the first page (kbench `mail.currently_due`,
+/// 2026-12-30), and when not to go on, or it pages through newsletters until
+/// the deadline.
+#[test]
+fn the_notebook_prompt_says_what_a_next_page_means() {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
+    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
+    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(prompt.contains("`next_page` (when present) means that the list was **one page of a longer search**"), "what it means");
+    assert!(prompt.contains("`remaining: 0` counts this page only"), "what `remaining` does not say");
+    assert!(prompt.contains("make that call exactly as `next_page` gives it, for the step you are on"), "how to go on: a done step cannot be called");
+    assert!(prompt.contains("search again more narrowly"), "when not to go on");
+    assert!(prompt.contains("`{\"fetched_by_step\": n}` you already have that page"), "a page fetched before is sifted, not fetched again");
+    assert!(prompt.contains("name every page's scrapbook in the answer's `table`"), "one page's table is not the whole list");
+}

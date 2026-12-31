@@ -113,8 +113,8 @@ pub(crate) struct TurnScrapbook {
     pub(crate) list: Option<String>,
 }
 
-/// The scrapbook a sift's recorded result names, if `record` is a sift.
-fn scrapbook_of(record: &PlanRecord) -> Option<TurnScrapbook> {
+/// The scrapbook a sift's recorded result names, if `record`, one of `plans`, is a sift.
+fn scrapbook_of(plans: &[PlanRecord], record: &PlanRecord) -> Option<TurnScrapbook> {
     use crate::scheduler::notebook::sift::SIFT_TOOL;
     let (Some(step), Some(StepOutcome::Ok(v))) = (record.plan.steps.first(), record.outcomes().first()) else {
         return None;
@@ -133,16 +133,15 @@ fn scrapbook_of(record: &PlanRecord) -> Option<TurnScrapbook> {
         from: step.parameters["from"].as_u64().unwrap_or(0) as usize,
         looked_at: v["looked_at"].as_u64().map(|n| n as usize),
         remaining: v["remaining"].as_u64().unwrap_or(0) as usize,
-        list: list_key(&step.parameters, v["scrapbook"].as_str()?),
+        list: list_key(plans, v["scrapbook"].as_str()?),
     })
 }
 
-/// The key of the list a sift with `params` and scrapbook `name` went over
-/// (issue 1058); `None` when either does not parse.
-fn list_key(params: &serde_json::Value, name: &str) -> Option<String> {
-    use crate::scheduler::notebook::sift::params::{parse_params, ScrapRef};
+/// The key of the list this run's sift `name` went over (issue 1058); `None`
+/// when its parameters or its name do not parse.
+fn list_key(plans: &[PlanRecord], name: &str) -> Option<String> {
     // Clamped like `criterion`: a step's `items` path is as long as the tool's own key.
-    Some(clamp_chars(&parse_params(params).ok()?.list_key(ScrapRef::parse(name).ok()?.task_id), RETURNS_MAX_CHARS))
+    Some(clamp_chars(&crate::scheduler::notebook::sift::chain::span_of(plans, name)?.1, RETURNS_MAX_CHARS))
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -172,7 +171,7 @@ fn clamp_chars(s: &str, max_chars: usize) -> String {
 pub(crate) fn from_plans(plans: &[PlanRecord], final_floor: DataClass) -> TurnRecord {
     let mut calls: Vec<TurnCall> = Vec::new();
     let mut data_class = final_floor;
-    let mut scrapbooks: Vec<TurnScrapbook> = plans.iter().filter_map(scrapbook_of).collect();
+    let mut scrapbooks: Vec<TurnScrapbook> = plans.iter().filter_map(|r| scrapbook_of(plans, r)).collect();
     let omitted_scrapbooks = scrapbooks.len().saturating_sub(SCRAPBOOKS_PER_TURN);
     scrapbooks.drain(0..omitted_scrapbooks);
 
