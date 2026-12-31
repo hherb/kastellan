@@ -6,7 +6,8 @@
 //! * `tick` — the current step (or a failed one, found another way) is
 //!   done: a 1–2 line note, the facts found (each naming its source), and
 //!   the new progress summary; with a `call` for the same step it is
-//!   progress and the step stays open;
+//!   progress and the step stays open. A tick of a step that is already done
+//!   is kept as a *late* one: it adds, and replaces nothing (issue 1162);
 //! * `steps` — a step list: required with the first `call`, a replan after
 //!   (a first reply that ends the task needs none);
 //! * exactly one of `call` (the next tool call), `answer` (the final answer,
@@ -189,9 +190,11 @@ pub(crate) struct InfeasibleSpec {
 
 impl NotebookReply {
     /// The `tick` entry this reply writes, with the classification the loop
-    /// knows. A tick for the step the reply also calls is progress
-    /// (`partial`): the step stays open for that call.
-    pub(crate) fn tick_payload(&self, classification: DataClass) -> Option<TickPayload> {
+    /// knows. `state` is the notebook before the reply: a tick for a step
+    /// done there is `late` (issue 1162). A tick for the step the reply also
+    /// calls is progress (`partial`): the step stays open for that call
+    /// (never both: [`validate`] refuses a call for a done step).
+    pub(crate) fn tick_payload(&self, state: &NotebookState, classification: DataClass) -> Option<TickPayload> {
         let t = self.tick.as_ref()?;
         Some(TickPayload {
             step: t.step,
@@ -200,6 +203,7 @@ impl NotebookReply {
             summary: t.summary.clone(),
             classification,
             partial: self.call.as_ref().is_some_and(|c| c.step == t.step),
+            late: state.is_done(t.step),
         })
     }
 }
@@ -274,15 +278,8 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
     // checks the same rules.
     let mut after = state.clone();
     if let Some(tick) = &reply.tick {
-        let failed = state.steps.iter().any(|s| s.spec.id == tick.step && s.status == StepStatus::Failed);
-        let progress = reply.call.as_ref().is_some_and(|c| c.step == tick.step);
-        match state.current_step() {
-            Some(cur) if cur.id == tick.step => {}
-            // A full tick may close a failed step it found another way.
-            _ if failed && !progress => {}
-            _ => return Err(tick_refused(tick.step, state)),
-        }
-        if let Some(payload) = reply.tick_payload(DataClass::Public) {
+        check_tick(tick.step, reply.call.as_ref().is_some_and(|c| c.step == tick.step), state)?;
+        if let Some(payload) = reply.tick_payload(state, DataClass::Public) {
             after.apply_tick(payload)?;
         }
     }
@@ -340,24 +337,33 @@ to make the call again with other parameters, list it in `steps` under a new id 
     format!("`call.step` {step} is not a pending step: {how}")
 }
 
-/// Why [`validate`] refuses a tick for `step`, and what to send instead.
-/// This line is the re-ask's only explanation, so it must name the step's
+/// Whether a tick for `step` can stand, or why not and what to send instead.
+/// `progress`: the same reply calls that step.
+///
+/// It can on the current step; on a **failed** one that it closes (the model
+/// found what it was for another way); and on a **done** one, where it is a
+/// late tick (issue 1162): refusing those cost 37 replies and 21 minutes in
+/// six mail campaigns, and the re-asked reply mostly came back without any
+/// tick, so what the first one had found was lost.
+///
+/// The reason is the re-ask's only explanation, so it must name the step's
 /// state: told "not the current step 4 (nor a failed one)" about a step that
-/// had failed (DGX task 447), or "no current step to tick" about a done one
-/// (task 448), the model sent the same reply back.
-fn tick_refused(step: u32, state: &NotebookState) -> String {
+/// had failed (DGX task 447), the model sent the same reply back.
+fn check_tick(step: u32, progress: bool, state: &NotebookState) -> Result<(), String> {
     let status = state.steps.iter().find(|s| s.spec.id == step).map(|s| &s.status);
+    let current = state.current_step();
     let why = match status {
-        // Only progress reaches here: `validate` accepts a full tick on a failed step.
+        Some(StepStatus::Done) => return Ok(()),
+        Some(StepStatus::Failed) if !progress => return Ok(()),
+        Some(StepStatus::Pending) if current.is_some_and(|c| c.id == step) => return Ok(()),
         Some(StepStatus::Failed) => "it failed, and a failed step takes only a full tick that closes it, with no \
 call on it. To retry it, leave out the `tick`: list it in `steps` again and call it",
-        Some(StepStatus::Done) => "it is done, and a done step is never ticked again: leave out the `tick`",
         Some(StepStatus::Pending) => "it is pending but not the current step: tick the current step instead, or \
 leave out the `tick`",
         // The tick is checked before the same reply's `steps` are added.
         None => "it is not listed: a `tick` names only a step an earlier reply listed, so leave out the `tick`",
     };
-    let at = match state.current_step() {
+    let at = match current {
         Some(cur) => format!("the current step is {}", cur.id),
         None => {
             let other_failed = status != Some(&StepStatus::Failed)
@@ -366,7 +372,7 @@ leave out the `tick`",
             format!("there is no current step to tick{retry}")
         }
     };
-    format!("`tick.step` {step}: {why}; {at}")
+    Err(format!("`tick.step` {step}: {why}; {at}"))
 }
 
 /// [`require_answer`]'s reason; `ask` matches it to word the failure (#1019).

@@ -50,6 +50,10 @@ pub(crate) fn entry_line(kind: &str, payload: &Value) -> Option<String> {
         "tick" if payload.get("partial").and_then(Value::as_bool) == Some(true) => {
             format!("step {} progress: {}", step(), text("note"))
         }
+        // A tick of a step that was already done (issue 1162): not "done" a second time.
+        "tick" if payload.get("late").and_then(Value::as_bool) == Some(true) => {
+            format!("step {}, added later: {}", step(), text("note"))
+        }
         "tick" => format!("step {} done: {}", step(), text("note")),
         "failed_step" => format!("step {} failed ({}): {}", step(), text("code"), text("detail")),
         "correction" => format!("correction: {}", text("text")),
@@ -97,6 +101,8 @@ mod tests {
         assert_eq!(entry_line("tick", &p).unwrap(), "ask: step 2 done: total is 40");
         let p = json!({"step": 2, "note": "page 1 of 3", "partial": true});
         assert_eq!(entry_line("tick", &p).unwrap(), "ask: step 2 progress: page 1 of 3");
+        let p = json!({"step": 2, "note": "page 2 too", "late": true});
+        assert_eq!(entry_line("tick", &p).unwrap(), "ask: step 2, added later: page 2 too");
     }
 
     #[test]

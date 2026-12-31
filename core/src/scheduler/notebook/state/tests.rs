@@ -145,3 +145,62 @@ fn a_partial_tick_keeps_the_step_pending() {
     assert_eq!(s.findings.len(), 2, "both ticks' findings are kept");
     assert_eq!(ids_with(&s, StepStatus::Done), vec![1], "the full tick closes it");
 }
+
+/// A late tick (issue 1162) for step `id`.
+fn late(seq: i64, id: u32, note: &str, finding: &str, class: &str) -> Entry {
+    let mut t = tick(seq, id, class);
+    t.payload["late"] = json!(true);
+    t.payload["note"] = json!(note);
+    t.payload["summary"] = json!(format!("late s{id}"));
+    t.payload["findings"] = json!([{"text": finding, "source": "msg-late"}]);
+    t
+}
+
+#[test]
+fn a_late_tick_adds_to_a_done_step_and_replaces_nothing_of_it() {
+    let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), late(3, 1, "more", "f-late", "Personal")]).unwrap();
+    assert_eq!(ids_with(&s, StepStatus::Done), vec![1], "still done");
+    assert_eq!(s.current_step().map(|c| c.id), Some(2), "and the current step stays open");
+    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: more"), "the first note is kept");
+    assert_eq!(s.steps[1].note, None, "the tick is not guessed onto the current step");
+    let texts: Vec<&str> = s.findings.iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(texts, ["f1", "f-late"]);
+    assert_eq!((s.findings[1].step, s.findings[1].classification), (1, DataClass::Personal));
+    assert_eq!(s.summary.as_deref(), Some("late s1"), "the summary is the newest tick's");
+    assert_eq!(s.touched, vec![DataClass::Public, DataClass::Personal]);
+}
+
+#[test]
+fn a_late_tick_sent_twice_is_noted_once() {
+    // A model that gets no new result tends to send the same tick again.
+    // Findings have a budget (`findings_full`), so a copy must not fill it.
+    let again = |seq| late(seq, 1, "more", "f-late", "Public");
+    let mut blank = again(5);
+    blank.payload["note"] = json!("  ");
+    let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), again(3), again(4), blank]).unwrap();
+    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: more"));
+    assert_eq!(s.findings.len(), 2, "{:?}", s.findings);
+    // A step whose own note is blank takes the late one as it is.
+    let mut bare = tick(2, 1, "Public");
+    bare.payload["note"] = json!("");
+    let s = fold(&[steps(1, &[1, 2]), bare, again(3)]).unwrap();
+    assert_eq!(s.steps[0].note.as_deref(), Some("more"));
+    // A note that is only a part of an earlier one is a note of its own, and
+    // so is a finding with the same text from another source.
+    let mut other = late(3, 1, "n", "f1", "Public");
+    other.payload["findings"][0]["source"] = json!("msg-2");
+    let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), other]).unwrap();
+    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: n"));
+    assert_eq!(s.findings.len(), 2);
+}
+
+#[test]
+fn a_late_tick_is_only_for_a_done_step() {
+    for before in [vec![steps(1, &[1, 2])], vec![steps(1, &[1, 2]), failed(2, 1, "Public")]] {
+        let mut entries = before;
+        entries.push(late(9, 1, "more", "f", "Public"));
+        let err = fold(&entries).unwrap_err();
+        assert!(err.detail.contains("late tick for step 1, which is not done"), "{err}");
+    }
+    assert!(fold(&[steps(1, &[1]), late(2, 9, "n", "f", "Public")]).unwrap_err().detail.contains("no step 9"));
+}

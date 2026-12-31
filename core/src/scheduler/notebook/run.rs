@@ -241,11 +241,13 @@ pub(crate) async fn run_notebook_to_terminal(
 
         // The reply's own entries, in the order `validate` checked them.
         let mut after = state.clone();
-        let tick_class = |step: u32| last_call.filter(|l| l.step == step).map_or(ctx.classification_floor, |l| l.classification);
         if let Some((tick, payload)) =
-            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(tick_class(t.step))?)))
+            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(&state, tick_class(t.step, &state, last_call, &ctx))?)))
         {
             audit_screened_tick(pool, ctx.task_id, tick).await;
+            if payload.late {
+                tracing::info!(task_id = ctx.task_id, step = tick.step, "notebook: a done step was ticked again; kept as a late tick (issue 1162)");
+            }
             db::append(pool, ctx.task_id, EntryKind::Tick, entry(&payload)).await?;
             // `validate` applied the same tick to a copy, so this cannot fail;
             // if it did, the notebook and the task would disagree.
@@ -481,7 +483,9 @@ mod runaway_tests;
 mod unread_reply_tests;
 #[cfg(test)]
 mod at_once_tests;
+#[cfg(test)]
+mod late_tick_tests;
 
 mod again;
 mod class;
-use class::touched;
+use class::{tick_class, touched};
