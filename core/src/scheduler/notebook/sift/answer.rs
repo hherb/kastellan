@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use super::params::ScrapRef;
 use super::table::{default_order, empty_columns, items, orders_anything, render_table, Counts, SOURCE_COLUMN};
 use super::{chain, may_read};
-use coverage::{coverage, stop_lines, Link};
+use coverage::{coverage, pages_left, stop_lines, Link};
 pub(crate) use left_out::{forced_table, found_table, table_left_out};
 use crate::cassandra::types::DataClass;
 use crate::scheduler::inner_loop::{notebook_block_audit_payload, PlanRecord, TaskContext};
@@ -57,7 +57,7 @@ pub(crate) async fn with_table(pool: &PgPool, ctx: &TaskContext, body: &str, t: 
                 add_counts(&mut counts, summary.as_ref());
                 // An earlier turn's sift has no summary here: its record does.
                 let facts = summary.as_ref().or_else(|| chain::recorded(&ctx.conversation, &r.to_string()));
-                links.push(Link::of(r.to_string(), facts, chain::span_of(&ctx.plans, &r.to_string()), got.len()));
+                links.push(Link::of(r.to_string(), facts, chain::span_of(&ctx.plans, &r.to_string()), chain::pages_left(&ctx.plans, &r.to_string()), got.len()));
                 // Every included sift's fields, in order: separate sifts of a
                 // forced table (#1012) may each have asked for others.
                 let into = if got.is_empty() { &mut empty_fields } else { &mut fields };
@@ -76,6 +76,7 @@ pub(crate) async fn with_table(pool: &PgPool, ctx: &TaskContext, body: &str, t: 
         }
     }
     (counts.looked_at, counts.remaining) = coverage(&links);
+    counts.more_pages = pages_left(&links);
     counts.kept = items(rows.iter().filter(|r| r.kind == RowKind::Kept));
     counts.withheld = items(rows.iter().filter(|r| r.kind == RowKind::Withheld));
     refused.extend(stop_lines(&links));

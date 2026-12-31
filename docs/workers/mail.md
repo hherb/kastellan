@@ -174,7 +174,10 @@ What to know about both:
   the first page's results, so a filter added later is ignored. Both answer
   200. The description of `cursor` tells the planner. The hits of such a page
   still carry the mark.
-- **After a `sift` the planner gets that call ready-made.** A sift that reached
+- **A `sift` makes that call itself**, query and filters included, while its pages
+  keep something, up to `KASTELLAN_SIFT_MAX_PAGES`
+  (`core/src/scheduler/notebook/sift/run/pages.rs`).
+- **When it stops before the last page, the planner gets that call ready-made.** A sift that reached
   the end of a page whose result had a `next_cursor` says so in its summary:
   `next_page` is the search's own call, query and filters included, with the
   new `cursor` (`core/src/scheduler/notebook/sift/next_page.rs`). Without it

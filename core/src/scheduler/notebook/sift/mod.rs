@@ -7,15 +7,16 @@
 //! * [`params`] — the call's parameters, scrapbook refs, the read allowlist.
 //! * [`template`] — the candidate list, and each item's reads.
 //! * [`reads`] — which items a sift takes, and which reads belong to each.
-//! * [`config`] — the three operator knobs, checked at boot.
+//! * [`config`] — the four operator knobs, checked at boot.
 //! * [`sorter`] — the per-item decision, and what it is shown.
 //! * [`batch`] — several items in one sorter call.
 //! * [`table`] — the answer's table, rendered by code.
 //! * [`router_sorter`] — the sorter on the local LLM.
 //! * [`answer`] — an answer's `table`: the scrapbook rows it names, rendered.
-//! * [`run`] — a sift in the notebook loop: one reviewed plan of reads, a
-//!   sorter call per group of items, the scrapbook rows.
-//! * [`next_page`] — the call for the page after the one a sift went over.
+//! * [`run`] — a sift in the notebook loop: page by page, one reviewed plan of
+//!   reads and a sorter call per group of items; then the scrapbook rows.
+//! * [`next_page`] — the page after the one a sift went over: the call that
+//!   fetches it, and whether the sift goes on to it by itself.
 //! * [`summary`] — the summary the planner sees, and why a sift stopped.
 //! * [`chain`] — a sift that goes on where an earlier one stopped, and the
 //!   whole chain an answer's table shows.
@@ -46,6 +47,12 @@ pub const SIFT_METHOD: &str = "sift.run";
 /// what tells it apart from a plan the planner wrote (a call's `returns`,
 /// which becomes its plan's `decision`, may not begin with it).
 pub(crate) const SIFT_READS_DECISION: &str = "sift reads: ";
+
+/// What the plan that fetches the next page of a sift's search decides. It
+/// begins as a sift's reads do, because it is one: the planner never saw its
+/// result, so every reader that leaves out a sift's reads (the repeat guard,
+/// the turn record, the search for a step's list) leaves it out too.
+pub(crate) const SIFT_PAGE_DECISION: &str = "sift reads: the next page of its search";
 
 /// Is `plan` the record of a sift itself (its one step is [`SIFT_TOOL`]),
 /// which holds the sift's summary rather than a call that ran?

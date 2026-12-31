@@ -2,28 +2,31 @@
 //! anything runs, and the list it goes through.
 
 use kastellan_db::scrapbook::{self, RowKind};
-use serde_json::{json, Value};
+use serde_json::json;
 use sqlx::PgPool;
 
-use super::super::next_page::next_page;
+use super::super::next_page::Next;
 use super::super::params::{check_read, parse_params, Over, SiftParams};
-use super::super::template::items_at;
+use super::pages::{open, open_fetched, ListPage};
 use super::super::answer::row_class;
 use super::super::{may_read, SIFT_METHOD, SIFT_TOOL};
 use super::SiftRun;
 use crate::cassandra::types::DataClass;
-use crate::handoff;
 use crate::scheduler::inner_loop::{StepDispatcher, StepOutcome, TaskContext};
+use crate::scheduler::notebook::repeat::{call_key, CallKey};
 use crate::scheduler::notebook::reply::CallSpec;
 
-/// The list a sift goes through: the items, the tool whose output they are
-/// (it selects the screen's profile), their class, and what the summary says
-/// of the page after them when they are one page of a longer result.
+/// The list a sift goes through: the page its `from` falls in, the tool whose
+/// output the items are (it selects the screen's profile) and their class.
 pub(super) struct OverList {
-    pub items: Vec<Value>,
+    pub page: ListPage,
+    /// The place of the page's first item in the whole list, which `from`
+    /// counts through: the items of the pages before it.
+    pub first: usize,
+    /// The calls of the pages up to and including this one.
+    pub seen: Vec<CallKey>,
     pub tool: String,
     pub class: DataClass,
-    pub next_page: Option<Value>,
 }
 
 /// Step 1: everything that refuses a sift before anything runs.
@@ -42,7 +45,7 @@ pub(super) async fn check<'a>(
         check_read(t, cfg)?;
     }
     let over = resolve_over(r.pool, r.dispatcher, ctx, &p).await?;
-    check_from(p.from, over.items.len())?;
+    check_from(p.from, over.first + over.page.items.len())?;
     // Last, so a sift refused for its own parameters costs no write.
     record_turn(r.pool, ctx).await?;
     Ok((p, sorter, over))
@@ -79,7 +82,10 @@ pub(super) fn check_from(from: usize, len: usize) -> Result<(), String> {
 /// The list `p.over` names. A step's list is the raw result of its last
 /// successful call that was not itself a sift (so a second sift over the
 /// same step, `from` further on, still finds the search) — read back whole
-/// from the handoff cache when it was stashed. A scrapbook's is
+/// from the handoff cache when it was stashed. The pages of the search that
+/// earlier sifts fetched after it continue that list, so a `from` past the
+/// first page finds its own; without one the list begins at the first page,
+/// also for a sift that asks something else. A scrapbook's is
 /// its kept rows, each `{fields, source}`, if this task may read it (K11);
 /// their class is the highest of theirs.
 async fn resolve_over(
@@ -106,22 +112,24 @@ async fn resolve_over(
             // parameters taken from items are screened where they are shown
             // (table cells) or reviewed (the reads plan). The list carries the
             // step's class, as the result itself would (K7).
-            let stashed = match handoff::placeholder_ref(result) {
-                Some(h) => Some(dispatcher.stashed(ctx.task_id, &h).ok_or_else(|| {
-                    format!(
-                        "step {n}'s result was too big to show and is no longer held: list the same call in `steps` \
+            let path = p.items.as_deref();
+            let mut seen = vec![call_key(step)];
+            let mut page = open(dispatcher, ctx, step, result, path, &seen)?.ok_or_else(|| {
+                format!(
+                    "step {n}'s result was too big to show and is no longer held: list the same call in `steps` \
 under a new id, call it, and sift `over` that id"
-                    )
-                })?),
-                None => None,
-            };
-            let result = stashed.as_ref().unwrap_or(result);
-            Ok(OverList {
-                items: items_at(result, p.items.as_deref())?,
-                tool: step.tool.clone(),
-                class: step.classification,
-                next_page: next_page(result, step, &ctx.plans, |h| dispatcher.stashed(ctx.task_id, h).is_some()),
-            })
+                )
+            })?;
+            let mut first = 0;
+            while p.from >= first + page.items.len() {
+                let Some(call) = page.next.as_ref().and_then(Next::followable).cloned() else { break };
+                // Each page once: `seen` ends a cursor that leads back.
+                seen.push(call_key(&call));
+                let Some(after) = open_fetched(dispatcher, ctx, &call, path, &seen) else { break };
+                first += page.items.len();
+                page = after;
+            }
+            Ok(OverList { page, first, seen, tool: step.tool.clone(), class: step.classification })
         }
         Over::Scrapbook(r) => {
             if !may_read(ctx, *r) {
@@ -134,7 +142,7 @@ under a new id, call it, and sift `over` that id"
             let kept: Vec<&scrapbook::Row> = rows.iter().filter(|row| row.kind == RowKind::Kept).collect();
             let class = kept.iter().map(|row| row_class(row)).fold(ctx.classification_floor, DataClass::max);
             let items = kept.iter().map(|row| json!({"fields": row.fields, "source": row.source})).collect();
-            Ok(OverList { items, tool: SIFT_TOOL.into(), class, next_page: None })
+            Ok(OverList { page: ListPage { items, next: None }, first: 0, seen: Vec::new(), tool: SIFT_TOOL.into(), class })
         }
     }
 }

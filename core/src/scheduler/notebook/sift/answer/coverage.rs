@@ -18,6 +18,9 @@ pub(super) struct Link {
     pub(super) from: usize,
     pub(super) looked_at: usize,
     pub(super) remaining: usize,
+    /// Its search has pages after the ones it went through, that no sift of
+    /// its question began ([`super::super::chain::pages_left`]).
+    pub(super) more_pages: bool,
 }
 
 impl Link {
@@ -25,7 +28,9 @@ impl Link {
     /// and `span`, where this run's sift began and its list's key
     /// ([`super::super::chain::span_of`]). A record stored before its counts
     /// has only rows: "looked at" is kept plus withheld, a lower bound.
-    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, span: Option<(usize, String)>, rows: usize) -> Self {
+    /// `pages_left` is this run's word on [`Link::more_pages`]; an earlier
+    /// turn's record holds its own.
+    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, span: Option<(usize, String)>, pages_left: Option<bool>, rows: usize) -> Self {
         let n = |k: &str| facts.and_then(|s| s[k].as_u64()).map(|v| v as usize);
         let (from, list) = match span {
             Some((from, list)) => (from, Some(list)),
@@ -38,6 +43,7 @@ impl Link {
             list,
             looked_at: n("looked_at").unwrap_or(rows),
             remaining: n("remaining").unwrap_or(0),
+            more_pages: pages_left.unwrap_or_else(|| facts.is_some_and(|s| s["more_pages"] == true)),
         }
     }
 }
@@ -94,6 +100,21 @@ fn list_coverage(group: &[&Link]) -> (usize, usize) {
         }
     }
     (looked, len.saturating_sub(looked))
+}
+
+/// Does a list the table shows go on past the pages that were looked at (issue
+/// 1157)? "50 looked at" of a search with four more pages reads as the whole
+/// search. For each list its furthest link says it: one that stopped earlier
+/// left pages that the later one went through. Pure.
+pub(super) fn pages_left(links: &[Link]) -> bool {
+    let end = |l: &Link| (l.from + l.looked_at + l.remaining, l.from + l.looked_at);
+    links.iter().any(|l| {
+        l.more_pages
+            && match &l.list {
+                Some(k) => links.iter().filter(|o| o.list.as_ref() == Some(k)).all(|o| end(o) <= end(l)),
+                None => !links.iter().any(|o| o.continues.as_ref() == Some(&l.name)),
+            }
+    })
 }
 
 /// Issue 1026 (d): when a table joins more than one question (sifts no

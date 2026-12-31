@@ -154,6 +154,15 @@ decision is asked about alone. Four such mails were tried on the live model on
 2026-12-29 and none changed a decision, which is a small sample and one model.
 `KASTELLAN_SIFT_BATCH=1` restores the isolation, at about four times the time.
 
+**One `sift` call can lead to several searches.** A `sift` goes on to the next pages
+of its search by itself, at most `KASTELLAN_SIFT_MAX_PAGES` (5) of them, so one reply
+of the planner can set going 4 more searches and 5 plans of up to 64 reads. What code
+repeats is the planner's own call with nothing changed but the cursor, which the tool
+wrote; it does so only for two methods that read a list (`mail.search`,
+`mail.list_messages`), and every page's search and reads is reviewed and audited like
+any plan. A hostile page can make a sift go on (by holding one item that is kept), which
+costs time and nothing else. `KASTELLAN_SIFT_MAX_PAGES=1` turns it off.
+
 **Known limitation: `from_me` repeats the `From:` header.** localmail says of
 every message whether the user sent it, by comparing its sender's address with the
 addresses of the user's accounts, and the mail worker passes a `true` on as

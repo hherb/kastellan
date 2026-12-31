@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::params::{ScrapRef, SiftParams};
 use super::table::{as_stored, distinct_kept, Counts};
-use super::next_page::FETCHED_BY_STEP;
+use super::next_page::{PagesStop, FETCHED_BY_STEP};
 use super::SIFT_TOOL;
 use crate::scheduler::inner_loop::result_view::DEFAULT_ITEMS;
 use crate::scheduler::inner_loop::{screen_model_text, sorter_view, SinkBlock, WITHHELD_MARKER};
@@ -36,6 +36,9 @@ pub(crate) enum Stop {
     SorterFailed,
     /// Every read failed, so no item was sorted (#956).
     ReadsFailed,
+    /// Review blocked the reads of a page after the first: what the pages
+    /// before it kept stands, and the next sift begins at that page.
+    Blocked,
     /// The reads plan was blocked, escalated or ended the task: nothing was
     /// sorted (the audit row only; the loop records the plan's own outcome).
     ReadsNotRun,
@@ -51,6 +54,7 @@ impl Stop {
             Stop::Cancelled => "cancelled",
             Stop::SorterFailed => "sorter_failed",
             Stop::ReadsFailed => "reads_failed",
+            Stop::Blocked => "blocked",
             Stop::ReadsNotRun => "reads_not_run",
             Stop::Error => "error",
         }
@@ -80,12 +84,23 @@ pub(crate) struct Reads {
     pub unread_why: Option<String>,
 }
 
-/// What a sift did not look at: the items of its list past the ones it took,
-/// and, when the list was one page of a longer result, the call that fetches
-/// the page after it, or the step that already did ([`super::next_page`]).
+impl Reads {
+    /// Before the first page, of a sift that names `named` reads.
+    pub(crate) fn none(named: usize) -> Self {
+        Reads { made: 0, unread: 0, elements_unread: 0, cut: 0, per_read: vec![0; named], errors: BTreeMap::new(), unread_why: None }
+    }
+}
+
+/// What a sift did not look at: the items of its last page past the ones it
+/// took, and, when there is a page after that, the call that fetches it, or
+/// the step that already did ([`super::next_page`]). `pages`: how many it
+/// went through; `pages_stopped`: why it did not begin the next.
+#[derive(Default)]
 pub(crate) struct Left {
     pub remaining: usize,
     pub next_page: Option<Value>,
+    pub pages: usize,
+    pub pages_stopped: Option<PagesStop>,
 }
 
 /// What the planner is shown (K9): the ref, the criterion, the counts — with
@@ -95,7 +110,8 @@ pub(crate) struct Left {
 /// out. At most [`ROWS_SHOWN`] are shown; `rows_not_shown` counts the kept
 /// rows past those and is absent when every one is shown. A withheld row
 /// has no fields to show: it is counted in `withheld` only. `next_page` is
-/// the page after this list, once no item of it is left ([`Left`]).
+/// the page after this list, once no item of it is left ([`Left`]);
+/// `more_pages` says that there is one, also while items of this one are left.
 ///
 /// The rows' values are model-written from tool output, so each is screened
 /// (shown as [`WITHHELD_MARKER`] if blocked), and if the whole summary would
@@ -113,7 +129,7 @@ pub(crate) fn summary(
     left: Left,
     stopped: Option<Stop>,
 ) -> (Value, Vec<SinkBlock>) {
-    let Left { remaining, next_page } = left;
+    let Left { remaining, next_page, pages, pages_stopped } = left;
     let mut blocks = Vec::new();
     let kept = || rows.iter().filter(|r| r.kind == RowKind::Kept);
     let shown: Vec<Value> = kept()
@@ -130,6 +146,15 @@ pub(crate) fn summary(
     });
     if not_shown > 0 {
         s["rows_not_shown"] = json!(not_shown);
+    }
+    if pages > 1 {
+        s["pages"] = json!(pages);
+    }
+    if let Some(why) = pages_stopped {
+        s["pages_stopped"] = json!(why.as_str());
+    }
+    if next_page.is_some() {
+        s["more_pages"] = json!(true);
     }
     if remaining > 0 {
         s["next_from"] = json!(p.from + c.looked_at);

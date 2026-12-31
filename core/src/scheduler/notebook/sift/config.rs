@@ -1,4 +1,4 @@
-//! The sift's three operator knobs (#922, K3c), read once at boot.
+//! The sift's four operator knobs (#922, K3c), read once at boot.
 
 use super::params::read_key;
 use crate::prompt_assembly::AdvertisedTool;
@@ -20,18 +20,28 @@ pub const DEFAULT_BATCH: usize = 8;
 /// is one more neighbour a hostile one could try to speak for.
 pub const MAX_BATCH: usize = 16;
 
-/// The three knobs, as the daemon runs with them.
+/// How many pages of its search one sift goes through by default (the
+/// operator's choice, 2026-12-31): see [`super::next_page`] for when it goes on.
+pub const DEFAULT_MAX_PAGES: usize = 5;
+
+/// The most the operator may set. Each page is one more search and one more
+/// plan of up to [`SiftConfig::max_reads`] reads from one planner call.
+pub const MAX_PAGES: usize = 20;
+
+/// The four knobs, as the daemon runs with them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiftConfig {
     pub max_reads: usize,
     /// The most items one sorter call decides; 1 is a call per item.
     pub batch: usize,
+    /// The most pages of its search one sift goes through; 1 is the page it was given.
+    pub max_pages: usize,
     pub read_methods: Vec<String>,
 }
 
 impl Default for SiftConfig {
     fn default() -> Self {
-        Self { max_reads: DEFAULT_MAX_READS, batch: DEFAULT_BATCH, read_methods: DEFAULT_READ_METHODS.map(String::from).to_vec() }
+        Self { max_reads: DEFAULT_MAX_READS, batch: DEFAULT_BATCH, max_pages: DEFAULT_MAX_PAGES, read_methods: DEFAULT_READ_METHODS.map(String::from).to_vec() }
     }
 }
 
@@ -42,7 +52,8 @@ pub(crate) fn never_a_read(key: &str) -> bool {
     key == super::SIFT_TOOL || key.starts_with("sift.") || key.contains("invoke_skill")
 }
 
-/// The config from `KASTELLAN_SIFT_MAX_READS`, `KASTELLAN_SIFT_BATCH` and `KASTELLAN_SIFT_READ_METHODS`
+/// The config from `KASTELLAN_SIFT_MAX_READS`, `KASTELLAN_SIFT_BATCH`,
+/// `KASTELLAN_SIFT_MAX_PAGES` and `KASTELLAN_SIFT_READ_METHODS`
 /// (each `None` when unset), checked against the advertised `(tool, method)`
 /// pairs. `handoff.fetch` is a built-in, always known. Unset, the read
 /// methods are the defaults that are advertised: with no mail worker, a
@@ -52,6 +63,7 @@ pub(crate) fn never_a_read(key: &str) -> bool {
 pub fn sift_config(
     max_reads: Option<&str>,
     batch: Option<&str>,
+    max_pages: Option<&str>,
     methods: Option<&str>,
     advertised: &[(String, String)],
 ) -> Result<SiftConfig, String> {
@@ -62,13 +74,8 @@ pub fn sift_config(
             _ => return Err(format!("KASTELLAN_SIFT_MAX_READS={v:?} is not a whole number of reads above 0")),
         },
     };
-    let batch = match batch {
-        None => DEFAULT_BATCH,
-        Some(v) => match v.trim().parse::<usize>() {
-            Ok(n) if (1..=MAX_BATCH).contains(&n) => n,
-            _ => return Err(format!("KASTELLAN_SIFT_BATCH={v:?} is not a whole number of items from 1 to {MAX_BATCH}")),
-        },
-    };
+    let batch = one_to("KASTELLAN_SIFT_BATCH", "items", batch, DEFAULT_BATCH, MAX_BATCH)?;
+    let max_pages = one_to("KASTELLAN_SIFT_MAX_PAGES", "pages", max_pages, DEFAULT_MAX_PAGES, MAX_PAGES)?;
     let known = |m: &str| m == "handoff.fetch" || advertised.iter().any(|(t, am)| read_key(t, am) == m);
     let read_methods = match methods {
         None => DEFAULT_READ_METHODS.into_iter().filter(|m| known(m)).map(String::from).collect(),
@@ -92,7 +99,16 @@ pub fn sift_config(
             listed
         }
     };
-    Ok(SiftConfig { max_reads, batch, read_methods })
+    Ok(SiftConfig { max_reads, batch, max_pages, read_methods })
+}
+
+/// Knob `key` as a whole number of `what` from 1 to `max`; unset, `default`.
+fn one_to(key: &str, what: &str, value: Option<&str>, default: usize, max: usize) -> Result<usize, String> {
+    let Some(v) = value else { return Ok(default) };
+    match v.trim().parse::<usize>() {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(format!("{key}={v:?} is not a whole number of {what} from 1 to {max}")),
+    }
 }
 
 /// The sift's entry in the planner's `<tools>` block (#956): its `allowed`

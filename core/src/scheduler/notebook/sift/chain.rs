@@ -13,7 +13,8 @@ use super::is_sift_plan;
 use super::params::{parse_params, Over, ScrapRef, SiftParams};
 use super::SIFT_TOOL;
 use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
-use crate::scheduler::notebook::repeat::call_key;
+use super::next_page::FETCHED_BY_STEP;
+use crate::scheduler::notebook::repeat::{call_key, key_of, CallKey};
 use crate::scheduler::notebook::reply::notebook_step_of;
 
 /// This run's sifts, newest first: each one's index in `plans`, its call's
@@ -41,6 +42,40 @@ pub(crate) fn span_of(plans: &[PlanRecord], name: &str) -> Option<(usize, String
         Over::Scrapbook(_) => 1,
     };
     Some((p.from, p.list_key(ScrapRef::parse(name).ok()?.task_id, nth)))
+}
+
+/// Did this run's sift `name` leave pages of its search that no sift of the
+/// same question began (issue 1157)? Its summary says whether there was a page after its last
+/// one (`more_pages`); the planner may have fetched that page since and
+/// sifted it. A sift with another criterion over it does not count: that page
+/// was then never asked this question. `None` if `name` did not run in this run.
+pub(crate) fn pages_left(plans: &[PlanRecord], name: &str) -> Option<bool> {
+    let (at, params, summary) = sifts(plans).find(|(_, _, s)| s["scrapbook"] == name)?;
+    if summary["more_pages"] != true {
+        return Some(false);
+    }
+    // The call of the list a sift made as record `at` with these parameters went over.
+    let list_call = |at: usize, p: &SiftParams| match p.over {
+        Over::Step(n) => step_call(&plans[..at], n),
+        Over::Scrapbook(_) => None,
+    };
+    let next = &summary["next_page"];
+    let after = match (next["tool"].as_str(), next["method"].as_str(), next[FETCHED_BY_STEP].as_u64()) {
+        (Some(t), Some(m), _) => Some(key_of(t, m, &next["parameters"])),
+        (_, _, Some(n)) => step_call(&plans[..at], n as u32),
+        // It stopped before its last page's end, or the screen withheld the call.
+        _ => None,
+    };
+    let (Some(after), Ok(mine)) = (after, parse_params(params)) else { return Some(true) };
+    let begun = sifts(plans)
+        .filter_map(|(at, params, _)| Some((at, parse_params(params).ok()?)))
+        .any(|(at, p)| p.question() == mine.question() && list_call(at, &p).as_ref() == Some(&after));
+    Some(!begun)
+}
+
+/// The call whose result is notebook step `n`'s list in `plans`.
+fn step_call(plans: &[PlanRecord], n: u32) -> Option<CallKey> {
+    plans[list_index(plans, n)?].plan.steps.last().map(call_key)
 }
 
 /// Which of step `n`'s lists is its newest in `plans`, from 1, in the order
@@ -400,6 +435,44 @@ pub(crate) mod tests {
         let plans = &plans[..3];
         assert_eq!(totals(plans, "sb:9:3", 12, 3, Some(10)), json!({"sifts": 3, "looked_at": 72, "kept": 12, "distinct": 10}));
         assert_eq!(totals(plans, "sb:9:2", 30, 5, None), json!({"sifts": 2, "looked_at": 60, "kept": 9}), "a two-link chain, rows unread");
+    }
+
+    /// Issue 1157: page 1's sift left page 2. Fetched and sifted with the same
+    /// criterion, nothing of it is left; only fetched, or sifted for something
+    /// else, it still is. A sift that stopped inside its page left it too.
+    #[test]
+    fn a_page_left_is_one_no_sift_of_the_question_began() {
+        let page = |step: u32, cursor: Option<&str>| {
+            let mut r = search_record(step, StepOutcome::Ok(json!({"results": []})));
+            if let Some(c) = cursor {
+                r.plan.steps[0].parameters["cursor"] = json!(c);
+            }
+            r
+        };
+        let over = |step: u32, keep_if: &str| json!({"over": {"step": step}, "keep_if": keep_if, "fields": ["amount"]});
+        let next = json!({"tool": "web-search", "method": "sift.run", "parameters": {"q": "invoices", "cursor": "c2"}});
+        let first = |next: Value| sift_record(over(1, "an invoice"), json!({"scrapbook": "sb:9:2", "more_pages": true, "next_page": next}));
+        let second = |step, keep_if: &str| sift_record(over(step, keep_if), json!({"scrapbook": "sb:9:4"}));
+        let left = |plans: &[PlanRecord]| pages_left(plans, "sb:9:2");
+
+        let mut plans = vec![page(1, None), first(next.clone())];
+        assert_eq!(left(&plans), Some(true));
+        plans.push(page(2, Some("c2")));
+        assert_eq!(left(&plans), Some(true), "fetched, not sifted");
+        plans.push(second(2, "a receipt"));
+        assert_eq!(left(&plans), Some(true), "sifted for something else");
+        plans.push(second(2, "An  invoice"));
+        assert_eq!(left(&plans), Some(false), "the same question, as `question` reads it");
+        assert_eq!(pages_left(&plans, "sb:9:4"), Some(false), "a sift with no page after its own");
+        assert_eq!(pages_left(&plans, "sb:9:7"), None, "no such sift");
+
+        // Page 2 was fetched before: named by its step.
+        let mut named = vec![page(1, None), page(2, Some("c2")), first(json!({"fetched_by_step": 2}))];
+        assert_eq!(left(&named), Some(true));
+        named.push(second(2, "an invoice"));
+        assert_eq!(left(&named), Some(false));
+        let inside = sift_record(over(1, "an invoice"), json!({"scrapbook": "sb:9:2", "more_pages": true, "next_from": 3}));
+        assert_eq!(left(&[page(1, None), inside]), Some(true), "stopped inside its page");
     }
 
     #[test]

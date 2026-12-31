@@ -4,7 +4,8 @@
 //! counted. Moved out of `run.rs`,
 //! which plans the reads before it and writes the scrapbook after it.
 //!
-//! What is counted is always a **prefix** of the list: the items looked at
+//! What is counted is always a **prefix** of the list (through all the pages
+//! a sift goes through, `pages.rs`): the items looked at
 //! are the first `looked_at`, so a sift that stops early can say where the
 //! next one goes on (`next_from`). An item the sorter failed on is not
 //! counted, and neither is any after it, even one its group's call decided.
@@ -115,17 +116,17 @@ enum Together {
 
 impl Sorting<'_> {
     /// Sort `items`, each with its reads (`per_item`, same order), until the
-    /// list ends or something stops it. They are taken in groups
+    /// list ends or something stops it, and add what that comes to to `out`,
+    /// which holds the pages before this one. They are taken in groups
     /// ([`group_is_full`]); with one item a group, each is asked about alone.
-    pub(super) async fn sort(&self, ctx: &TaskContext, items: &[Value], per_item: &[Range<usize>]) -> Sorted {
-        let mut out = Sorted::default();
+    pub(super) async fn sort(&self, ctx: &TaskContext, items: &[Value], per_item: &[Range<usize>], out: &mut Sorted) {
         let mut left: &[(&Value, &Range<usize>)] = &items.iter().zip(per_item).collect::<Vec<_>>();
-        while !left.is_empty() && !self.must_stop(ctx, &mut out).await {
+        while !left.is_empty() && !self.must_stop(ctx, out).await {
             let group = self.next_group(ctx, left);
-            let together = self.sort_together(ctx, &mut out, &group).await;
+            let together = self.sort_together(ctx, out, &group).await;
             for (i, c) in group.iter().enumerate() {
                 if !c.views.blocks.is_empty() {
-                    self.withhold(ctx, &mut out, c).await;
+                    self.withhold(ctx, out, c).await;
                     continue;
                 }
                 let decided = match &together {
@@ -134,25 +135,24 @@ impl Sorting<'_> {
                     // The group's call used up time, so the deadline and the
                     // operator's cancel are looked at again before one more.
                     Together::Asked(_) => {
-                        if self.must_stop(ctx, &mut out).await {
-                            return out;
+                        if self.must_stop(ctx, out).await {
+                            return;
                         }
                         out.asked_alone += 1;
                         None
                     }
                 };
                 match decided {
-                    Some(d) => self.record(ctx, &mut out, c, d, None),
+                    Some(d) => self.record(ctx, out, c, d, None),
                     None => {
-                        if !self.sort_alone(ctx, &mut out, c).await {
-                            return out;
+                        if !self.sort_alone(ctx, out, c).await {
+                            return;
                         }
                     }
                 }
             }
             left = &left[group.len()..];
         }
-        out
     }
 
     /// The first items of `left` that go in one group, as the sorter is shown
@@ -302,6 +302,6 @@ impl Sorting<'_> {
     }
 }
 
-fn past_deadline(ctx: &TaskContext) -> bool {
+pub(super) fn past_deadline(ctx: &TaskContext) -> bool {
     ctx.deadline.is_some_and(|d| Instant::now() >= d)
 }

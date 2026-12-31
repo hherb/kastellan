@@ -434,11 +434,13 @@ pub fn render_env_file(args: &InstallArgs, layout: &Layout) -> String {
     // host system tz; invalid → UTC. Commented by default so the host tz is used.
     s.push_str("# KASTELLAN_TIMEZONE=Australia/Sydney\n");
     // `sift` (notebook mode, #922): how many reads one sift may make, how
-    // many items one model call decides (1 to 16), and the read-only methods it
+    // many items one model call decides (1 to 16), how many pages of its search
+    // it goes through by itself (1 to 20), and the read-only methods it
     // may read with. Commented → the defaults; a bad
     // value (an unadvertised method, a sift or a skill) stops the daemon.
     s.push_str("# KASTELLAN_SIFT_MAX_READS=64\n");
     s.push_str("# KASTELLAN_SIFT_BATCH=8\n");
+    s.push_str("# KASTELLAN_SIFT_MAX_PAGES=5\n");
     s.push_str("# KASTELLAN_SIFT_READ_METHODS=mail.get_message,mail.get_attachment_text,handoff.fetch\n");
     // web.search_batch size cap (queries per batch). Commented → the worker
     // default (8) applies; raise/lower to tune how many independent searches the
@@ -854,6 +856,7 @@ mod tests {
         // The sift's three knobs documented (commented — the defaults).
         assert!(s.contains("# KASTELLAN_SIFT_MAX_READS=64\n"), "{s}");
         assert!(s.contains("# KASTELLAN_SIFT_BATCH=8\n"), "{s}");
+        assert!(s.contains("# KASTELLAN_SIFT_MAX_PAGES=5\n"), "{s}");
         assert!(
             s.contains("# KASTELLAN_SIFT_READ_METHODS=mail.get_message,mail.get_attachment_text,handoff.fetch\n"),
             "{s}"

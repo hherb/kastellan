@@ -22,10 +22,9 @@ pub(super) async fn a_sift_at_the_end_of_a_page_names_the_next_one(pool: &sqlx::
     for stash in [false, true] {
         // The step the sifts run under, and fetch the second page for.
         let under = if stash { 2 } else { 1 };
-        let mut page = search(1, hits(&["m1", "m2"]));
-        page["parameters"]["cursor"] = json!("c1");
-        page["parameters"]["more"] = json!("c2");
-        page["parameters"]["stash"] = json!(stash);
+        let mut page = search(1, json!([]));
+        let pages = json!({"c1": {"results": hits(&["m1", "m2"]), "next_cursor": "c2"}, "c2": {"results": hits(&["m3"])}});
+        page["parameters"] = json!({"query": "invoice", "pages": pages, "cursor": "c1", "stash": stash});
         let sift_from = |over: u32, n: usize| {
             let mut c = sift(under, None);
             c["parameters"]["over"] = json!({"step": over});
@@ -36,7 +35,8 @@ pub(super) async fn a_sift_at_the_end_of_a_page_names_the_next_one(pool: &sqlx::
         if stash {
             first_sift["tick"] = tick(1, "listed");
         }
-        let mut last_page = search(under, hits(&["m3"]));
+        let mut last_page = page.clone();
+        last_page["step"] = json!(under);
         last_page["parameters"]["cursor"] = json!("c2");
         // Both pages' sifts: the second one's name brings in the first by its chain.
         let ctx = new_task(pool, 8).await;

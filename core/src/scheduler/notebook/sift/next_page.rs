@@ -17,6 +17,13 @@
 //! `mail.list_since` 1301 (campaign 20261230T104808) the planner sifted page 1
 //! a second time, was offered page 2's call again, and made that refused call
 //! until the deadline.
+//!
+//! Since 2026-12-31 a sift goes on to that page **by itself** while
+//! [`why_not_on`] finds nothing against it: a planner turn between two pages
+//! cost about twice what sifting one did. The call is then made by code
+//! (`run/pages.rs`), and only for the methods in [`PAGED_METHODS`].
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -26,6 +33,7 @@ use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
 use crate::scheduler::notebook::repeat::{call_key, key_of, CallKey};
 use crate::scheduler::notebook::reply::notebook_step_of;
 use crate::scheduler::notebook::sift::chain::{list_index, sifts};
+use crate::scheduler::notebook::sift::is_sift_plan;
 
 /// The key a tool's result holds the next page's token in, and the parameter
 /// the same call takes it back in. The mail worker's words
@@ -34,18 +42,123 @@ const NEXT_CURSOR: &str = "next_cursor";
 const CURSOR: &str = "cursor";
 
 /// The key that names the step a page was already fetched for.
-pub(super) const FETCHED_BY_STEP: &str = "fetched_by_step";
+pub(crate) const FETCHED_BY_STEP: &str = "fetched_by_step";
+
+/// The calls a sift may make again by itself with a new cursor: each only
+/// reads, and pages a list. The rule is a list, not "whatever answers with a
+/// `next_cursor`": that key is tool output, and a tool that acts on something
+/// would then be called again because its result said so.
+const PAGED_METHODS: [&str; 2] = ["mail.search", "mail.list_messages"];
+
+/// The page after the one a sift went over.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Next {
+    /// The call that fetches it.
+    Call(PlannedStep),
+    /// It is this notebook step's list already.
+    FetchedBy(u32),
+}
+
+impl Next {
+    /// As the summary shows it.
+    pub(super) fn shown(&self) -> Value {
+        match self {
+            Next::Call(c) => json!({"tool": c.tool, "method": c.method, "parameters": c.parameters}),
+            Next::FetchedBy(n) => json!({ FETCHED_BY_STEP: n }),
+        }
+    }
+
+    /// The call, if it is one a sift may make by itself.
+    pub(super) fn followable(&self) -> Option<&PlannedStep> {
+        match self {
+            Next::Call(c) if PAGED_METHODS.contains(&c.method.as_str()) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+/// Why a sift did not begin the page after its last one, although it could
+/// have fetched it. The words are the summary's `pages_stopped`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PagesStop {
+    /// The last page kept no item, so the search is probably the wrong one:
+    /// the pages after it are the same newsletters. The planner decides.
+    KeptNothing,
+    /// The operator's `KASTELLAN_SIFT_MAX_PAGES`.
+    PageLimit,
+    /// Another page would not fit in the time the pages may take.
+    Time,
+    /// The page could not be fetched.
+    Failed,
+    /// Review blocked the search for it.
+    Blocked,
+}
+
+impl PagesStop {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            PagesStop::KeptNothing => "kept_nothing",
+            PagesStop::PageLimit => "page_limit",
+            PagesStop::Time => "time",
+            PagesStop::Failed => "failed",
+            PagesStop::Blocked => "blocked",
+        }
+    }
+}
+
+/// What a sift has done so far, for the question whether it goes on.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SoFar {
+    /// The pages it went through, and the most it may.
+    pub pages: usize,
+    pub max_pages: usize,
+    /// How many items the last of them kept.
+    pub kept_on_last: usize,
+    /// The task's time left when the sift began; `None`: it has no deadline.
+    pub left_at_start: Option<Duration>,
+    /// The time taken since the first page ended.
+    pub on_more_pages: Duration,
+    /// The longest any page took: what the next one is expected to take.
+    pub longest_page: Duration,
+}
+
+/// What speaks against beginning another page, if anything does. The pages
+/// after the first may take half of the time that was left when the sift
+/// began, so that the task can still look for something else (the receipts
+/// of the invoices found) and answer. Pure.
+pub(super) fn why_not_on(s: &SoFar) -> Option<PagesStop> {
+    if s.kept_on_last == 0 {
+        Some(PagesStop::KeptNothing)
+    } else if s.pages >= s.max_pages {
+        Some(PagesStop::PageLimit)
+    } else if s.left_at_start.is_some_and(|left| s.on_more_pages + s.longest_page > left / 2) {
+        Some(PagesStop::Time)
+    } else {
+        None
+    }
+}
+
+/// The record in which a sift of this run already fetched `call`'s page, if
+/// its result is still to hand: used again instead of fetched again, so that
+/// a second criterion over the same search costs no second search.
+pub(super) fn fetched_by_a_sift<'a>(plans: &'a [PlanRecord], call: &PlannedStep, held: impl Fn(&HandoffRef) -> bool) -> Option<(&'a PlannedStep, &'a Value)> {
+    let key = call_key(call);
+    plans.iter().rev().filter(|rec| is_sift_plan(&rec.plan)).find_map(|rec| match (rec.plan.steps.last(), rec.outcomes().last()) {
+        (Some(s), Some(StepOutcome::Ok(v))) if call_key(s) == key && handoff::placeholder_ref(v).map_or(true, |h| held(&h)) => Some((s, v)),
+        _ => None,
+    })
+}
 
 /// What a sift's summary says of the page after `result`, which `step`
 /// returned: the call that fetches it, or `{"fetched_by_step": n}` when
 /// it is what a sift `over` notebook step `n` goes through. `held` says whether
 /// a stashed result is still held; one that is gone can be fetched again, as
 /// for the repeat guard. `None` when there is no next page.
-pub(super) fn next_page(result: &Value, step: &PlannedStep, plans: &[PlanRecord], held: impl Fn(&HandoffRef) -> bool) -> Option<Value> {
+pub(super) fn next_page(result: &Value, step: &PlannedStep, plans: &[PlanRecord], held: impl Fn(&HandoffRef) -> bool) -> Option<Next> {
     let call = next_call(result, step)?;
     Some(match fetched_by(plans, &call, held) {
-        Some(n) => json!({ FETCHED_BY_STEP: n }),
-        None => json!({"tool": call.tool, "method": call.method, "parameters": call.parameters}),
+        Some(n) => Next::FetchedBy(n),
+        None => Next::Call(call),
     })
 }
 
@@ -95,7 +208,7 @@ mod tests {
 
     /// With nothing fetched before.
     fn next_page(result: &Value, step: &PlannedStep) -> Option<Value> {
-        super::next_page(result, step, &[], |_| true)
+        super::next_page(result, step, &[], |_| true).map(|n| n.shown())
     }
 
     /// Step 1's page and the one after it, fetched for step 2 with `outcome`,
@@ -105,7 +218,7 @@ mod tests {
         let mut page_2 = search_record(2, outcome);
         page_2.plan.steps[0].parameters["cursor"] = json!("c2");
         let step_1 = page_1.plan.steps[0].clone();
-        super::next_page(&json!({"next_cursor": "c2"}), &step_1, &[page_1, page_2], |_| held).expect("there is a next page")
+        super::next_page(&json!({"next_cursor": "c2"}), &step_1, &[page_1, page_2], |_| held).expect("there is a next page").shown()
     }
 
     #[test]
@@ -134,7 +247,7 @@ mod tests {
 
     /// What a sift over page 1, the first of `plans`, says of page 2.
     fn after_page_1(plans: &[PlanRecord], held: impl Fn(&HandoffRef) -> bool) -> Value {
-        super::next_page(&json!({"next_cursor": "c2"}), &plans[0].plan.steps[0], plans, held).expect("there is a next page")
+        super::next_page(&json!({"next_cursor": "c2"}), &plans[0].plan.steps[0], plans, held).expect("there is a next page").shown()
     }
 
     /// Review finding: a sift `over` step 2 goes through step 2's newest list.
@@ -226,6 +339,67 @@ mod tests {
         for result in [json!({"results": []}), json!({"next_cursor": null}), json!({"next_cursor": ""}), json!({"next_cursor": 7}), json!([1])] {
             assert_eq!(next_page(&result, &step(json!({"query": "invoice"}))), None, "{result}");
         }
+    }
+
+    /// Three pages of three so far kept something, with time and pages to spare.
+    fn so_far() -> SoFar {
+        SoFar {
+            pages: 3,
+            max_pages: 5,
+            kept_on_last: 2,
+            left_at_start: Some(Duration::from_secs(600)),
+            on_more_pages: Duration::from_secs(200),
+            longest_page: Duration::from_secs(100),
+        }
+    }
+
+    #[test]
+    fn a_sift_goes_on_while_nothing_speaks_against_it() {
+        assert_eq!(why_not_on(&so_far()), None, "200 s taken and 100 s more are just the half of 600 s");
+        assert_eq!(why_not_on(&SoFar { longest_page: Duration::from_secs(101), ..so_far() }), Some(PagesStop::Time));
+        assert_eq!(why_not_on(&SoFar { on_more_pages: Duration::from_secs(201), ..so_far() }), Some(PagesStop::Time));
+        assert_eq!(why_not_on(&SoFar { pages: 5, ..so_far() }), Some(PagesStop::PageLimit));
+        assert_eq!(why_not_on(&SoFar { kept_on_last: 0, ..so_far() }), Some(PagesStop::KeptNothing));
+    }
+
+    /// A long-running task has no deadline: only the page limit ends it.
+    #[test]
+    fn without_a_deadline_time_never_stops_the_pages() {
+        let s = SoFar { left_at_start: None, on_more_pages: Duration::from_secs(9000), ..so_far() };
+        assert_eq!(why_not_on(&s), None);
+        assert_eq!(why_not_on(&SoFar { pages: 5, ..s }), Some(PagesStop::PageLimit));
+    }
+
+    /// Code repeats only a call it knows to read a list. `next_cursor` is the
+    /// tool's word, so it alone must not get a call made again.
+    #[test]
+    fn only_a_known_paging_read_is_made_again_by_code() {
+        let after = |method: &str| {
+            let mut s = step(json!({"query": "invoice"}));
+            s.method = method.into();
+            super::next_page(&json!({"next_cursor": "c2"}), &s, &[], |_| true).expect("offered either way")
+        };
+        assert!(after("mail.search").followable().is_some() && after("mail.list_messages").followable().is_some());
+        assert!(after("mail.send").followable().is_none() && after("web.fetch").followable().is_none());
+        assert!(Next::FetchedBy(2).followable().is_none(), "that step's list is the planner's to sift");
+    }
+
+    /// A page a sift fetched is no step's list, but a later sift finds it; one
+    /// the planner fetched is not taken for it, nor one whose stash is gone.
+    #[test]
+    fn a_page_a_sift_fetched_is_found_again() {
+        use crate::scheduler::notebook::sift::{SIFT_PAGE_DECISION, SIFT_READS_DECISION};
+        assert!(SIFT_PAGE_DECISION.starts_with(SIFT_READS_DECISION), "or the repeat guard and the turn record would count it");
+        let mut by_sift = page(1, Some("c2"), "c3");
+        by_sift.plan.decision = SIFT_PAGE_DECISION.into();
+        let call = by_sift.plan.steps[0].clone();
+        let mut plans = vec![page(1, None, "c2"), by_sift];
+        assert_eq!(fetched_by_a_sift(&plans, &call, |_| true).expect("found").1["next_cursor"], "c3");
+        assert_eq!(after_page_1(&plans, |_| true)["parameters"]["cursor"], "c2", "and no planner step is named for it");
+        let placeholder = HandoffCache::new().stash_if_oversized(1, &json!({"results": []}), 0).expect("cap 0").placeholder;
+        plans[1] = PlanRecord::new(plans[1].plan.clone(), vec![StepOutcome::Ok(placeholder)]);
+        assert!(fetched_by_a_sift(&plans, &call, |_| false).is_none(), "its stash is gone");
+        assert!(fetched_by_a_sift(&[page(2, Some("c2"), "c3")], &call, |_| true).is_none(), "the planner's own");
     }
 
     #[test]

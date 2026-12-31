@@ -30,6 +30,8 @@ pub(crate) struct Counts {
     pub failed_reads: usize,
     /// Items the sift never reached (a cap, the deadline, a sorter failure).
     pub remaining: usize,
+    /// The search the items came from has further pages (issue 1157).
+    pub more_pages: bool,
 }
 
 /// A markdown table of `rows` under `columns`, then a note with the counts.
@@ -387,6 +389,9 @@ fn note(c: &Counts, merged: usize, cut: Option<(usize, usize)>, order: Option<(&
     }
     if c.remaining > 0 {
         parts.push(format!("{} not yet looked at", c.remaining));
+    }
+    if c.more_pages {
+        parts.push("the search has further pages that were not looked at".into());
     }
     if merged > 0 {
         parts.push(format!("{merged} duplicate{} shown once", if merged == 1 { "" } else { "s" }));

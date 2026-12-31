@@ -137,7 +137,7 @@ impl Script {
             correction_during_first_turn: None,
             sorter_replies: Mutex::new(VecDeque::new()),
             sorted: Mutex::new(Vec::new()),
-            sift_cfg: SiftConfig { max_reads: 64, batch: 1, read_methods: vec!["mail.read".into(), "esc.read".into()] },
+            sift_cfg: SiftConfig { max_reads: 64, batch: 1, max_pages: 1, read_methods: vec!["mail.read".into(), "esc.read".into()] },
             sort_delay: std::time::Duration::ZERO,
             cancel_during_sort: None,
             sql_during_sort: None,

@@ -29,14 +29,14 @@ pub(super) fn ctx(plans: Vec<PlanRecord>) -> TaskContext {
 #[test]
 fn coverage_counts_each_list_once() {
     let list = |step| Some(format!("9:step {step}:"));
-    let link = |step, from, looked_at, remaining| Link { name: String::new(), continues: None, list: list(step), from, looked_at, remaining };
+    let link = |step, from, looked_at, remaining| Link { name: String::new(), continues: None, list: list(step), from, looked_at, remaining, more_pages: false };
     let chain = [link(1, 0, 30, 50), link(1, 30, 30, 20), link(1, 60, 20, 0)];
     assert_eq!(coverage(&chain), (80, 0));
     assert_eq!(coverage(&chain[..2]), (60, 20), "the last link left out: its span is unread");
     assert_eq!(coverage(&[link(1, 0, 30, 50), link(1, 0, 30, 50)]), (30, 50), "two sifts over one list's first 30");
     assert_eq!(coverage(&[link(1, 0, 30, 50), link(1, 50, 10, 20)]), (40, 40), "a gap stays unread");
     assert_eq!(coverage(&[link(1, 0, 30, 50), link(2, 0, 5, 75)]), (35, 125), "two lists");
-    let earlier = Link { name: String::new(), continues: None, list: None, from: 0, looked_at: 4, remaining: 0 };
+    let earlier = Link { name: String::new(), continues: None, list: None, from: 0, looked_at: 4, remaining: 0, more_pages: false };
     assert_eq!(coverage(&[link(1, 0, 30, 50), earlier]), (34, 50), "an earlier turn's ref: its own");
     assert_eq!(coverage(&[]), (0, 0));
 }
@@ -55,6 +55,7 @@ fn a_question_that_stopped_part_way_gets_its_own_line() {
         from,
         looked_at,
         remaining,
+        more_pages: false,
     };
     let links = [link(1, None, 0, 50, 0), link(2, None, 0, 50, 0), link(3, None, 0, 50, 0), link(4, None, 0, 0, 50)];
     assert_eq!(coverage(&links), (50, 0));
@@ -147,6 +148,7 @@ fn an_earlier_turn_s_fields_come_from_its_record_in_order() {
         from: 0,
         looked_at: None,
         remaining: 0,
+        more_pages: false,
         list: None,
     };
     let turn = Turn {
@@ -179,9 +181,9 @@ fn an_earlier_turn_s_fields_come_from_its_record_in_order() {
 #[test]
 fn an_earlier_turns_link_counts_from_its_record() {
     let entry = serde_json::json!({"scrapbook": "sb:5:3", "rows": 1, "continues": "sb:5:2", "from": 30, "looked_at": 30, "remaining": 20});
-    let link = Link::of("sb:5:3".into(), Some(&entry), None, 1);
+    let link = Link::of("sb:5:3".into(), Some(&entry), None, None, 1);
     assert_eq!((link.continues.as_deref(), link.from, link.looked_at, link.remaining), (Some("sb:5:2"), 30, 30, 20));
-    let old = Link::of("sb:5:4".into(), Some(&serde_json::json!({"scrapbook": "sb:5:4", "rows": 2})), None, 2);
+    let old = Link::of("sb:5:4".into(), Some(&serde_json::json!({"scrapbook": "sb:5:4", "rows": 2})), None, None, 2);
     assert_eq!((old.from, old.looked_at, old.remaining), (0, 2, 0));
 
     let earlier = |n: u32, continues: Option<u32>, from, looked_at, remaining| Link {
@@ -191,6 +193,7 @@ fn an_earlier_turns_link_counts_from_its_record() {
         from,
         looked_at,
         remaining,
+        more_pages: false,
     };
     let chain = [earlier(2, None, 0, 30, 50), earlier(3, Some(2), 30, 30, 20)];
     assert_eq!(coverage(&chain), (60, 20), "the rest is the last link's");
@@ -210,7 +213,7 @@ fn two_earlier_sifts_over_one_list_count_it_once() {
         if let Some(l) = list {
             e["list"] = serde_json::json!(l);
         }
-        Link::of(format!("sb:5:{n}"), Some(&e), None, 1)
+        Link::of(format!("sb:5:{n}"), Some(&e), None, None, 1)
     };
     assert_eq!(entry(2, Some("5:step 1:hits")).list.as_deref(), Some("5:step 1:hits"));
     assert_eq!(coverage(&[entry(2, Some("5:step 1:hits")), entry(3, Some("5:step 1:hits"))]), (30, 50));
@@ -225,6 +228,37 @@ fn this_runs_link_keys_its_list_from_its_plans() {
     use super::super::chain::{span_of, tests::sift_record};
     let params = serde_json::json!({"over": {"step": 1}, "items": "hits", "keep_if": "x", "fields": ["a"], "from": 30});
     let plans = [sift_record(params, serde_json::json!({"scrapbook": "sb:5:6"}))];
-    let link = Link::of("sb:5:6".into(), None, span_of(&plans, "sb:5:6"), 0);
+    let link = Link::of("sb:5:6".into(), None, span_of(&plans, "sb:5:6"), None, 0);
     assert_eq!((link.from, link.list.as_deref()), (30, Some("5:step 1:hits")));
+}
+
+/// Issue 1157: the note must say when a search goes on past what was looked
+/// at. A sift that stopped inside its page left the pages after it, until a
+/// later one of the same list went through them; each list speaks for itself.
+#[test]
+fn pages_left_are_those_after_each_lists_furthest_sift() {
+    let link = |list: Option<u32>, from, looked_at, remaining, more_pages| Link {
+        name: format!("sb:9:{from}"),
+        continues: None,
+        list: list.map(|n| format!("9:step {n}:")),
+        from,
+        looked_at,
+        remaining,
+        more_pages,
+    };
+    let stopped = || link(Some(1), 0, 60, 40, true);
+    assert!(pages_left(&[stopped()]));
+    assert!(!pages_left(&[stopped(), link(Some(1), 60, 70, 0, false)]), "the next sift went to the end");
+    assert!(pages_left(&[stopped(), link(Some(1), 60, 40, 0, true)]), "or only to the end of that page");
+    assert!(pages_left(&[link(Some(1), 60, 70, 0, false), link(Some(2), 0, 50, 0, true)]), "another list");
+    assert!(!pages_left(&[]));
+
+    // An earlier turn's refs without a list key: a chain's last link speaks.
+    let mut next = link(None, 60, 70, 0, false);
+    next.continues = Some("sb:9:0".into());
+    assert!(!pages_left(&[link(None, 0, 60, 40, true), next]));
+    assert!(pages_left(&[link(None, 0, 60, 40, true)]));
+    let recorded = serde_json::json!({"rows": 1, "looked_at": 50, "more_pages": true});
+    assert!(Link::of("sb:5:2".into(), Some(&recorded), None, None, 1).more_pages, "from its record");
+    assert!(!Link::of("sb:9:2".into(), Some(&recorded), None, Some(false), 1).more_pages, "this run's own word wins");
 }

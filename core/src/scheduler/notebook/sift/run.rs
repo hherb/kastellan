@@ -18,6 +18,9 @@
 //!    made again once first, `run/sort_call.rs`); the item it failed on is not
 //!    counted, so `next_from` starts there. When every read failed, nothing is sorted:
 //!    an item decided on its hit alone would read as a real answer (#956).
+//!    Then steps 2 and 3 again for the next page of the search, as long as
+//!    nothing speaks against it (`run/pages.rs`): each page's search is a
+//!    reviewed plan too, and all of them are one sift, with one scrapbook.
 //! 4. Write the kept and withheld items to the scrapbook (K6), and record the
 //!    sift as one step whose result is a summary of counts, the kept rows and
 //!    the page after the list, if any (K9): that summary is all the planner sees. An error that ends the task
@@ -31,16 +34,15 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use super::params::{ScrapRef, SiftParams};
-use super::summary::{summary, Left, Reads, Stop};
-use super::table::{as_stored, distinct_kept, Counts, SOURCE_TOOL_KEY};
-use super::reads::plan_reads;
-use super::template::{scrap_parts, unread_why};
-use super::item_views::ReadsMade;
+use super::next_page::{Next, PagesStop};
+use super::summary::{summary, Left, Stop};
+use super::table::{as_stored, distinct_kept, SOURCE_TOOL_KEY};
+use super::template::scrap_parts;
 use super::{SIFT_METHOD, SIFT_READS_DECISION, SIFT_TOOL};
 use crate::cassandra::review::ChainReviewStage;
 use crate::cassandra::types::{DataClass, Plan, PlannedStep};
 use crate::scheduler::agent::FormulationMeta;
-use crate::scheduler::inner_loop::execute::{self, ExecState, Executed, StepPolicy};
+use crate::scheduler::inner_loop::execute::{self, ExecState, Executed};
 use crate::scheduler::inner_loop::{
     InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
 };
@@ -49,11 +51,13 @@ use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
 
 mod check;
 use check::check;
+mod pages;
+use pages::{Going, Ready, Through};
 mod rows;
 use rows::{audit, audit_blocks, error_stop, started_payload};
 mod sort_call;
 mod sort_items;
-use sort_items::{Sorted, Sorting};
+use sort_items::Sorted;
 
 /// Audit actions (K12), actor `scheduler`.
 pub(crate) const ACTION_SIFT_STARTED: &str = "sift.started";
@@ -118,55 +122,21 @@ pub(crate) async fn run_sift(
             .map(|code| format!("step {n}'s newest call failed ({code}): this sift went over its earlier successful result")),
         super::params::Over::Scrapbook(_) => None,
     };
-    let items: Vec<Value> = over.items.into_iter().skip(p.from).collect();
-    let batch = plan_reads(&p.read, &items, cfg.max_reads);
     let scrap = ScrapRef { task_id: ctx.task_id, sift: ctx.plan_count as i32 };
     // What every early `sift.finished` row starts with.
     let head = json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(), "over_older": over_older});
     let class = call.classification.max(ctx.classification_floor).max(over.class);
-    // A reply that came back past the deadline makes no reads: the sorter
-    // would stop at the first item anyway (#956).
-    let late = ctx.deadline.is_some_and(|d| Instant::now() >= d);
-    let reads_run = !batch.reads.is_empty() && !late;
-    audit(r.pool, ACTION_SIFT_STARTED, started_payload(ctx, &scrap, &p, items.len(), batch.reads.len(), !reads_run, meta)).await;
+    let mut page = over.page;
+    page.items.drain(..p.from - over.first);
+    let page = Ready::new(page, &p, &cfg, ctx);
+    audit(r.pool, ACTION_SIFT_STARTED, started_payload(ctx, &scrap, &p, page.items.len(), page.batch.reads.len(), !page.reads_run, meta)).await;
 
-    // The reads: one reviewed plan, dispatched past any failed read.
-    let mut made = ReadsMade { outcomes: Vec::new(), tools: Vec::new() };
-    if reads_run {
-        let plan = reads_plan(call, &p, &batch.reads, class);
-        let policy = StepPolicy::SiftReads { cap: cfg.max_reads };
-        let executed = execute::review_and_dispatch(
-            r.pool, r.review, r.dispatcher, ctx, plan, meta, false, None, st, r.outbox, policy,
-        )
-        .await;
-        match executed {
-            Err(e) => return Err(error_stop(r.pool, ctx, head, started, &Counts::default(), 0, e).await),
-            Ok(Executed::Dispatched) => {}
-            Ok(other) => {
-                let mut row = head;
-                row["stopped"] = json!(not_run_stop(&other).as_str());
-                row["ms"] = json!(started.elapsed().as_millis() as u64);
-                audit(r.pool, ACTION_SIFT_FINISHED, row).await;
-                return Ok(other);
-            }
-        }
-        let record = ctx.plans.last().expect("review_and_dispatch pushed the reads' record");
-        made.outcomes = record.outcomes().to_vec();
-        made.tools = record.plan.steps.iter().map(|s| s.tool.clone()).collect();
-    }
-
-    // The sorter. An item with no read to make is decided on its hit as ever:
-    // only a batch whose every item had a read, and none came back, stops.
+    let going = Going { run: &r, call, params: &p, sorter, cfg: &cfg, tool: &over.tool, class, meta, started };
+    let Through { sorted, reads, done, remaining, next, pages_stopped, fetch_error, ended } = going.through(ctx, st, page, over.seen).await;
     let Sorted {
-        counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error, unread, read_errors,
-        undecided_reasons, failure,
-    } = if made.all_failed() && batch.per_item.iter().all(|r| !r.is_empty()) {
-        // Not one read came back: no item is looked at, `next_from` stays.
-        Sorted { stopped: Some(Stop::ReadsFailed), read_errors: made.error_codes(), ..Sorted::default() }
-    } else {
-        let sorting = Sorting { run: &r, sorter, params: &p, tool: &over.tool, made: &made, class, batch: cfg.batch, step: call.step };
-        sorting.sort(ctx, &items, &batch.per_item).await
-    };
+        counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error,
+        undecided_reasons, failure, ..
+    } = sorted;
     *failed_llm_calls = failed_llm_calls.saturating_add(failed_calls);
     if !rows.is_empty() {
         if let Err(e) = scrapbook::append_rows(r.pool, ctx.task_id, scrap.sift, &rows).await {
@@ -186,21 +156,25 @@ pub(crate) async fn run_sift(
         return Err(error_stop(r.pool, ctx, head, started, &counts, 0, e).await);
     }
 
-    let remaining = items.len() - counts.looked_at;
-    // The items looked at are the batch's first `looked_at`.
-    let mut per_read = vec![0usize; p.read.len()];
-    for range in batch.per_item.iter().take(counts.looked_at).filter(|r| !r.is_empty()) {
-        per_read[batch.reads[range.start].0] += 1;
+    if let Some(end) = ended {
+        // Review or the operator ended the turn: no summary. What the pages
+        // before it kept is stored, and counted here.
+        let mut row = head;
+        row["stopped"] = json!(stopped.map(Stop::as_str));
+        row["ms"] = json!(started.elapsed().as_millis() as u64);
+        row["looked_at"] = json!(counts.looked_at);
+        row["kept"] = json!(counts.kept);
+        row["pages"] = json!(done.len());
+        audit(r.pool, ACTION_SIFT_FINISHED, row).await;
+        return Ok(end);
     }
-    // Every item looked at went unread: say why (#956).
-    let all_unread = !p.read.is_empty() && counts.looked_at > 0 && unread == counts.looked_at;
-    let unread_why = all_unread.then(|| unread_why(&p.read, &items[..counts.looked_at], p.from));
-    let elements_unread = batch.elements_unread.iter().take(counts.looked_at).sum();
-    let reads = Reads { made: made.outcomes.len(), unread, elements_unread, cut: batch.cut, per_read, errors: read_errors, unread_why };
-    let more_pages = over.next_page.is_some();
+
     // The step the next page was already fetched for: a number, never the cursor.
-    let next_page_step = over.next_page.as_ref().map_or(Value::Null, |n| n[super::next_page::FETCHED_BY_STEP].clone());
-    let left = Left { remaining, next_page: over.next_page };
+    let next_page_step = match &next {
+        Some(Next::FetchedBy(n)) => json!(n),
+        _ => Value::Null,
+    };
+    let left = Left { remaining, next_page: next.as_ref().map(Next::shown), pages: done.len(), pages_stopped };
     let (mut summary, blocks) = summary(&scrap, &p, &counts, &reads, &rows, left, stopped);
     // Code-written, so it is never screened away with the rows.
     if let Some(prev) = super::chain::continued(&ctx.plans, &call.parameters, p.from) {
@@ -216,7 +190,10 @@ pub(crate) async fn run_sift(
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "looked_at": counts.looked_at, "kept": counts.kept, "withheld": counts.withheld,
         "undecided": counts.undecided, "undecided_reasons": undecided_reasons, "failed_reads": counts.failed_reads, "reads": reads.made,
-        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining, "next_page": more_pages, "next_page_step": next_page_step,
+        "unread": reads.unread, "unread_why": reads.unread_why, "read_errors": reads.errors, "reads_cut": reads.cut, "elements_unread": reads.elements_unread, "items_per_read": reads.per_read, "remaining": remaining, "next_page": next.is_some(), "next_page_step": next_page_step,
+        "pages": done.len(), "pages_stopped": pages_stopped.map(PagesStop::as_str), "next_page_error": fetch_error,
+        "page_items": done.iter().map(|d| d.items).collect::<Vec<_>>(), "page_kept": done.iter().map(|d| d.kept).collect::<Vec<_>>(),
+        "page_ms": done.iter().map(|d| d.ms).collect::<Vec<_>>(),
         "stopped": stopped.map(Stop::as_str), "sorter_calls": sorter_calls, "sorter_error": sorter_error,
         "group_calls": group_calls, "asked_alone": asked_alone, "group_error": group_error,
         "sorter_retries": sorter_retries, "sorter_retry_error": sorter_retry_error,
@@ -337,8 +314,8 @@ async fn push_summary(pool: &PgPool, ctx: &mut TaskContext, call: &CallSpec, cla
     ctx.plans.push(record);
 }
 
-/// Why a sift whose reads plan did not come back `Dispatched` stopped: an
-/// operator's cancel seen during the reads is a cancel (issue 1053), any
+/// Why a sift whose reads (or next page) did not come back `Dispatched` stopped: an
+/// operator's cancel seen during them is a cancel (issue 1053), any
 /// other early end is `reads_not_run`. Pure.
 fn not_run_stop(e: &Executed) -> Stop {
     match e {

@@ -338,6 +338,7 @@ fn a_sift_leaves_its_scrapbook_and_its_reads_are_not_calls() {
             from: 0,
             looked_at: None,
             remaining: 0,
+            more_pages: false,
             list: None,
         }]
     );
@@ -437,6 +438,25 @@ fn a_sift_records_the_span_of_its_list_it_looked_at() {
     assert!(shown[1].get("remaining").is_none(), "absent when 0: {shown}");
     let old: TurnScrapbook = serde_json::from_value(serde_json::json!({"scrapbook": "sb:7:2", "rows": 1})).unwrap();
     assert_eq!(old.looked_at, None, "a record stored before the counts still parses, and says it has none");
+}
+
+/// Issue 1157: a follow-up ("which of those are unpaid?") that sees
+/// `looked_at: 50` and nothing else takes one page for the whole search.
+#[test]
+fn a_sift_records_that_its_search_has_further_pages() {
+    use crate::scheduler::notebook::sift::{SIFT_METHOD, SIFT_TOOL};
+    let sift = |summary| {
+        let params = serde_json::json!({"over": {"step": 1}, "keep_if": "an invoice", "fields": ["a"]});
+        PlanRecord::new(plan_with(vec![step(SIFT_TOOL, SIFT_METHOD, params, DataClass::Personal)]), vec![StepOutcome::Ok(summary)])
+    };
+    let one = sift(serde_json::json!({"scrapbook": "sb:7:2", "kept": 3, "looked_at": 50, "more_pages": true, "next_page": {"parameters": {"cursor": "secret"}}}));
+    let whole = sift(serde_json::json!({"scrapbook": "sb:7:3", "kept": 3, "looked_at": 50}));
+    let record = from_plans(&[one, whole], DataClass::Public);
+    let shown = serde_json::to_value(&record.scrapbooks).unwrap();
+    assert_eq!(shown[0]["more_pages"], true, "{shown}");
+    assert!(shown[1].get("more_pages").is_none(), "absent when it has none: {shown}");
+    assert!(!shown.to_string().contains("secret"), "never the cursor: {shown}");
+    assert_eq!(serde_json::from_value::<Vec<TurnScrapbook>>(shown).unwrap(), record.scrapbooks, "and it reads back");
 }
 
 /// Issue 1058: two separate sifts over one list were counted as two lists
