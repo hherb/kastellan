@@ -432,14 +432,6 @@ fn with_corrections(base: &str, corrections: &[Correction]) -> String {
     corrections.iter().fold(base.to_string(), |s, c| format!("{s}\n\nOperator correction: {}", c.text))
 }
 
-/// Every class of data the task touched (C1): each ticked or failed step's,
-/// and every dispatched call's — a further call for one step, or a step later
-/// replanned away, included.
-fn touched(state: &NotebookState, plans: &[PlanRecord]) -> Vec<DataClass> {
-    let dispatched = plans.iter().flat_map(|r| r.plan.steps.iter().take(r.outcomes().len()).map(|s| s.classification));
-    state.touched.iter().copied().chain(dispatched).collect()
-}
-
 /// The entry that records how the task ended, for the outcomes that end it
 /// with an answer or a cancel. A suspended, blocked or failed task writes
 /// none: an `awaiting_operator` task resumes and needs its notebook open.
@@ -491,3 +483,5 @@ mod unread_reply_tests;
 mod at_once_tests;
 
 mod again;
+mod class;
+use class::touched;
