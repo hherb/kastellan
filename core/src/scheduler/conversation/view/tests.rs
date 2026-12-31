@@ -40,6 +40,7 @@ fn scrapbook() -> crate::scheduler::conversation::record::TurnScrapbook {
         from: 0,
         looked_at: None,
         remaining: 0,
+        more_pages: false,
         list: None,
     }
 }

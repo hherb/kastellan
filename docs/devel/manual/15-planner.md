@@ -236,7 +236,8 @@ nothing; a new one resumes with `after_seq`.
 
 `sift` (tool `sift`, method `sift.run`; the name is reserved in
 `registry_build`) is a **core built-in**. One
-call applies one criterion to every item of a candidate list: its reads are
+call applies one criterion to every item of a candidate list, and to the
+next pages of the same search as long as they keep something: each page's reads are
 **one reviewed plan** (read-only methods only, capped), each item goes to a
 small "sorter" LLM call (`prompts/sift_sorter.md`, through `llm-router`), up to
 `KASTELLAN_SIFT_BATCH` items in one call, and
@@ -245,7 +246,8 @@ the kept items with their extracted fields land in `task_scrapbook`
 counts and the kept rows, each value screened: the first 20 of them
 (`sift/summary.rs` `ROWS_SHOWN`, which is what its view shows of any list),
 so that it can add them up or take some out; `rows_not_shown` counts the
-rest. At the end of a page of a longer search it also sees `next_page`: the
+rest. When the search goes on past the last page looked at it also sees
+`more_pages`, why the sift did not go on (`pages_stopped`), and `next_page`: the
 call for the next page, or the step whose list that page already is
 (`sift/next_page.rs`). An answer can name a scrapbook (`sb:<task_id>:<sift>`)
 and **code** renders it as a table. A follow-up may read an earlier turn's
@@ -258,7 +260,7 @@ What binds when you change it:
   write fails, the sift is refused). A resumed run seeds its turn past the
   scrapbook's highest sift, so a number is not reused.
 - **A long list takes a chain.** One sift looks at most
-  `KASTELLAN_SIFT_MAX_READS` items; the next goes on `from` the last one's
+  `KASTELLAN_SIFT_MAX_READS` items of a page; the next goes on `from` the last one's
   `next_from` and `continues` it, and an answer's table naming the last ref
   shows the whole chain (an earlier turn's too, from its turn record,
   `chain::expand` / `chain::recorded`). `over: {"step": n}` continues an
@@ -266,6 +268,20 @@ What binds when you change it:
   that step ends the chain. `SiftParams::list_key` identifies a list, so two
   sifts over one list are counted once; each page one step fetched is a list
   of its own (`step 2 list 3`, numbered by `chain::span_of`).
+- **A sift goes through the pages of its search by itself** (`sift/run/pages.rs`;
+  [design](../../superpowers/specs/2026-12-31-sift-follows-the-pages-design.md)).
+  It begins the next page while the last one kept something, it has taken fewer
+  than `KASTELLAN_SIFT_MAX_PAGES`, and another page as long as the longest so far
+  fits in **half of the time that was left when it started** (`why_not_on`). The
+  search for a page is a reviewed plan of its own, and code makes it only for
+  the methods in `PAGED_METHODS`: `next_cursor` is the tool's word, so a tool
+  that acts on something must never be on that list. Those plans begin with
+  `SIFT_READS_DECISION`, which is what keeps them out of the repeat guard, the
+  turn record and `list_index`; their `plan.formulate` rows name `code` as the
+  author, because the planner's cost stands on one row a turn. `from` counts
+  through the pages, which later sifts of the run find again
+  (`fetched_by_a_sift`), so a new criterion begins at the first page and fetches
+  none twice. A failed or blocked page keeps the rows before it.
 - **The table code adds is of one question** (`sift/answer/left_out.rs`).
   When an answer names no table, code offers one (the show-back) or
   attaches one (a forced answer). Both name the sifts of the question asked
@@ -284,10 +300,15 @@ What binds when you change it:
   `read_errors` by code, `unread_why` when nothing could be read, `over_older`
   when a newer call on the listed step failed, and `stopped`
   (`summary::Stop`: `time`, `cancelled`, `sorter_failed`, `reads_failed`,
-  `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
+  `blocked`, `reads_not_run`, `error`). `sift.started` / `sift.finished` audit rows carry
   the same, except that `next_page` there only says whether the list has a next
   page (also while items of this one are left), and `next_page_step` names the
-  step that holds it; never the cursor.
+  step that holds it; never the cursor. `page_items`, `page_kept` and `page_ms`
+  there are lists with one number a page, `next_page_error` says why a page could
+  not be fetched.
+- **A table says when its search goes on**: "the search has further pages that
+  were not gone through" (`answer/coverage.rs` `pages_left`, `chain::pages_left`),
+  and a turn's record keeps `more_pages` for a follow-up.
 - **Several items share a sorter call** (`sift/batch.rs`, `sift/run/sort_items.rs`):
   a group is `KASTELLAN_SIFT_BATCH` items, or fewer when they are long
   (`GROUP_BYTES`). Each decision carries its item's number. An item with no
@@ -325,8 +346,9 @@ What binds when you change it:
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `KASTELLAN_PLANNER_MODE` | `notebook` | Only `notebook` (or unset). `classic` — the retired loop (#993) — or any other value stops the daemon at boot. |
-| `KASTELLAN_SIFT_MAX_READS` | `64` | Most reads (and items) one sift takes. Must be > 0. |
+| `KASTELLAN_SIFT_MAX_READS` | `64` | Most reads (and items) one sift takes of a page. Must be > 0. |
 | `KASTELLAN_SIFT_BATCH` | `8` | Most items one sorter call decides, 1 to 16. `1` is a call per item: slower, and no item shares a prompt with another. |
+| `KASTELLAN_SIFT_MAX_PAGES` | `5` | Most pages of its search one sift goes through, 1 to 20. `1` is the page it was given. |
 | `KASTELLAN_SIFT_READ_METHODS` | `mail.get_message,mail.get_attachment_text,handoff.fetch` | Methods a sift may read with. An unadvertised method, a sift or a skill stops the daemon at boot. Unset, the default keeps only the advertised ones. The planner sees the list in the `sift` entry of its `<tools>`. |
 | `KASTELLAN_PROMPTS_DIR` | `prompts` (relative to CWD) | Where prompt files are loaded from; the installer sets it to `~/.local/share/kastellan/prompts`. |
 | `KASTELLAN_TIMEZONE` | host zone | IANA zone for the trusted `now` field in the prompt. |

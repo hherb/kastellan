@@ -79,12 +79,12 @@ fn the_note_names_only_what_happened() {
     let rows = [row(1, RowKind::Kept, json!({"a": "1"}))];
     let t = render(&rows, &cols(&["a"]), None, &counts(63, 18));
     assert!(t.ends_with("18 kept of 63 looked at."), "{t}");
-    let all = Counts { looked_at: 63, kept: 18, withheld: 1, undecided: 3, failed_reads: 2, remaining: 7 };
+    let all = Counts { looked_at: 63, kept: 18, withheld: 1, undecided: 3, failed_reads: 2, remaining: 7, more_pages: true };
     let t = render(&rows, &cols(&["a"]), None, &all);
     assert!(
         t.ends_with(
             "18 kept of 63 looked at; 1 withheld by the safety screen; 2 could not be read; 3 undecided; \
-             7 not yet looked at."
+             7 not yet looked at; the search has further pages that were not gone through."
         ),
         "{t}"
     );

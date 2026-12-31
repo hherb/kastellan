@@ -165,22 +165,32 @@ fn the_sorter_prompt_documents_its_reply() {
     }
 }
 
-/// A sift over one page of a longer search ends with `remaining: 0` and a
-/// `next_page` (`sift/next_page.rs`). The prompt must say what both mean, or
-/// the planner answers from the first page (kbench `mail.currently_due`,
-/// 2026-12-30), and when not to go on, or it pages through newsletters until
-/// the deadline.
+/// A sift goes on through the pages of its search by itself, and stops when
+/// one keeps nothing, at the operator's limit, or when its share of the time is
+/// used (`sift/next_page.rs`). The prompt must name each reason, by the word
+/// the code writes, and say what to do about it: without that the planner
+/// answers from the pages it has, or pages through newsletters until the
+/// deadline (kbench `mail.currently_due` and `mail.paid`, 2026-12-30).
 #[test]
 fn the_notebook_prompt_says_what_a_next_page_means() {
+    use crate::scheduler::notebook::sift::next_page::PagesStop;
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.pop();
     p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
     let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
     let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(prompt.contains("`next_page` (when present) means that the list was **one page of a longer search**"), "what it means");
-    assert!(prompt.contains("`remaining: 0` counts this page only"), "what `remaining` does not say");
-    assert!(prompt.contains("make that call exactly as `next_page` gives it, for the step you are on"), "how to go on: a done step cannot be called");
-    assert!(prompt.contains("search again more narrowly"), "when not to go on");
-    assert!(prompt.contains("`{\"fetched_by_step\": n}` you already have that page"), "a page fetched before is sifted, not fetched again");
-    assert!(prompt.contains("name every page's scrapbook in the answer's `table`"), "one page's table is not the whole list");
+    let has = |needle: &str, why: &str| assert!(prompt.contains(needle), "{why}: missing {needle:?}");
+    has("goes on to the **next pages** of the same search by itself", "that the planner need not");
+    has("`pages` (when present) says how many pages", "what the counts are of");
+    has("`more_pages: true` means that the search has **further pages**", "what it means");
+    has("`remaining: 0` counts the last page only", "what `remaining` does not say");
+    has("`pages_stopped` says why", "the key");
+    for why in [PagesStop::KeptNothing, PagesStop::PageLimit, PagesStop::Time, PagesStop::Failed, PagesStop::Blocked] {
+        has(&format!("`{}`", why.as_str()), "each reason");
+    }
+    has("make that call exactly as `next_page` gives it, for the step you are on", "how to go on: a done step cannot be called");
+    has("search again more narrowly", "when not to go on");
+    has("`{\"fetched_by_step\": n}` you already have that page", "a page fetched before is sifted, not fetched again");
+    has("name both scrapbooks in the answer's `table`", "one table is not the whole list");
+    has("say in your answer that it was not gone through to its end", "an answer from part of a search");
 }

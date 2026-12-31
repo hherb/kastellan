@@ -52,6 +52,15 @@ pub(crate) struct SiftParams {
 }
 
 impl SiftParams {
+    /// What this sift asks: the words of its `keep_if`, in lower case. Two
+    /// sifts with the same are sifts of **one question**, however the model
+    /// spaced or capitalised the criterion the second time; any other
+    /// difference is another question, because code cannot tell a reworded
+    /// criterion from a new one. Pure.
+    pub(crate) fn question(&self) -> String {
+        self.keep_if.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+
     /// An opaque name for the list this sift goes over, `task_id` being the
     /// task that ran it: sifts with the same key went through one list
     /// (#1015), in this run or an earlier turn's (issue 1058). A step's key

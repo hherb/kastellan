@@ -13,7 +13,8 @@ use super::is_sift_plan;
 use super::params::{parse_params, Over, ScrapRef, SiftParams};
 use super::SIFT_TOOL;
 use crate::scheduler::inner_loop::{PlanRecord, StepOutcome};
-use crate::scheduler::notebook::repeat::call_key;
+use super::next_page::FETCHED_BY_STEP;
+use crate::scheduler::notebook::repeat::{call_key, key_of, CallKey};
 use crate::scheduler::notebook::reply::notebook_step_of;
 
 /// This run's sifts, newest first: each one's index in `plans`, its call's
@@ -41,6 +42,55 @@ pub(crate) fn span_of(plans: &[PlanRecord], name: &str) -> Option<(usize, String
         Over::Scrapbook(_) => 1,
     };
     Some((p.from, p.list_key(ScrapRef::parse(name).ok()?.task_id, nth)))
+}
+
+/// Did this run's sift `name` leave pages of its search that no sift of the
+/// same question went through (issue 1157)? Its summary says whether there was
+/// a page after its last one (`more_pages`); the planner may have fetched that
+/// page since and sifted it. That sift then speaks for the pages after its
+/// own: an answer's table does not name it when it kept nothing. A sift with
+/// another criterion over the page does not count: the page was then never
+/// asked this question. `None` if `name` did not run in this run.
+pub(crate) fn pages_left(plans: &[PlanRecord], name: &str) -> Option<bool> {
+    let sift = sifts(plans).find(|(_, _, s)| s["scrapbook"] == name)?;
+    Some(left_after(plans, sift, &mut Vec::new()))
+}
+
+/// [`pages_left`] of the sift that record `at` of `plans` is. `asked`: the
+/// records whose answer waits for this one. A search whose pages lead back to
+/// one of them has no page after them.
+fn left_after(plans: &[PlanRecord], (at, params, summary): (usize, &Value, &Value), asked: &mut Vec<usize>) -> bool {
+    if summary["more_pages"] != true || asked.contains(&at) {
+        return false;
+    }
+    // The call of the list a sift made as record `at` with these parameters went over.
+    let list_call = |at: usize, p: &SiftParams| match p.over {
+        Over::Step(n) => step_call(&plans[..at], n),
+        Over::Scrapbook(_) => None,
+    };
+    let next = &summary["next_page"];
+    let after = match (next["tool"].as_str(), next["method"].as_str(), next[FETCHED_BY_STEP].as_u64()) {
+        (Some(t), Some(m), _) => Some(key_of(t, m, &next["parameters"])),
+        (_, _, Some(n)) => step_call(&plans[..at], n as u32),
+        // It stopped before its last page's end, or the screen withheld the call.
+        _ => None,
+    };
+    let (Some(after), Ok(mine)) = (after, parse_params(params)) else { return true };
+    asked.push(at);
+    // One of them went to the end of that page, and nothing is left after it.
+    let gone_through = sifts(plans).any(|sift| {
+        let (i, params, summary) = sift;
+        summary["remaining"].as_u64().unwrap_or(0) == 0
+            && parse_params(params).is_ok_and(|p| p.question() == mine.question() && list_call(i, &p).as_ref() == Some(&after))
+            && !left_after(plans, sift, asked)
+    });
+    asked.pop();
+    !gone_through
+}
+
+/// The call whose result is notebook step `n`'s list in `plans`.
+fn step_call(plans: &[PlanRecord], n: u32) -> Option<CallKey> {
+    plans[list_index(plans, n)?].plan.steps.last().map(call_key)
 }
 
 /// Which of step `n`'s lists is its newest in `plans`, from 1, in the order
@@ -135,6 +185,16 @@ pub(crate) fn continued(plans: &[PlanRecord], params: &Value, from: usize) -> Op
     prev["scrapbook"].as_str().map(String::from)
 }
 
+/// How many items the chain kept that a sift with `params`, starting at
+/// `from`, goes on with ([`continued`]); 0 when it continues none. A sift that
+/// begins inside a page asks this: "the page kept nothing" is about the whole
+/// page, of which it sees only the end.
+pub(crate) fn kept_before(plans: &[PlanRecord], params: &Value, from: usize) -> usize {
+    let prev = continued(plans, params, from);
+    let Some(s) = prev.as_deref().and_then(|name| summary_of(plans, name)) else { return 0 };
+    s["chain"]["kept"].as_u64().or_else(|| s["kept"].as_u64()).unwrap_or(0) as usize
+}
+
 /// The entry an earlier turn's record keeps for its sift `name`, from the
 /// `scrapbooks` the conversation shows, if a shown turn lists it.
 pub(crate) fn recorded<'a>(conversation: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -196,218 +256,4 @@ fn but_from(params: &Value) -> Option<SiftParams> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::cassandra::types::{DataClass, Plan, PlannedStep};
-    use crate::scheduler::notebook::reply::NOTEBOOK_STEP_RATIONALE;
-
-    pub(crate) fn sift_record(params: Value, summary: Value) -> PlanRecord {
-        record(SIFT_TOOL, String::new(), params, vec![StepOutcome::Ok(summary)])
-    }
-
-    /// The call that produced notebook step `step`'s list, with `outcome`.
-    pub(crate) fn search_record(step: u32, outcome: StepOutcome) -> PlanRecord {
-        record("web-search", format!("{NOTEBOOK_STEP_RATIONALE}{step}"), json!({"q": "invoices"}), vec![outcome])
-    }
-
-    /// One step per outcome, each the same call.
-    fn record(tool: &str, rationale: String, params: Value, outcomes: Vec<StepOutcome>) -> PlanRecord {
-        let step = PlannedStep {
-            tool: tool.into(),
-            method: "sift.run".into(),
-            parameters: params,
-            returns: "kept".into(),
-            done_when: "sorted".into(),
-            classification: DataClass::Personal,
-        };
-        let plan = Plan {
-            context: String::new(),
-            decision: "kept".into(),
-            rationale,
-            steps: vec![step; outcomes.len()],
-            result: None,
-            data_ceiling: None,
-            refused: None,
-            floor_request: None,
-            l1_insight: None,
-            l3_skill: None,
-            invoke_skill: None,
-            python_skill: None,
-        };
-        PlanRecord::new(plan, outcomes)
-    }
-
-    pub(crate) fn params(from: usize, keep_if: &str) -> Value {
-        json!({"over": {"step": 1}, "keep_if": keep_if, "fields": ["amount"], "from": from})
-    }
-
-    /// Step 1's list, then three sifts down it: 0..30, 30..60, 60.. Each
-    /// sift is a call for step 1 too, as when the planner sifts its own
-    /// step's list, so a sift's record must never count as step 1's list.
-    fn chain_of_three() -> Vec<PlanRecord> {
-        let sift = |p, s| record(SIFT_TOOL, format!("{NOTEBOOK_STEP_RATIONALE}1"), p, vec![StepOutcome::Ok(s)]);
-        vec![
-            search_record(1, StepOutcome::Ok(json!([]))),
-            sift(params(0, "an invoice"), json!({"scrapbook": "sb:9:2", "next_from": 30})),
-            sift(params(30, "an invoice"), json!({"scrapbook": "sb:9:3", "next_from": 60, "continues": "sb:9:2"})),
-            sift(params(60, "an invoice"), json!({"scrapbook": "sb:9:4", "continues": "sb:9:3"})),
-        ]
-    }
-
-    #[test]
-    fn a_sift_from_the_last_ones_next_from_continues_it() {
-        let plans = &chain_of_three()[..2];
-        assert_eq!(continued(plans, &params(30, "an invoice"), 30).as_deref(), Some("sb:9:2"));
-        let mut copied = params(30, "an invoice");
-        copied["continues"] = json!("sb:9:1");
-        assert_eq!(continued(plans, &copied, 30).as_deref(), Some("sb:9:2"), "a copied `continues` is ignored");
-        let mut spelled = params(30, "an invoice");
-        spelled["items"] = Value::Null;
-        assert_eq!(continued(plans, &spelled, 30).as_deref(), Some("sb:9:2"), "review finding: `items: null` is no `items`");
-    }
-
-    #[test]
-    fn a_new_criterion_another_start_or_the_first_sift_continues_nothing() {
-        let plans = &chain_of_three()[..2];
-        assert_eq!(continued(plans, &params(30, "a receipt"), 30), None, "another criterion");
-        assert_eq!(continued(plans, &params(20, "an invoice"), 20), None, "not where the last one stopped");
-        assert_eq!(continued(plans, &params(0, "an invoice"), 0), None, "from the start");
-        let other_list = json!({"over": {"step": 3}, "keep_if": "an invoice", "fields": ["amount"], "from": 30});
-        assert_eq!(continued(plans, &other_list, 30), None, "another list");
-    }
-
-    /// Review finding: a re-run from 30 (C) must not hide A from a later D:
-    /// the newest same-parameter sift is not always the one continued.
-    #[test]
-    fn a_rerun_does_not_hide_the_sift_continued() {
-        let mut plans = chain_of_three();
-        plans.pop();
-        plans.push(sift_record(params(30, "an invoice"), json!({"scrapbook": "sb:9:4", "next_from": 60, "continues": "sb:9:2"})));
-        assert_eq!(continued(&plans, &params(30, "an invoice"), 30).as_deref(), Some("sb:9:2"), "C continues A, not B");
-        assert_eq!(continued(&plans, &params(60, "an invoice"), 60).as_deref(), Some("sb:9:4"), "D, the newest at 60");
-    }
-
-    /// #959: step 1 run again between two sifts is another list, so a sift
-    /// `from` the first one's `next_from` goes over items it never saw and
-    /// continues nothing. A re-run that failed, even after an `Ok` step (an
-    /// invoked skill, #996), left the list as it was; another step's call is
-    /// not step 1's list; and `over` a scrapbook is never cut by a re-run.
-    #[test]
-    fn a_rerun_of_the_listed_step_between_sifts_ends_the_chain() {
-        let mut plans = chain_of_three();
-        plans.truncate(2);
-        plans.push(search_record(1, StepOutcome::Err { code: "UPSTREAM".into(), detail: "down".into() }));
-        assert_eq!(continued(&plans, &params(30, "an invoice"), 30).as_deref(), Some("sb:9:2"), "a failed re-run");
-        let err = || StepOutcome::Err { code: "UPSTREAM".into(), detail: "down".into() };
-        let rationale = format!("{NOTEBOOK_STEP_RATIONALE}1");
-        plans.push(record("web-search", rationale, json!({"q": "invoices"}), vec![StepOutcome::Ok(json!(["x"])), err()]));
-        assert_eq!(continued(&plans, &params(30, "an invoice"), 30).as_deref(), Some("sb:9:2"), "a skill whose last step failed");
-        plans.push(search_record(2, StepOutcome::Ok(json!(["another step's list"]))));
-        assert_eq!(continued(&plans, &params(30, "an invoice"), 30).as_deref(), Some("sb:9:2"), "another step's call");
-        plans.push(search_record(1, StepOutcome::Ok(json!(["another list"]))));
-        assert_eq!(continued(&plans, &params(30, "an invoice"), 30), None, "a new list");
-        let over_sb = |from| json!({"over": {"scrapbook": "sb:9:2"}, "keep_if": "x", "fields": ["amount"], "from": from});
-        plans.push(sift_record(over_sb(0), json!({"scrapbook": "sb:9:5", "next_from": 30})));
-        plans.push(search_record(1, StepOutcome::Ok(json!([]))));
-        assert_eq!(continued(&plans, &over_sb(30), 30).as_deref(), Some("sb:9:5"), "a scrapbook's rows never change");
-    }
-
-    /// A step that fetches one page of a search after another holds a list for
-    /// each, so the sifts over them, whose parameters are the same, looked at
-    /// two lists: a table joining them counts both pages. A page fetched again
-    /// (its stash was gone, #964) is the list it was.
-    #[test]
-    fn each_page_a_step_fetched_is_a_list_of_its_own() {
-        let page = |cursor: &str| {
-            let rationale = format!("{NOTEBOOK_STEP_RATIONALE}1");
-            record("mail", rationale, json!({"q": "invoices", "cursor": cursor}), vec![StepOutcome::Ok(json!([]))])
-        };
-        let sift = |n: u32| sift_record(params(0, "an invoice"), json!({"scrapbook": format!("sb:9:{n}")}));
-        let plans = [page("a"), sift(2), sift(3), page("b"), sift(5), page("a"), sift(7)];
-        let list = |n: u32| span_of(&plans, &format!("sb:9:{n}")).expect("it ran").1;
-        assert_eq!(list(2), "9:step 1:");
-        assert_eq!(list(3), list(2), "two sifts over one page");
-        assert_eq!(list(5), "9:step 1 list 2:");
-        assert_eq!(list(7), list(2), "page a again");
-        assert_eq!(span_of(&plans, "sb:9:4"), None, "no such sift");
-    }
-
-    /// #956: a sift `over` step 1 goes through step 1's newest *success*; when
-    /// a newer call for step 1 failed (a skill whose last step failed too),
-    /// the sift says so with that call's code. A sift's own record, or
-    /// another step's call, is not step 1's newest call; a call review
-    /// blocked (no record) is, while it is newer than the newest record.
-    #[test]
-    fn a_failed_call_after_the_listed_success_is_named() {
-        let err = |code: &str| StepOutcome::Err { code: code.into(), detail: "down".into() };
-        let none: &[RefusedCall] = &[];
-        let mut plans = chain_of_three();
-        plans.truncate(2);
-        assert_eq!(failed_since(&plans, none, 1), None, "the newest call is the list, a sift's record is not a call");
-        let rationale = format!("{NOTEBOOK_STEP_RATIONALE}1");
-        let failed_sift = record(SIFT_TOOL, rationale.clone(), params(30, "an invoice"), vec![err("SIFT")]);
-        plans.push(failed_sift);
-        assert_eq!(failed_since(&plans, none, 1), None, "a failed sift's record is not a call either");
-        let blocked = [RefusedCall { at: plans.len(), step: 1, code: "BLOCKED".into() }];
-        assert_eq!(failed_since(&plans, &blocked, 1).as_deref(), Some("BLOCKED"), "a blocked call");
-        assert_eq!(failed_since(&plans, &blocked, 2), None, "another step's refusal");
-        plans.push(search_record(1, err("UPSTREAM")));
-        assert_eq!(failed_since(&plans, none, 1).as_deref(), Some("UPSTREAM"));
-        plans.push(record("web-search", rationale, json!({"q": "x"}), vec![StepOutcome::Ok(json!(["x"])), err("TIMEOUT")]));
-        assert_eq!(failed_since(&plans, none, 1).as_deref(), Some("TIMEOUT"), "a skill's last step");
-        plans.push(search_record(2, StepOutcome::Ok(json!([]))));
-        assert_eq!(failed_since(&plans, none, 1).as_deref(), Some("TIMEOUT"), "another step's call");
-        plans.push(search_record(1, StepOutcome::Ok(json!([]))));
-        assert_eq!(failed_since(&plans, &blocked, 1), None, "a new success is the list, newer than the refusal");
-    }
-
-    #[test]
-    fn the_last_name_expands_to_the_whole_chain_oldest_first() {
-        let plans = chain_of_three();
-        assert_eq!(expand(&plans, &[], "sb:9:4"), ["sb:9:2", "sb:9:3", "sb:9:4"]);
-        assert_eq!(expand(&plans, &[], "sb:9:2"), ["sb:9:2"], "the first link continues nothing");
-        assert_eq!(expand(&plans, &[], "sb:7:1"), ["sb:7:1"], "a ref no run or record names stands alone");
-    }
-
-    /// #956: an earlier turn's chain was not expanded, because only this
-    /// run's summaries were read. Its turn record keeps each link's
-    /// `continues`, so naming the last link brings in the rest; a link the
-    /// record does not list (dropped to fit) ends the chain there. This
-    /// run's summary wins over a record naming the same ref.
-    #[test]
-    fn an_earlier_turns_chain_expands_from_its_record() {
-        let conversation = [json!({"scrapbooks": [
-            {"scrapbook": "sb:5:3", "continues": "sb:5:2"},
-            {"scrapbook": "sb:5:4", "continues": "sb:5:3"},
-        ]})];
-        assert_eq!(expand(&[], &conversation, "sb:5:4"), ["sb:5:2", "sb:5:3", "sb:5:4"]);
-        assert_eq!(expand(&[], &conversation, "sb:5:2"), ["sb:5:2"], "unlisted: stands alone");
-        let mine = [json!({"scrapbooks": [{"scrapbook": "sb:9:3", "continues": "sb:9:1"}]})];
-        assert_eq!(expand(&chain_of_three(), &mine, "sb:9:3"), ["sb:9:2", "sb:9:3"], "this run's summary wins");
-    }
-
-    /// DGX tasks 308/309: the answer quoted the last link's `kept` (25, 15)
-    /// above a table of the whole chain (59, 39). The chain's totals are
-    /// every link's counts plus this sift's own.
-    #[test]
-    fn totals_add_every_link_and_this_sift() {
-        let mut plans = chain_of_three();
-        plans[1] = sift_record(params(0, "an invoice"), json!({"scrapbook": "sb:9:2", "next_from": 30, "looked_at": 30, "kept": 4}));
-        plans[2] = sift_record(
-            params(30, "an invoice"),
-            json!({"scrapbook": "sb:9:3", "next_from": 60, "continues": "sb:9:2", "looked_at": 30, "kept": 5}),
-        );
-        let plans = &plans[..3];
-        assert_eq!(totals(plans, "sb:9:3", 12, 3, Some(10)), json!({"sifts": 3, "looked_at": 72, "kept": 12, "distinct": 10}));
-        assert_eq!(totals(plans, "sb:9:2", 30, 5, None), json!({"sifts": 2, "looked_at": 60, "kept": 9}), "a two-link chain, rows unread");
-    }
-
-    #[test]
-    fn a_link_loop_ends() {
-        let plans = vec![
-            sift_record(params(0, "x"), json!({"scrapbook": "sb:9:2", "continues": "sb:9:3"})),
-            sift_record(params(0, "x"), json!({"scrapbook": "sb:9:3", "continues": "sb:9:2"})),
-        ];
-        assert_eq!(expand(&plans, &[], "sb:9:3"), ["sb:9:2", "sb:9:3"]);
-    }
-}
+pub(crate) mod tests;

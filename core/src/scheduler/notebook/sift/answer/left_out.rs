@@ -186,15 +186,10 @@ struct LastLink {
     at: usize,
 }
 
-/// What a sift with `params` asked: the words of its `keep_if`, in lower
-/// case. Two sifts with the same are sifts of **one question**, however the
-/// model spaced or capitalised the criterion the second time; any other
-/// difference is another question, because code cannot tell a reworded
-/// criterion from a new one. `None` if the parameters do not parse (a sift
-/// that ran had ones that did). Pure.
+/// What a sift with `params` asked ([`SiftParams::question`](super::super::params::SiftParams::question)).
+/// `None` if the parameters do not parse (a sift that ran had ones that did). Pure.
 fn question_of(params: &serde_json::Value) -> Option<String> {
-    let p = super::super::params::parse_params(params).ok()?;
-    Some(p.keep_if.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+    super::super::params::parse_params(params).ok().map(|p| p.question())
 }
 
 /// Every [`LastLink`] of this run, newest first. Pure.

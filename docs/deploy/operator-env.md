@@ -111,10 +111,10 @@ the reviewer checks every later call against.
 The planner can also `sift` a list (#922): one step that reads
 every candidate (each read reviewed, as one plan), keeps the ones a short
 per-item model call says match, with the fields it extracts, in the task's
-scrapbook, and lets the answer show them as a table built by code. Three knobs:
+scrapbook, and lets the answer show them as a table built by code. Four knobs:
 
 - `KASTELLAN_SIFT_MAX_READS` (default `64`, the per-plan cap) — the most reads
-  one sift may make, and the most items it looks at, read or not; more candidates take several sifts. A value above 64 raises
+  one sift may make on one page of a search, and the most items of it it looks at, read or not; more candidates take several sifts. A value above 64 raises
   the cap for a sift's plan only; there is no upper bound, so keep it near the
   default (every read's result is held in memory for the turn).
 - `KASTELLAN_SIFT_BATCH` (default `8`, from `1` to `16`) — how many items one
@@ -123,6 +123,13 @@ scrapbook, and lets the answer show them as a table built by code. Three knobs:
   price is isolation: the items of a call are in one prompt, so a hostile mail
   can try to speak for its neighbours (see `docs/threat-model.md`). `1` gives
   every item a call of its own.
+- `KASTELLAN_SIFT_MAX_PAGES` (default `5`, from `1` to `20`) — how many pages of
+  its search one sift goes through by itself. It goes on only while the last page
+  kept something, and the pages after the first take at most about half of the
+  time the task had left. Each page is one more reviewed search and one more
+  reviewed plan of up to `KASTELLAN_SIFT_MAX_READS` reads, so this number is how
+  much one call of the planner can set going. `1` keeps a sift to the page the
+  planner fetched.
 - `KASTELLAN_SIFT_READ_METHODS` (default
   `mail.get_message,mail.get_attachment_text,handoff.fetch`) — the methods a
   sift may read with, comma-separated `tool.method`. Each must be an advertised

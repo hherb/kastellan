@@ -27,6 +27,8 @@ mod group_findings;
 use group_findings::*;
 mod page_findings;
 use page_findings::*;
+mod follow_cases;
+use follow_cases::*;
 
 fn search(step: u32, hits: Value) -> Value {
     json!({"step": step, "tool": "mail", "method": "mail.search", "parameters": {"hits": hits},
@@ -182,4 +184,19 @@ async fn the_sift_loop_legs() {
     a_next_page_the_task_already_has_is_named_by_its_step(&pool).await;
     a_page_another_page_replaced_is_fetched_again(&pool).await;
     a_next_page_no_longer_held_is_offered_again(&pool).await;
+    a_sift_goes_through_the_pages_of_its_search(&pool).await;
+    a_page_that_kept_nothing_is_the_last(&pool).await;
+    the_page_limit_ends_the_pages_and_offers_the_next(&pool).await;
+    a_page_that_would_not_fit_in_half_the_time_is_not_begun(&pool).await;
+    a_page_that_cannot_be_fetched_keeps_the_rows_before_it(&pool).await;
+    a_sift_stopped_in_a_later_page_goes_on_from_there(&pool).await;
+    blocked_reads_of_a_later_page_stop_the_sift_at_its_start(&pool).await;
+    a_new_criterion_starts_at_the_first_page_and_fetches_none_twice(&pool).await;
+    a_cancel_between_two_pages_ends_the_task_and_keeps_the_rows(&pool).await;
+    an_escalated_page_suspends_the_task(&pool).await;
+    a_cursor_that_leads_back_ends_the_pages(&pool).await;
+    the_end_of_a_page_that_kept_something_leads_on(&pool).await;
+    a_page_that_was_read_takes_back_why_none_was(&pool).await;
+    a_page_used_again_keeps_its_class(&pool).await;
+    a_page_begun_at_its_start_is_judged_by_itself(&pool).await;
 }

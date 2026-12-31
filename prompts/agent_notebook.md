@@ -101,7 +101,8 @@ read the rest as the `<handoff>` block describes; never construct one. An
 absent: not recorded; a turn that sifted also lists its `scrapbooks`, each
 `{"scrapbook", "criterion", "fields", "rows", "looked_at"}`, plus `continues`
 when it went on from another, `from` when it began past item 0 and `remaining`
-when it left items unjudged, and `list`, a key naming the list it went over
+when it left items unjudged, `more_pages` when its search has further pages it
+did not look at, and `list`, a key naming the list it went over
 (code-written: sifts with the same `list` went through one list; never put it
 in a call); `"sample_withheld": true` means the screen withheld that sift's
 criterion and fields, so they are absent — its ref and counts still hold), or
@@ -235,9 +236,11 @@ while a timeout may.
 For a **"find all / list / which"** question, do not open the candidates one
 per turn. Search broadly first — every alternative joined with `OR`, a
 generous date range, `limit` up to 200 — and accept false positives. A search
-returns **one page** of its hits, not all of them: see `next_page` below. Then one
-`sift` call goes through every hit of that page, reads each one if you ask, and keeps only
-the items that match, with the facts you name, in the task's **scrapbook**:
+returns **one page** of its hits, not all of them. Then one `sift` call goes
+through every hit of that page, reads each one if you ask, and keeps only the
+items that match, with the facts you name, in the task's **scrapbook**; and it
+goes on to the **next pages** of the same search by itself while they keep
+something and there is time (see `pages` below):
 
 ```json
 {"step": 3, "tool": "sift", "method": "sift.run", "parameters": {
@@ -260,7 +263,8 @@ the items that match, with the facts you name, in the task's **scrapbook**:
   `{"scrapbook": "sb:…"}` is an earlier scrapbook (a follow-up question:
   `conversation` lists each turn's `scrapbooks`).
 - `items` — where the list sits in that result (here `results`); leave it out
-  when the result is the list itself. `from` — the first item (default 0).
+  when the result is the list itself. `from` — the first item (default 0),
+  counted through the pages an earlier `sift` went on to.
 - `read` (optional) — the call to make for each item, reviewed before any of
   them runs. A parameter value written `"{name}"` takes that field of the item
   (`{attachments.0}` the first attachment); `{attachments.*}` reads every
@@ -308,8 +312,9 @@ or held only images. If a placeholder is wrong, fix it and sift again. One
 sift looks at a limited number of items: when `remaining` is above 0, `sift`
 again with `from` set to `next_from`. `stopped` says why it ended early
 (`time`, or `sorter_failed`: sift again from `next_from`; `reads_failed`:
-every item had a read and every read failed, so nothing was sorted —
-`read_errors` says why: fix the read, or sift without `read`). `read_errors`
+every item had a read and every read failed, so none of that page was sorted —
+`read_errors` says why: fix the read, or sift without `read`; `blocked`: the
+reviewer refused the reads of a later page, `blocks` says why). `read_errors`
 (when present) counts the failed reads by their error `code`. `reads_cut`
 (when present) counts reads of one item that did not fit. `elements_unread`
 (when present) counts list elements a `{name.*.path}` read skipped because
@@ -319,20 +324,27 @@ every item had a read and every read failed, so nothing was sorted —
 the counts still hold.
 If the `rows` show that the criterion did not work, sift again with a better
 `keep_if`.
-`next_page` (when present) means that the list was **one page of a longer
-search**, whose other hits this sift did not look at: `remaining: 0` counts
-this page only. It is the call for the next page. For a question about **all**
-items (a list, a total, "which are unpaid"), do not answer yet. When this page
-kept items, record its rows as findings and, in the same reply, make that call
-exactly as `next_page` gives it, for the step you are on (never for a step that
-is done); then `sift` `over` the step that call was made for, not the earlier
-page's, with the same `keep_if`. When `next_page` is `{"fetched_by_step": n}`
-you already have that page: do not fetch it again, `sift` `over` step n. Go on
-until no `next_page` comes back, and name every page's scrapbook in the
-answer's `table`. When this page kept nothing or almost nothing, do not go on
-through its pages: search again more narrowly (`filters.attachment_name`, a
-date range, a more telling word) and sift that. If the time runs out first,
-say in your answer that the search was not gone through to its end.
+`pages` (when present) says how many pages of the search the sift went through:
+all its counts and `rows` are of all of them together. `more_pages: true` means
+that the search has **further pages** whose hits this sift did not look at:
+`remaining: 0` counts the last page only. `next_page` is then the call for the
+next one, and `pages_stopped` says why the sift did not go on to it:
+- `kept_nothing` — the last page kept nothing. Do not go on through the pages.
+  If the pages before it kept what you looked for, that is probably all of it;
+  if not, search again more narrowly (`filters.attachment_name`, a date range,
+  a more telling word) and sift that.
+- `page_limit`, or `failed` (the next page could not be fetched) — for a question
+  about **all** items (a list, a total, "which are unpaid"), go on: record the
+  rows as findings and, in the same reply, make that call exactly as `next_page`
+  gives it, for the step you are on (never for a step that is done); then `sift`
+  `over` the step that call was made for, with the same `keep_if`, and name both
+  scrapbooks in the answer's `table`.
+- `time` — half of the time you had went into these pages. Use what is left for
+  the other searches the question needs and for the answer.
+- `blocked` — the reviewer refused the next page: `blocks` says why.
+When `next_page` is `{"fetched_by_step": n}` you already have that page: do not
+fetch it again, `sift` `over` step n. If you answer while a search still has
+further pages, say in your answer that it was not gone through to its end.
 A sift `from` the last one's `next_from`, with the same parameters
 otherwise, goes on with it: its result says `continues`, and naming the last
 sift's scrapbook shows the whole chain, in this task or a later one. Its

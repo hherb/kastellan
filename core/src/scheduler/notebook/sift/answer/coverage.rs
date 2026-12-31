@@ -18,6 +18,9 @@ pub(super) struct Link {
     pub(super) from: usize,
     pub(super) looked_at: usize,
     pub(super) remaining: usize,
+    /// Its search has pages after the ones it went through, that no sift of
+    /// its question began ([`super::super::chain::pages_left`]).
+    pub(super) more_pages: bool,
 }
 
 impl Link {
@@ -25,7 +28,9 @@ impl Link {
     /// and `span`, where this run's sift began and its list's key
     /// ([`super::super::chain::span_of`]). A record stored before its counts
     /// has only rows: "looked at" is kept plus withheld, a lower bound.
-    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, span: Option<(usize, String)>, rows: usize) -> Self {
+    /// `pages_left` is this run's word on [`Link::more_pages`]; an earlier
+    /// turn's record holds its own.
+    pub(super) fn of(name: String, facts: Option<&serde_json::Value>, span: Option<(usize, String)>, pages_left: Option<bool>, rows: usize) -> Self {
         let n = |k: &str| facts.and_then(|s| s[k].as_u64()).map(|v| v as usize);
         let (from, list) = match span {
             Some((from, list)) => (from, Some(list)),
@@ -38,6 +43,7 @@ impl Link {
             list,
             looked_at: n("looked_at").unwrap_or(rows),
             remaining: n("remaining").unwrap_or(0),
+            more_pages: pages_left.unwrap_or_else(|| facts.is_some_and(|s| s["more_pages"] == true)),
         }
     }
 }
@@ -96,17 +102,47 @@ fn list_coverage(group: &[&Link]) -> (usize, usize) {
     (looked, len.saturating_sub(looked))
 }
 
+/// Does a list the table shows go on past the pages that were looked at (issue
+/// 1157)? "50 looked at" of a search with four more pages reads as the whole
+/// search. For each list its furthest link says it: one that stopped earlier
+/// left pages that the later one went through. Pure.
+pub(super) fn pages_left(links: &[Link]) -> bool {
+    links.iter().any(|l| {
+        l.more_pages
+            && match &l.list {
+                Some(_) => is_furthest(l, links),
+                None => !links.iter().any(|o| o.continues.as_ref() == Some(&l.name)),
+            }
+    })
+}
+
+/// Did no other sift of `l`'s list get further than `l` did? Pure.
+fn is_furthest(l: &Link, links: &[Link]) -> bool {
+    let end = |l: &Link| (l.from + l.looked_at + l.remaining, l.from + l.looked_at);
+    links.iter().filter(|o| o.list == l.list).all(|o| end(o) <= end(l))
+}
+
 /// Issue 1026 (d): when a table joins more than one question (sifts no
 /// later included link continues), a line for each that stopped with items
 /// unread — the note's "not yet looked at" is per list, so another question
-/// covering those items hides that this one never judged them. Pure.
+/// covering those items hides that this one never judged them. So does one
+/// that went on to pages of the search this one did not ([`pages_left`] is
+/// per list too). Pure.
 pub(super) fn stop_lines(links: &[Link]) -> Vec<String> {
     let last: Vec<&Link> = links.iter().filter(|l| !links.iter().any(|o| o.continues.as_ref() == Some(&l.name))).collect();
     if last.len() < 2 {
         return Vec::new();
     }
     last.iter()
-        .filter(|l| l.remaining > 0)
-        .map(|l| format!("(sift {} stopped after {} of its {} items)", l.name, l.from + l.looked_at, l.from + l.looked_at + l.remaining))
+        .filter_map(|l| {
+            let (name, looked) = (&l.name, l.from + l.looked_at);
+            if l.remaining > 0 {
+                Some(format!("(sift {name} stopped after {looked} of its {} items)", looked + l.remaining))
+            } else if l.more_pages && l.list.is_some() && !is_furthest(l, links) {
+                Some(format!("(sift {name} stopped after {looked} items and did not go through the further pages of its search)"))
+            } else {
+                None
+            }
+        })
         .collect()
 }

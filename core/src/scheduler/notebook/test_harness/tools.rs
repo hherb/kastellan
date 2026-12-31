@@ -13,7 +13,8 @@ use crate::cassandra::types::{Plan, PlannedStep, Verdict};
 use crate::scheduler::inner_loop::{StepDispatcher, StepOutcome};
 
 /// Approves everything except a step whose tool is `forbidden` (blocked) or
-/// `esc` (escalated), and records the instruction it was shown and the
+/// `esc` (escalated), or that fetches the page its `forbid` or `escalate`
+/// parameter names by cursor (one page of a [`Tools`] search), and records the instruction it was shown and the
 /// steps' methods for each plan.
 #[derive(Default)]
 pub(crate) struct RecordingReview {
@@ -30,9 +31,10 @@ impl ReviewStage for RecordingReview {
     async fn review(&self, plan: &Plan, ctx: &ReviewStageContext<'_>) -> Verdict {
         self.instructions.lock().unwrap().push(ctx.instruction.to_string());
         self.plans.lock().unwrap().push(plan.steps.iter().map(|s| s.method.clone()).collect());
-        if plan.steps.iter().any(|s| s.tool == "forbidden") {
+        let page_named = |k: &str| plan.steps.iter().any(|s| s.parameters.get(k).is_some_and(|c| Some(c) == s.parameters.get("cursor")));
+        if plan.steps.iter().any(|s| s.tool == "forbidden") || page_named("forbid") {
             Verdict::Block("forbidden tool".into())
-        } else if plan.steps.iter().any(|s| s.tool == "esc") {
+        } else if plan.steps.iter().any(|s| s.tool == "esc") || page_named("escalate") {
             Verdict::Escalate("needs a human".into(), crate::cassandra::types::Severity::Medium)
         } else {
             Verdict::Approve
@@ -59,7 +61,10 @@ impl ReviewStage for FixedVerdict {
 /// as `next_cursor` when it has one (a page of a longer search) — stashed in
 /// a real handoff cache, the planner seeing its placeholder, when the call
 /// also says `"stash": true`, or names its own `cursor` there (so that of two
-/// pages, whose calls differ in the cursor only, one is stashed); a call with `"purge": true` drops the task's
+/// pages, whose calls differ in the cursor only, one is stashed); a call with
+/// `pages` is a search of several: it returns the one its `cursor` names
+/// (`""` without one), whole and stashed like one with `hits`, and fails when
+/// that is no object; a call with `"purge": true` drops the task's
 /// stash, as a suspend does; a read of `{"id": "bad"}` fails, a read of any
 /// other `id` returns `text of <id>` (stashed, past 2 KiB of filler, when it
 /// also says `"stash": true`; `"stash": "gone"` then drops the task's stash,
@@ -70,6 +75,21 @@ impl ReviewStage for FixedVerdict {
 pub(crate) struct Tools {
     pub(crate) dispatched: Mutex<Vec<String>>,
     pub(crate) handoff: crate::handoff::HandoffCache,
+}
+
+/// The result of a scripted search with `parameters` (`hits` or `pages`, see
+/// [`Tools`]); `Some(None)`: it names a page that is not there. `None`: the
+/// call is no search.
+fn search_result(parameters: &Value) -> Option<Option<Value>> {
+    if let Some(pages) = parameters.get("pages") {
+        let cursor = parameters.get("cursor").and_then(Value::as_str).unwrap_or_default();
+        return Some(pages.get(cursor).filter(|p| p.is_object()).cloned());
+    }
+    let mut result = json!({"results": parameters.get("hits")?});
+    if let Some(cursor) = parameters.get("more") {
+        result["next_cursor"] = cursor.clone();
+    }
+    Some(Some(result))
 }
 
 #[async_trait]
@@ -97,11 +117,10 @@ impl StepDispatcher for Tools {
         } else if step.parameters.get("purge") == Some(&json!(true)) {
             self.handoff.purge_task(task_id);
             StepOutcome::Ok(json!({"result": "purged"}))
-        } else if let Some(hits) = step.parameters.get("hits") {
-            let mut result = json!({"results": hits});
-            if let Some(cursor) = step.parameters.get("more") {
-                result["next_cursor"] = cursor.clone();
-            }
+        } else if let Some(found) = search_result(&step.parameters) {
+            let Some(result) = found else {
+                return StepOutcome::Err { code: "UPSTREAM_UNAVAILABLE".into(), detail: "no such page".into() };
+            };
             let stash = step.parameters.get("stash");
             match stash == Some(&json!(true)) || stash.is_some_and(|s| Some(s) == step.parameters.get("cursor")) {
                 true => StepOutcome::Ok(self.handoff.stash_if_oversized(task_id, &result, 0).expect("cap 0").placeholder),

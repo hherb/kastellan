@@ -104,6 +104,11 @@ pub(crate) struct TurnScrapbook {
     pub(crate) looked_at: Option<usize>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) remaining: usize,
+    /// The sift's search has further pages that no sift of its question began
+    /// (issue 1157): without it `looked_at` reads as the whole search. Absent
+    /// when false, and in a record stored before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) more_pages: bool,
     /// The list the sift went over, as an opaque code-written key
     /// ([`SiftParams::list_key`](crate::scheduler::notebook::sift::params::SiftParams::list_key)):
     /// a later turn's table counts two sifts with the same key as one list
@@ -133,6 +138,7 @@ fn scrapbook_of(plans: &[PlanRecord], record: &PlanRecord) -> Option<TurnScrapbo
         from: step.parameters["from"].as_u64().unwrap_or(0) as usize,
         looked_at: v["looked_at"].as_u64().map(|n| n as usize),
         remaining: v["remaining"].as_u64().unwrap_or(0) as usize,
+        more_pages: crate::scheduler::notebook::sift::chain::pages_left(plans, v["scrapbook"].as_str()?).unwrap_or(false),
         list: list_key(plans, v["scrapbook"].as_str()?),
     })
 }

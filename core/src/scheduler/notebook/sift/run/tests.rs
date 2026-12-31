@@ -14,11 +14,25 @@ fn the_stop_reasons_are_the_words_the_prompt_names() {
 /// an empty list at `from` 0 is an honest zero and still runs.
 #[test]
 fn a_from_past_the_end_of_the_list_is_refused_with_its_length() {
-    let why = check_from(64, 27).unwrap_err();
-    assert!(why.contains("64") && why.contains("27 items"), "{why}");
-    assert!(check_from(27, 27).is_err(), "`from` equal to the length takes nothing either");
-    assert_eq!(check_from(26, 27), Ok(()));
-    assert_eq!(check_from(0, 0), Ok(()), "an empty list from 0 is a real, empty sift");
+    let why = check_from(64, 27, None).unwrap_err();
+    assert!(why.contains("64") && why.contains("27 items") && why.contains("past the end"), "{why}");
+    assert!(check_from(27, 27, None).is_err(), "`from` equal to the length takes nothing either");
+    assert_eq!(check_from(26, 27, None), Ok(()));
+    assert_eq!(check_from(0, 0, None), Ok(()), "an empty list from 0 is a real, empty sift");
+}
+
+/// Review of the paging sift: the list goes on after the items that are held,
+/// so "past the end" is untrue, of a `from` that code itself may have given.
+/// The refusal says where the next page is instead.
+#[test]
+fn a_from_past_the_pages_that_are_held_is_told_where_the_next_one_is() {
+    use super::super::next_page::Next;
+    let step = crate::scheduler::notebook::sift::chain::tests::search_record(1, StepOutcome::Ok(json!({}))).plan.steps.remove(0);
+    let named = check_from(120, 50, Some(&Next::FetchedBy(3))).unwrap_err();
+    assert!(named.contains("`over` step 3") && !named.contains("the end of this list"), "{named}");
+    let gone = check_from(120, 50, Some(&Next::Call(step))).unwrap_err();
+    assert!(gone.contains("not held") && gone.contains("50 items") && !gone.contains("the end of this list"), "{gone}");
+    assert_eq!(check_from(49, 50, Some(&Next::FetchedBy(3))), Ok(()));
 }
 
 /// #1022 part 2: a bare `id` names an item only within its tool, so it is
