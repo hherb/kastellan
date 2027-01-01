@@ -90,7 +90,7 @@ pub(super) async fn a_page_that_kept_nothing_is_the_last(pool: &sqlx::PgPool) {
 }
 
 /// The best hits for "invoice" can be newsletters about invoices, and the real
-/// ones on page 2 (issue 1164: none on page 1, 8 and 9 of 16 on page 2, in both
+/// ones on page 2 (issue 1164: none on page 1, 11 of 14 on page 2, in both
 /// of kbench's worlds). So a sift looks at one page past an empty first one.
 pub(super) async fn an_empty_first_page_is_followed_by_the_second(pool: &sqlx::PgPool) {
     let ctx = new_task(pool, 8).await;

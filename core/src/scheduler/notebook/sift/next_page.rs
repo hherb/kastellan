@@ -139,7 +139,7 @@ pub(super) fn is_first_page(step: &PlannedStep) -> bool {
 /// A page that kept nothing ends the sift, but not the search's first page
 /// alone (issue 1164): a search by rank puts the newsletters *about* invoices
 /// before the invoices. In both of kbench's worlds the first 50 hits for
-/// "invoice" hold none, and the next 50 hold 8 and 9 of the 16. Pure.
+/// "invoice" hold none, and the next 50 hold 11 of the 14 received. Pure.
 pub(super) fn why_not_on(s: &SoFar) -> Option<PagesStop> {
     let may_try_the_second = s.on_first_page && s.pages < s.max_pages;
     if s.kept_on_last == 0 && !may_try_the_second {
