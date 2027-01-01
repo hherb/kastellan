@@ -75,17 +75,24 @@ score must not fall against campaign `20261231T020944-full-c2`.
 
 ## Result
 
-Mail campaign `20261231T220931-full-c2`, 2027-01-01, same worlds, model and prompts. It ran before the
-review of the PR: the rules for a repeated note and summary and the screening of each note apart came
-after it and are not measured.
+Two mail campaigns on 2027-01-01, same worlds, model and prompts as `20261231T020944-full-c2` (the campaign before,
+nine refusals, mail 0.750). The first ran before the review of the PR, the second on the code as merged.
 
-- **The first measure is met:** no reply was refused for ticking a done step (nine in the campaign before). Three
-  late ticks were kept, in two questions.
-- **The second is not met as written:** the mail score is 0.607, after 0.750. kbench calls the two `not
-  distinguishable` (95 % interval of the difference 0.0 to 0.393). The questions that got worse are `mail.paid` 1301
-  (right, now wrong) and `mail.list_since` 1302 (right, now partial). The daemon's log has no late tick in either, and
-  for every other reply the code does what it did before, so this change did not cause the fall. The two late-tick
-  questions scored as before: `mail.newest_of_kind` 1301 right, `mail.paid` 1302 wrong.
+| | `20261231T220931-full-c2` (before the review) | `20270101T011315-full-c2` (as merged) |
+| --- | --- | --- |
+| replies refused for ticking a done step | 0 | 0 |
+| late ticks kept | 3 | 3 |
+| mail score | 0.607 | 0.750 |
+| replies refused for other reasons | 7, 478 s | 4, 197 s |
+
+- **The first measure is met** in both: no reply was refused for ticking a done step.
+- **The second is met by the code as merged:** 0.750, after 0.750 (95 % interval of the difference -0.214 to 0.214).
+  The campaign before the review had 0.607; kbench calls it `not distinguishable` from either of the other two. Its
+  two questions that got worse, `mail.paid` 1301 and `mail.list_since` 1302, had no late tick and are right again.
 - **No gain in the score is shown.** What is shown is that the refusals are gone.
-- Seven replies were still refused for other reasons, 478 s, of which 302 s is one reply that used up its tokens
-  thinking. Issue 1165 has the three that failed on one misplaced or missing field.
+- The late ticks as merged: two in `mail.currently_due` 1302 (right, for incomplete in both campaigns before) and one
+  in `mail.paid` 1302 (wrong, as before). None brought a finding, so the rule for a repeated finding had nothing to
+  do; the log does not say whether a repeated note or summary was left out. Those rules rest on the unit tests.
+- `mail.no_answer` 1302 failed in the second campaign, right in both before. Not from this change: the model wrote
+  one `]` too many in its JSON in two replies running, each with a tick of its current step. Issue 1165 has this and
+  the replies refused for one misplaced or missing field.
