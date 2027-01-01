@@ -1,14 +1,21 @@
 use super::*;
 
+/// The prompt file the repository ships, every run of whitespace as one
+/// space: what a test looks for must not depend on where a line wraps.
+fn prompt_on_one_line() -> String {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
+    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
+    prompt.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The model learns every reply key and every notebook signal from the
 /// prompt alone; a key the loop reads but the prompt never names is one the
 /// model will never send (#536's failure mode).
 #[test]
 fn the_notebook_prompt_documents_every_reply_key() {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
+    let prompt = prompt_on_one_line();
     for key in [
         "tick", "steps", "call", "answer", "infeasible", "note", "findings", "summary", "source", "done_when",
         "classification", "data_ceiling", "reason", "refused", "findings_full", "withheld_findings", "corrections",
@@ -37,12 +44,7 @@ fn the_notebook_prompt_documents_the_conversation_block() {
         OMITTED_CALLS_KEY, OMITTED_SCRAPBOOKS_KEY, OMITTED_TURNS_KEY, STATUS_TOO_LARGE, STATUS_UNCLASSIFIED,
         STATUS_WITHHELD,
     };
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
-    // Whitespace collapsed: a status may wrap across lines.
-    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = prompt_on_one_line();
     for marker in [
         "`conversation`", "\"at\"", "\"calls\"", "\"answer\"", "\"user\"", "`scrapbooks`",
         OMITTED_TURNS_KEY, OMITTED_CALLS_KEY, OMITTED_SCRAPBOOKS_KEY, STATUS_WITHHELD, STATUS_TOO_LARGE,
@@ -60,11 +62,7 @@ fn the_notebook_prompt_documents_the_conversation_block() {
 /// [`L1_PROMPT_MAX_CHARS`]: crate::memory::l1_promote::L1_PROMPT_MAX_CHARS
 #[test]
 fn the_notebook_prompt_states_the_limits_the_code_enforces() {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
-    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = prompt_on_one_line();
     let limit = format!("(≤ {} characters, no newlines or tabs)", crate::memory::l1_promote::L1_PROMPT_MAX_CHARS);
     assert!(prompt.contains(&limit), "the l1_insight limit must read {limit}");
     assert!(prompt.contains("a skill whose line shows no `params:` takes no `args`"), "the args rule");
@@ -81,11 +79,7 @@ fn the_notebook_prompt_states_the_limits_the_code_enforces() {
 /// [`validate`]: crate::scheduler::notebook::reply::validate
 #[test]
 fn the_notebook_prompt_states_when_a_step_list_is_needed() {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
-    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = prompt_on_one_line();
     assert!(prompt.contains("**Required with your first `call`.**"), "the step list goes with the first call");
     assert!(!prompt.contains("Required on your first turn"), "an answer given at once needs no step list");
     assert!(prompt.contains("send `answer` alone on the first turn, with no `steps` and no `tick`"), "how to answer at once");
@@ -98,12 +92,7 @@ fn the_notebook_prompt_states_when_a_step_list_is_needed() {
 /// not part of a value, or the planner sends them.
 #[test]
 fn the_notebook_prompt_binds_the_allowed_line() {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
-    // Whitespace collapsed: the needles must not depend on where a line wraps.
-    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = prompt_on_one_line();
     assert!(prompt.contains("An `allowed:` line is the operator's allowlist"), "the line is bound");
     assert!(prompt.contains("(the backticks are not part of it)"), "the backticks are delimiters");
 }
@@ -174,11 +163,7 @@ fn the_sorter_prompt_documents_its_reply() {
 #[test]
 fn the_notebook_prompt_says_what_a_next_page_means() {
     use crate::scheduler::notebook::sift::next_page::PagesStop;
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push(format!("prompts/{NOTEBOOK_PROMPT}.md"));
-    let prompt = std::fs::read_to_string(&p).expect("agent_notebook.md readable");
-    let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = prompt_on_one_line();
     let has = |needle: &str, why: &str| assert!(prompt.contains(needle), "{why}: missing {needle:?}");
     has("goes on to the **next pages** of the same search by itself", "that the planner need not");
     has("`pages` (when present) says how many pages", "what the counts are of");
@@ -193,4 +178,21 @@ fn the_notebook_prompt_says_what_a_next_page_means() {
     has("`{\"fetched_by_step\": n}` you already have that page", "a page fetched before is sifted, not fetched again");
     has("name both scrapbooks in the answer's `table`", "one table is not the whole list");
     has("say in your answer that it was not gone through to its end", "an answer from part of a search");
+}
+
+/// What settles a kept item (was this invoice paid?) is often in a message of
+/// its own, and the planner looked for it with words like "paid": on both
+/// worlds of kbench the first page of that search held none of the four
+/// receipts, and the answer said that there were none (issue 1169). The
+/// prompt says to search by the numbers the items have, and what one page of
+/// a search does not prove.
+#[test]
+fn the_notebook_prompt_says_how_to_find_what_settles_a_kept_item() {
+    let prompt = prompt_on_one_line();
+    let has = |needle: &str, why: &str| assert!(prompt.contains(needle), "{why}: missing {needle:?}");
+    has("Search for them by what **names the kept items**", "by what to search");
+    has("every number or reference from your `rows`, joined with `OR` in one query", "all of them at once");
+    has("`\"sort\": \"date\"`, which finds only mail that holds one of them", "no newsletters between the hits");
+    has("A result with a `next_cursor` is **one page** of the hits", "how to see that there is more");
+    has("never say from it that something is not there", "the false answer");
 }

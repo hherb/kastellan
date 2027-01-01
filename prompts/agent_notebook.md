@@ -285,9 +285,15 @@ nothing (see `pages` below):
   settles does not belong in it: an invoice does not say that it was paid
   later, its receipt is a message of its own. Keep the items without that
   condition, find the other messages with a search of their own, and take
-  out what they settle yourself, from the `rows`. `fields` — the facts to
-  extract from each kept item (1–16 names, each at most 64 characters):
-  every one the answer needs (an invoice's number and its amount).
+  out what they settle yourself, from the `rows`. Search for them by what
+  **names the kept items**: every number or reference from your `rows`,
+  joined with `OR` in one query, and in `mail.search` with
+  `"sort": "date"`, which finds only mail that holds one of them. A general
+  word ("paid", "confirmation") finds first the mail that only talks about
+  such things.
+  `fields` — the facts to extract from each kept item (1–16 names, each at
+  most 64 characters): every one the answer needs (an invoice's number and
+  its amount).
 
 Its result tells you `scrapbook` (its name), `criterion`, `fields`,
 `looked_at`, `kept`, `distinct` (this sift's own kept items once each; a
@@ -378,7 +384,9 @@ field shown once, their sources joined) and the counts.
 - **Check your coverage before answering a "find all / list / which"
   question**, and use `sift` for it. Search for the alternatives together
   (`mail.search` takes `OR`). Search words are a short phrase, never a
-  sentence.
+  sentence. A result with a `next_cursor` is **one page** of the hits:
+  never say from it that something is not there. Search more exactly, go on
+  to the next page, or say what you looked through.
 - When a later call needs a value from a result — a `message_id`, a
   `filename` — copy it verbatim from that field; never construct one.
 - For `shell-exec`, `argv[0]` MUST be an absolute path.
