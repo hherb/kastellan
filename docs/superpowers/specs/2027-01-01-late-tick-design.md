@@ -66,3 +66,18 @@ of a step nobody listed are refused as before. A **call** for a done step is ref
 
 `plan.formulate_failed` rows with "`tick.step` … it is done" must be zero in a mail campaign, and the
 score must not fall against campaign `20261231T020944-full-c2`.
+
+## Result
+
+Mail campaign `20261231T220931-full-c2`, 2027-01-01, same worlds, model and prompts.
+
+- **The first measure is met:** no reply was refused for ticking a done step (nine in the campaign before). Three
+  late ticks were kept, in two questions.
+- **The second is not met as written:** the mail score is 0.607, after 0.750. kbench calls the two `not
+  distinguishable` (95 % interval of the difference 0.0 to 0.393). The questions that got worse are `mail.paid` 1301
+  (right, now wrong) and `mail.list_since` 1302 (right, now partial). The daemon's log has no late tick in either, and
+  for every other reply the code does what it did before, so this change did not cause the fall. The two late-tick
+  questions scored as before: `mail.newest_of_kind` 1301 right, `mail.paid` 1302 wrong.
+- **No gain in the score is shown.** What is shown is that the refusals are gone.
+- Seven replies were still refused for other reasons, 478 s, of which 302 s is one reply that used up its tokens
+  thinking. Issue 1165 has the three that failed on one misplaced or missing field.
