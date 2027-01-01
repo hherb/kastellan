@@ -63,3 +63,38 @@ for invoices alone. Where the items have no number, the old way stays.
 One mail campaign, seeds 1301 and 1302, against `20270101T093054-full-c2` (PR 1170). Beside the score: in how many of the
 four payment questions the planner searched by all the numbers it had, and how many receipts it found. The campaign
 covers issue 1165 too.
+
+## Result
+
+Campaign `20270101T213111-full-c2` (commit `f7bdd4a0`, inkling, beside the live core).
+
+**The planner does it.** In three of the four payment questions it searched once by every number it had kept, by date,
+and found every receipt there is for those invoices:
+
+| question | invoices the sift found (of 14) | numbers in the query | receipts found, of those for these invoices | verdict |
+| --- | --- | --- | --- | --- |
+| `mail.currently_due` 1301 | 8 | 8 | 4 of 4 | incomplete |
+| `mail.paid` 1301 | 6 | 6 | 3 of 3 | partial |
+| `mail.currently_due` 1302 | 14 | no search | | incomplete |
+| `mail.paid` 1302 | 13 | 13 | 4 of 4 | right |
+
+In the 26 runs before it, 25 of 52 payment questions had three or more numbers in one query, and 6 of them by date.
+No answer said any more that the archive holds no receipt. `mail.no_answer`, where the new sentence about a
+`next_cursor` could have made the planner search for longer, took 367 and 815 s: inside its earlier range.
+
+**The score cannot show it.** Mail 0.821, after 0.643 (PR 1170) and 0.750 (PR 1166): `kbench compare` calls both
+"not distinguishable". One earlier campaign reached 0.821 without the change (`20261230T035824-full-c2`, PR 1154).
+
+**What is left is before the search, not in it:**
+
+- **The invoice list is short** (both questions of 1301). The sift went through three and four pages, found 8 and 6 of
+  the 14, and stopped because half of the time was used. The answer is right for the invoices it had. In `mail.paid`
+  the planner then spent its last 180 s on three more searches for receipts by general words, not on the next page of
+  the invoices.
+- **One turn used up the time** (`mail.currently_due` 1302). The sift had all 14 invoices. The next planner turn ran for
+  330 s into its timeout, and the forced answer came without a search for the receipts. Counted over 28 runs: 3.6 % of
+  the turns take 100 s or more, and 20 % of the planner's time (issue 1172).
+
+**Issue 1165 in the same campaign:** one `floor_request` on a `sift` was taken (the row says `agent_raised`; that sift
+was refused for another reason, its `from`). No reply was refused for one of the five mended shapes. One was refused
+because its `classification` was missing, which stays so on purpose.
