@@ -127,6 +127,22 @@ async fn audit_multiset(pool: &sqlx::PgPool) -> HashMap<(String, String), usize>
     m
 }
 
+/// [`audit_multiset`] once the task's last row is there (issue 328). `ask`
+/// returns when the task's state changes; the daemon writes `task.<state>`
+/// and then `task.finalize` after that, so a single read can come too early.
+/// A row that never comes is not waited for longer than the deadline, and
+/// the caller's exact counts then fail on it.
+async fn audit_multiset_after_finalize(pool: &sqlx::PgPool) -> HashMap<(String, String), usize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let m = audit_multiset(pool).await;
+        if m.contains_key(&("scheduler".into(), "task.finalize".into())) || std::time::Instant::now() >= deadline {
+            return m;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Build the per-test PG cluster + return the handle (with the
 /// daemon-test-specific service-name infix).
 fn cluster_for(suffix: &str) -> PgCluster {
@@ -277,7 +293,7 @@ fn ask_subprocess_completes_planned_task_end_to_end() {
             .unwrap_or("");
         assert_eq!(result_body, marker, "result.body must equal marker; got {result_body:?}");
 
-        let m = audit_multiset(&pool).await;
+        let m = audit_multiset_after_finalize(&pool).await;
         assert_eq!(m.get(&("core".into(), "startup".into())), Some(&1),
                    "expected 1× core/startup; multiset = {m:?}");
         assert_eq!(m.get(&("core".into(), "registry.loaded".into())), Some(&1),
@@ -621,7 +637,7 @@ fn ask_subprocess_fails_after_plan_iteration_cap() {
             );
         }
 
-        let m = audit_multiset(&pool).await;
+        let m = audit_multiset_after_finalize(&pool).await;
         assert_eq!(m.get(&("core".into(), "startup".into())), Some(&1),
                    "expected 1× core/startup; multiset = {m:?}");
         assert_eq!(m.get(&("core".into(), "registry.loaded".into())), Some(&1),

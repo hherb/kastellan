@@ -241,16 +241,20 @@ pub(crate) async fn run_notebook_to_terminal(
 
         // The reply's own entries, in the order `validate` checked them.
         let mut after = state.clone();
-        let tick_class = |step: u32| last_call.filter(|l| l.step == step).map_or(ctx.classification_floor, |l| l.classification);
         if let Some((tick, payload)) =
-            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(tick_class(t.step))?)))
+            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(&state, tick_class(t.step, &state, last_call, ctx.classification_floor, &ctx.plans))?)))
         {
             audit_screened_tick(pool, ctx.task_id, tick).await;
+            let late = payload.late;
             db::append(pool, ctx.task_id, EntryKind::Tick, entry(&payload)).await?;
             // `validate` applied the same tick to a copy, so this cannot fail;
             // if it did, the notebook and the task would disagree.
             if let Err(e) = after.apply_tick(payload) {
                 return finish!(Outcome::Failed(format!("the task notebook rejected its own tick: {e}")));
+            }
+            if late {
+                let added = after.findings.len() - state.findings.len();
+                tracing::info!(task_id = ctx.task_id, step = tick.step, findings = tick.findings.len(), added, "notebook: a done step was ticked again; kept as a late tick (issue 1162)");
             }
         }
         if let Some(steps) = &reply.steps {
@@ -432,14 +436,6 @@ fn with_corrections(base: &str, corrections: &[Correction]) -> String {
     corrections.iter().fold(base.to_string(), |s, c| format!("{s}\n\nOperator correction: {}", c.text))
 }
 
-/// Every class of data the task touched (C1): each ticked or failed step's,
-/// and every dispatched call's — a further call for one step, or a step later
-/// replanned away, included.
-fn touched(state: &NotebookState, plans: &[PlanRecord]) -> Vec<DataClass> {
-    let dispatched = plans.iter().flat_map(|r| r.plan.steps.iter().take(r.outcomes().len()).map(|s| s.classification));
-    state.touched.iter().copied().chain(dispatched).collect()
-}
-
 /// The entry that records how the task ended, for the outcomes that end it
 /// with an answer or a cancel. A suspended, blocked or failed task writes
 /// none: an `awaiting_operator` task resumes and needs its notebook open.
@@ -489,5 +485,9 @@ mod runaway_tests;
 mod unread_reply_tests;
 #[cfg(test)]
 mod at_once_tests;
+#[cfg(test)]
+mod late_tick_tests;
 
 mod again;
+mod class;
+use class::{tick_class, touched};

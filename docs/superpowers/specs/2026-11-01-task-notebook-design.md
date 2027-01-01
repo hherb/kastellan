@@ -107,7 +107,8 @@ The current state of a notebook (the live step list, done steps, findings, summa
 (channel e.g. `task_notebook`, payload `task_id:seq`) lets watchers follow without polling.
 
 **Findings** carry `{text, step, source}`, where `source` names where the fact came from (e.g. a mail message
-id, an attachment, a URL). Each finding also carries the classification of the step data it came from. The
+id, an attachment, a URL). Each finding also carries the classification of the step data it came from (a late
+tick's: the highest class touched, [2027-01-01](2027-01-01-late-tick-design.md)). The
 answer's data ceiling is **not** computed from the findings (C1): it is the highest classification of every
 step dispatched in the task — ticked, failed, replanned away, or a further call for the same step — combined
 with the floor and the declared ceiling by the existing ceiling rules.

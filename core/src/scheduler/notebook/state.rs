@@ -8,9 +8,10 @@
 //! operator's corrections, and the classification of every step's data.
 //!
 //! The fold is strict. A payload that does not decode, a tick for a step
-//! that is not listed or not pending (a full tick may close a failed one), or
-//! a step list naming one id twice is a [`FoldError`] — the loop then fails
-//! the task in words rather than guess what the notebook meant.
+//! that is not listed or not pending (a full tick may close a failed one, and
+//! a tick marked `late` adds to a done one), or a step list naming one id
+//! twice is a [`FoldError`] — the loop then fails the task in words rather
+//! than guess what the notebook meant.
 
 use kastellan_db::notebook::{Entry, EntryKind};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -62,11 +63,19 @@ pub(crate) struct StepsPayload {
 }
 
 /// `tick`: a step done. `classification` is set **by the loop** from the
-/// step's dispatched call, never by the model.
+/// step's dispatched call, never by the model (a late tick: the highest class
+/// the task has touched, `run/class.rs`).
 ///
 /// `partial` marks a progress tick: the reply also calls the **same** step
 /// again (the next message of several, the next page), so the note, findings
 /// and summary are kept but the step stays pending (DGX task 264).
+///
+/// `late` marks a tick of a step that was already done (issue 1162): it adds
+/// to that step's note and to the findings, and renews the summary; the step
+/// stays done ([`NotebookState::apply_tick`]). Set by the loop, never
+/// by the model, and written out, so that a done step ticked twice for any
+/// other reason is still an error of the fold. Never beside `partial`: a reply
+/// that calls a done step is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TickPayload {
@@ -77,7 +86,13 @@ pub(crate) struct TickPayload {
     pub classification: DataClass,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
+
+/// What stands between a done step's own note and the late ones where they
+/// are shown.
+const LATER: &str = "; later: ";
 
 /// `failed_step`: the step's call was refused or failed. Its data still
 /// counts towards the answer's ceiling (C1), so it carries a classification
@@ -124,10 +139,32 @@ pub(crate) enum StepStatus {
 pub(crate) struct Step {
     pub spec: StepSpec,
     pub status: StepStatus,
+    /// The step's own note. What is shown is [`Step::note_text`].
     pub note: Option<String>,
+    /// What late ticks added to it, in order; only a done step has any.
+    pub late_notes: Vec<String>,
 }
 
-/// A finding, with the step it came from and that step's classification.
+impl Step {
+    fn pending(spec: StepSpec) -> Self {
+        Self { spec, status: StepStatus::Pending, note: None, late_notes: Vec::new() }
+    }
+
+    /// The step's note with the late ones after it, each passed through
+    /// `show`. One by one, as each landed: the planner-text screen adds up
+    /// what it finds in a text, so the joined one could be withheld although
+    /// no part was blocked (and so none was audited), and a late note that is
+    /// blocked would take the step's own with it.
+    pub(crate) fn note_text(&self, show: impl Fn(&str) -> &str) -> Option<String> {
+        let own = self.note.as_deref()?;
+        let own = (!own.trim().is_empty() || self.late_notes.is_empty()).then_some(own);
+        let parts: Vec<&str> = own.into_iter().chain(self.late_notes.iter().map(String::as_str)).map(show).collect();
+        Some(parts.join(LATER))
+    }
+}
+
+/// A finding, with the step it was ticked under and that tick's
+/// classification (a late tick's may be higher than the step's own).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Finding {
     pub text: String,
@@ -146,8 +183,11 @@ pub(crate) struct Correction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NotebookState {
     pub steps: Vec<Step>,
-    /// The model's own progress summary, from the latest tick.
+    /// The model's own progress summary, from the latest tick (not from a
+    /// late one that only repeats an earlier tick's, or has none).
     pub summary: Option<String>,
+    /// The summaries it replaced: how a late tick's repeat is known.
+    pub past_summaries: Vec<String>,
     pub findings: Vec<Finding>,
     /// In `seq` order.
     pub corrections: Vec<Correction>,
@@ -163,6 +203,11 @@ impl NotebookState {
     /// The step the task is working on: the first one still pending.
     pub(crate) fn current_step(&self) -> Option<&StepSpec> {
         self.steps.iter().find(|s| s.status == StepStatus::Pending).map(|s| &s.spec)
+    }
+
+    /// Whether step `id` is listed and done: a tick for it is a late one.
+    pub(crate) fn is_done(&self, id: u32) -> bool {
+        self.steps.iter().any(|s| s.spec.id == id && s.status == StepStatus::Done)
     }
 
     /// The corrections written after `seen_seq` — the ones the model has not
@@ -191,8 +236,8 @@ impl NotebookState {
         for spec in specs {
             match self.steps.iter_mut().find(|s| s.spec.id == spec.id) {
                 Some(done) if done.status == StepStatus::Done => {}
-                Some(failed) => *failed = Step { spec, status: StepStatus::Pending, note: None },
-                None => self.steps.push(Step { spec, status: StepStatus::Pending, note: None }),
+                Some(failed) => *failed = Step::pending(spec),
+                None => self.steps.push(Step::pending(spec)),
             }
         }
         Ok(())
@@ -203,8 +248,12 @@ impl NotebookState {
     /// and pending; a partial tick leaves it pending. A full tick may also
     /// close a **failed** step — its call failed but the model found what it
     /// was for another way (DGX task 283: a message with no attachment whose
-    /// body already held the facts).
+    /// body already held the facts). A tick marked `late` is for a **done**
+    /// step only ([`Self::apply_late_tick`]).
     pub(crate) fn apply_tick(&mut self, p: TickPayload) -> Result<(), String> {
+        if p.late {
+            return self.apply_late_tick(p);
+        }
         let step = step_mut(self, p.step, !p.partial)?;
         if !p.partial {
             step.status = StepStatus::Done;
@@ -216,9 +265,53 @@ impl NotebookState {
             step: p.step,
             classification: p.classification,
         }));
-        self.summary = Some(p.summary);
+        self.renew_summary(p.summary);
         self.touched.push(p.classification);
         Ok(())
+    }
+
+    /// A tick of a step that is already done (issue 1162). The step stays
+    /// done and keeps its own note, with the late one after it; the findings
+    /// are added and the summary is the new one, as with any tick.
+    ///
+    /// The tick is not moved to the current step, although it mostly tells
+    /// about that one: closing a step on a guess could drop work the model
+    /// still wants done.
+    ///
+    /// A model that got nothing new tends to send an earlier tick again, or
+    /// the step's note as it was shown, late parts and all. So only what is
+    /// not there yet is taken: each part of the note, each finding (text and
+    /// source, under whichever step; it keeps the class it came with), and a
+    /// summary no earlier tick had. Without that a copy would use up the
+    /// findings' budget, double the note each time, and put an old summary
+    /// back in place of the newest.
+    fn apply_late_tick(&mut self, p: TickPayload) -> Result<(), String> {
+        let Some(step) = self.steps.iter_mut().find(|s| s.spec.id == p.step) else {
+            return Err(format!("no step {} is listed", p.step));
+        };
+        if step.status != StepStatus::Done {
+            return Err(format!("a late tick for step {}, which is not done", p.step));
+        }
+        for part in p.note.split(LATER).map(str::trim).filter(|n| !n.is_empty()) {
+            let own = step.note.iter().flat_map(|n| n.split(LATER)).map(str::trim);
+            if !own.chain(step.late_notes.iter().map(String::as_str)).any(|n| n == part) {
+                step.late_notes.push(part.to_string());
+            }
+        }
+        for f in p.findings {
+            if !self.findings.iter().any(|h| h.text == f.text && h.source == f.source) {
+                self.findings.push(Finding { text: f.text, source: f.source, step: p.step, classification: p.classification });
+            }
+        }
+        if !p.summary.trim().is_empty() && !self.past_summaries.contains(&p.summary) {
+            self.renew_summary(p.summary);
+        }
+        self.touched.push(p.classification);
+        Ok(())
+    }
+
+    fn renew_summary(&mut self, summary: String) {
+        self.past_summaries.extend(self.summary.replace(summary));
     }
 }
 

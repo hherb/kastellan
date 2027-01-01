@@ -122,8 +122,11 @@ fn arr(items: Vec<String>) -> String {
 /// `text` as JSON, or the withheld marker when the planner-text screen
 /// blocks it.
 fn screened(text: &str) -> String {
-    let shown = if screen_model_text(text).is_some() { WITHHELD_MARKER } else { text };
-    json!(shown).to_string()
+    json!(shown(text)).to_string()
+}
+
+fn shown(text: &str) -> &str {
+    if screen_model_text(text).is_some() { WITHHELD_MARKER } else { text }
 }
 
 fn notebook_view(state: &NotebookState) -> String {
@@ -143,8 +146,8 @@ fn notebook_view(state: &NotebookState) -> String {
                 ("done_when", screened(&s.spec.done_when)),
                 ("status", json!(status).to_string()),
             ];
-            if let Some(note) = &s.note {
-                fields.push(("note", screened(note)));
+            if let Some(note) = s.note_text(shown) {
+                fields.push(("note", json!(note).to_string()));
             }
             obj(&fields)
         })

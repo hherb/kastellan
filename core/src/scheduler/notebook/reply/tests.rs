@@ -87,7 +87,7 @@ fn a_replan_cannot_reopen_a_done_step() {
     // Step 1 was done before this reply; re-listing it keeps it done, so a
     // call for it is refused.
     let mut state = two_steps();
-    state.apply_tick(check(json!({"tick": tick(1), "call": call(2)}), &two_steps()).unwrap().tick_payload(DataClass::Public).unwrap()).unwrap();
+    state.apply_tick(check(json!({"tick": tick(1), "call": call(2)}), &two_steps()).unwrap().tick_payload(&two_steps(), DataClass::Public).unwrap()).unwrap();
     let err = check(json!({"steps": [step(1), step(2)], "call": call(1)}), &state).unwrap_err();
     // #964: the reason says how to repeat it — a new id, past every listed one.
     assert!(err.contains("not a pending step: it is done") && err.contains("under a new id (e.g. 3)"), "{err}");
@@ -330,14 +330,14 @@ fn an_answer_may_carry_a_python_skill() {
 #[test]
 fn a_tick_with_a_call_for_the_same_step_is_progress() {
     let r = check(json!({"tick": tick(1), "call": call(1)}), &two_steps()).expect("progress on step 1");
-    let p = r.tick_payload(DataClass::Personal).unwrap();
+    let p = r.tick_payload(&two_steps(), DataClass::Personal).unwrap();
     assert!(p.partial);
     let mut s = two_steps();
     s.apply_tick(p).unwrap();
     assert_eq!(s.current_step().map(|c| c.id), Some(1), "still open");
     assert_eq!(s.findings.len(), 1, "the finding is kept");
     let done = check(json!({"tick": tick(1), "call": call(2)}), &two_steps()).unwrap();
-    assert!(!done.tick_payload(DataClass::Public).unwrap().partial, "a call for the next step closes it");
+    assert!(!done.tick_payload(&two_steps(), DataClass::Public).unwrap().partial, "a call for the next step closes it");
 }
 
 /// DGX tasks 259/267: the model echoes the rendered shapes back — a step's
@@ -373,7 +373,7 @@ fn a_full_tick_may_close_a_failed_step() {
     .unwrap();
     let r = check(json!({"tick": tick(1), "call": call(2)}), &failed).expect("close step 1, go on with 2");
     let mut s = failed.clone();
-    s.apply_tick(r.tick_payload(DataClass::Public).unwrap()).unwrap();
+    s.apply_tick(r.tick_payload(&failed, DataClass::Public).unwrap()).unwrap();
     assert_eq!(s.steps[0].status, StepStatus::Done);
     assert_eq!(s.findings.len(), 1);
     // A tick for step 1 that also calls step 1 is progress, which a failed step cannot take.
@@ -397,15 +397,17 @@ fn a_refused_tick_says_what_to_send_instead() {
     assert!(err.contains("`tick.step` 1: it failed"), "{err}");
     assert!(err.contains("To retry it, leave out the `tick`"), "{err}");
     assert!(err.contains("the current step is 2"), "{err}");
-    // Task 448: a done step ticked again, nothing pending (step 2 failed).
+    // Nothing pending (step 1 done, step 2 failed) and a step nobody listed:
+    // the retry advice names the failed one. (Task 448 ticked the done step
+    // here, which is a late tick since issue 1162.)
     let none_pending = fold(&[
         entry(1, EntryKind::Steps, json!({"steps": [step(1), step(2)]})),
         entry(2, EntryKind::Tick, json!({"step": 1, "note": "n", "findings": [], "summary": "s", "classification": "Public"})),
         entry(3, EntryKind::FailedStep, json!({"step": 2, "code": "E", "detail": "d", "classification": "Public"})),
     ])
     .unwrap();
-    let err = check(json!({"tick": tick(1), "steps": [step(3)], "call": call(3)}), &none_pending).unwrap_err();
-    assert!(err.contains("`tick.step` 1: it is done, and a done step is never ticked again"), "{err}");
+    let err = check(json!({"tick": tick(3), "steps": [step(3)], "call": call(3)}), &none_pending).unwrap_err();
+    assert!(err.contains("`tick.step` 3: it is not listed"), "{err}");
     assert!(err.contains("there is no current step to tick (to retry a failed step"), "{err}");
     // Every step failed: the retry advice is given once, by the step's own arm.
     let all_failed = fold(&[
@@ -547,3 +549,4 @@ fn call_fields_are_every_call_spec_field() {
 
 /// A reply that answers at once (issue 1105); its own file for the size cap.
 mod at_once;
+mod late_tick;

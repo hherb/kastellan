@@ -143,7 +143,9 @@ growing prompt with external working memory:
 - **A reply** is one JSON object: optional `tick` (note, findings with their
   source, new summary) and `steps` (a replan), plus exactly one of `call`,
   `answer` or `infeasible`. A tick and the next call share one reply, so a
-  step costs one LLM call. The step list is required with the first `call`;
+  step costs one LLM call. A tick of a step that is already done is kept as a
+  *late* tick: it adds to that step's note and findings, and the step stays
+  done. The step list is required with the first `call`;
   a first reply that ends the task (an answer from what the prompt already
   holds, or `infeasible`) needs none, and such a task's notebook holds one
   `answer` entry. Two slips are mended before the reply is checked
