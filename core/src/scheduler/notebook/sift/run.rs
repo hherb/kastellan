@@ -54,7 +54,7 @@ use check::check;
 mod pages;
 use pages::{Going, Ready, Through};
 mod rows;
-use rows::{audit, audit_blocks, error_stop, started_payload};
+use rows::{audit, audit_blocks, error_stop, name_floor, started_payload};
 mod sort_call;
 mod sort_items;
 use sort_items::Sorted;
@@ -113,7 +113,9 @@ pub(crate) async fn run_sift(
         Ok(c) => c,
         Err(why) => {
             let reason: String = why.chars().take(REFUSED_REASON_MAX_CHARS).collect();
-            audit(r.pool, ACTION_SIFT_REFUSED, json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "reason": reason})).await;
+            let mut row = json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "reason": reason});
+            name_floor(&mut row, ctx);
+            audit(r.pool, ACTION_SIFT_REFUSED, row).await;
             ctx.blocks.push(format!("{SIFT_REFUSED_BLOCK}{why}"));
             return Ok(Executed::Again);
         }

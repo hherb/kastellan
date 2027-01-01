@@ -47,8 +47,6 @@ fn a_call_for_an_unlisted_step_lists_it() {
 /// (issue 1168); what was pending stays, after it.
 #[test]
 fn a_step_listed_from_its_call_goes_before_the_pending_ones() {
-    let r = read_json(json!({"call": call(9)}), &two_steps()).unwrap();
-    assert_eq!(listed(&r), [9, 1, 2]);
     let r = read_json(json!({"tick": tick(1), "call": call(9)}), &two_steps()).unwrap();
     assert_eq!(listed(&r), [9, 2], "the step this reply finishes is not listed again");
     let mut after = two_steps();
@@ -57,11 +55,46 @@ fn a_step_listed_from_its_call_goes_before_the_pending_ones() {
     assert_eq!(after.current_step().map(|s| s.id), Some(9));
 }
 
+/// Nothing is pending (the last step failed): there is no step to finish first.
+#[test]
+fn a_call_for_an_unlisted_step_lists_it_when_none_is_pending() {
+    let failed = fold(&[
+        entry(1, EntryKind::Steps, json!({"steps": [step(1)]})),
+        entry(2, EntryKind::FailedStep, json!({"step": 1, "code": "E", "detail": "d", "classification": "Public"})),
+    ])
+    .unwrap();
+    assert_eq!(listed(&read_json(json!({"call": call(2)}), &failed).unwrap()), [2]);
+}
+
+/// Review finding: the new step would be the current one, so a result of the
+/// step before it that no tick recorded would not be shown again, and if the
+/// call only repeats that step's, nothing would be shown in its place.
+#[test]
+fn a_call_that_leaves_the_current_step_open_is_still_refused() {
+    for reply in [
+        json!({"call": call(9)}),
+        // A late tick finishes nothing either.
+        json!({"tick": tick(1), "call": call(9)}),
+    ] {
+        let state = if reply.get("tick").is_some() {
+            fold(&[
+                entry(1, EntryKind::Steps, json!({"steps": [step(1), step(2)]})),
+                entry(2, EntryKind::Tick, json!({"step": 1, "note": "n", "findings": [], "summary": "s", "classification": "Public"})),
+            ])
+            .unwrap()
+        } else {
+            two_steps()
+        };
+        let err = read_json(reply.clone(), &state).unwrap_err();
+        assert!(err.contains("`call.step` 9 is not a pending step: it is not listed"), "{reply}: {err}");
+    }
+}
+
 /// A reply with its own list that leaves the called step out contradicts
 /// itself: the number or the list could be the mistake.
 #[test]
 fn a_call_outside_the_replys_own_list_is_still_refused() {
-    let err = read_json(json!({"steps": [step(3)], "call": call(9)}), &two_steps()).unwrap_err();
+    let err = read_json(json!({"tick": tick(1), "steps": [step(3)], "call": call(9)}), &two_steps()).unwrap_err();
     assert!(err.contains("`call.step` 9 is not a pending step: it is not listed"), "{err}");
 }
 
@@ -91,7 +124,7 @@ fn a_call_for_a_finished_step_is_still_refused() {
 /// A call that runs a skill names no tool to write into the step.
 #[test]
 fn an_invoke_for_an_unlisted_step_is_still_refused() {
-    let err = read_json(json!({"call": invoke_call(9)}), &two_steps()).unwrap_err();
+    let err = read_json(json!({"tick": tick(1), "call": invoke_call(9)}), &two_steps()).unwrap_err();
     assert!(err.contains("it is not listed"), "{err}");
 }
 
@@ -156,6 +189,25 @@ fn a_reply_with_another_stray_field_is_refused_for_that() {
     assert!(err.contains("unknown field `step`") && err.contains("goes inside `call`"), "{err}");
 }
 
+/// Review finding: a typed object refuses a key it is given twice, but the
+/// plain value that the two moves work on keeps the last one. Without this, a
+/// declared `Secret` would be read as the `Public` after it, and the first of
+/// two ticks would be lost.
+#[test]
+fn a_moved_field_lets_no_repeated_key_through() {
+    let call = call(1).to_string();
+    for reply in [
+        r#"{"answer":{"body":"b","data_ceiling":"Secret","data_ceiling":"Public"},"l1_insight":"x"}"#.to_string(),
+        r#"{"answer":{"body":"b"},"l1_insight":"one","l1_insight":"two"}"#.to_string(),
+        r#"{"tick":{"step":1,"note":"A"},"tick":{"step":1,"note":"B"},"answer":{"body":"b"},"l1_insight":"x"}"#.to_string(),
+        // The same for a call without its wrapper (#980).
+        call.replacen("{", r#"{"classification":"Secret","#, 1),
+    ] {
+        let err = read(&reply, &two_steps()).unwrap_err();
+        assert!(err.contains("the same key twice"), "{reply}: {err}");
+    }
+}
+
 // ── one closing bracket too many ────────────────────────────────────────
 
 /// The reply of campaign 20270101T011315, `mail.no_answer`, that was sent
@@ -177,34 +229,46 @@ fn a_bracket_in_a_string_is_not_the_stray_one() {
     assert_eq!(read(&worded, &two_steps()).unwrap().tick.unwrap().note, r#"a ] b } "]" c"#);
 }
 
-/// A brace that closes nothing open is the same slip.
-#[test]
-fn a_stray_brace_inside_a_list_is_dropped() {
-    let reply = r#"{"steps":[{"id":3,"purpose":"p","tool":"mail","done_when":"d"}}],"infeasible":{"reason":"r"}}"#;
-    assert_eq!(listed(&read(reply, &two_steps()).unwrap()), [3]);
-}
-
 /// Anything more than one is refused, for the fault of the reply as it was
-/// written: two too many, one that is missing (which also leaves a closing
-/// bracket without its partner), and one too many in a reply that is refused
-/// for something else as well.
+/// written: two too many, and one too many in a reply that is refused for
+/// something else as well.
 #[test]
 fn any_other_broken_bracket_is_still_refused() {
-    let broken = |raw: &str| {
-        let err = read(raw, &two_steps()).unwrap_err();
-        assert!(err.contains("expected `,` or"), "the first fault, as `serde_json` words it: {err}");
-    };
-    broken(&STRAY.replacen("}],\"steps\"", "}]],\"steps\"", 1));
-    // The finding's closing brace is missing, so its list's `]` closes nothing.
-    broken(&STRAY.replacen("}],\"steps\"", "},\"steps\"", 1).replacen("\"m1\"}]", "\"m1\"]", 1));
-    broken(&STRAY.replacen("\"classification\"", "\"class\"", 1));
+    for raw in [STRAY.replacen("}],\"steps\"", "}]],\"steps\"", 1), STRAY.replacen("\"classification\"", "\"class\"", 1)] {
+        let err = read(&raw, &two_steps()).unwrap_err();
+        assert!(err.contains("expected `,` or `}`"), "the first fault, as `serde_json` words it: {err}");
+    }
+}
+
+/// Only at the reply's top level, between two of its keys, can a `]` close
+/// nothing. Further in, the bracket that fits nothing may be the partner of
+/// one that is missing, and dropping it would read a list as its one element
+/// (review finding: `parameters` has no type that would refuse it).
+#[test]
+fn a_bracket_further_in_is_still_refused() {
+    let whole = STRAY.replacen("}],\"steps\"", "},\"steps\"", 1);
+    read(&whole, &two_steps()).expect("the reply the cases below break");
+    for (from, to) in [
+        // A missing `[`, in `parameters` and in a finding.
+        (r#"{"q":"x"}"#, r#"{"ids":"38996"],"limit":5}"#),
+        (r#"[{"text":"f""#, r#"{"text":"f""#),
+        // A missing `}`.
+        (r#""source":"m1"}]"#, r#""source":"m1"]"#),
+        // A `}` too many at the end of a list: which one of the two?
+        (r#""done_when":"d"}]"#, r#""done_when":"d"}}]"#),
+    ] {
+        let raw = whole.replacen(from, to, 1);
+        assert_ne!(raw, whole, "the case breaks nothing: {from}");
+        let err = read(&raw, &two_steps()).unwrap_err();
+        assert!(err.starts_with("not a notebook reply"), "{raw}: {err}");
+    }
 }
 
 /// Without its stray `]` this reply would end early, and what follows (a tick)
 /// would be lost unseen: not the whole reply, so not read.
 #[test]
 fn a_reply_that_would_lose_its_end_is_still_refused() {
-    let reply = r#"{"answer":{"body":"b"]}},"tick":{"step":1,"note":"n","summary":"s"}}"#;
+    let reply = r#"{"answer":{"body":"b"}]},"tick":{"step":1,"note":"n","summary":"s"}}"#;
     let err = read(reply, &two_steps()).unwrap_err();
     assert!(err.contains("expected `,` or `}`"), "{err}");
 }

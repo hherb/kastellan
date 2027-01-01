@@ -191,7 +191,7 @@ def _as_written(text: str) -> tuple:
     top, note = _value(text)
     if not isinstance(top, dict):
         raise _Refused("the reply is JSON, but not an object")
-    notes, top = [note], json.loads(json.dumps(top))  # the daemon has it as a plain value by now: no key twice
+    notes, top = [note], json.loads(json.dumps(top))  # a copy to change
     answer = top.get("answer")
     if "l1_insight" in top and isinstance(answer, dict) and answer.get("l1_insight") is None:
         answer["l1_insight"] = top.pop("l1_insight")
@@ -201,12 +201,19 @@ def _as_written(text: str) -> tuple:
         notes.append(_UNWRAPPED)
     if len(notes) == 1:
         raise refused
+    if _repeats_a_key(_value(text)[0]):
+        raise _Refused("an object gives the same key twice")
     _REPLY(top, "")
     return top, ", ".join(filter(None, notes))
 
 
+def _repeats_a_key(value) -> bool:
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return getattr(value, "twice", None) is not None or any(map(_repeats_a_key, inner))
+
+
 def _without_stray_closer(text: str):
-    """The text from its first `{` on without the first closing bracket that closes nothing open, if one
+    """The text from its first `{` on without a `]` at its top level, which can close nothing there, if one
     JSON value is left, with at most the end of a fence after it; else None."""
     start, opened, in_string, escaped = text.find("{"), [], False, False
     for place in range(max(start, 0), len(text)):
@@ -223,13 +230,16 @@ def _without_stray_closer(text: str):
         elif char in "{[":
             opened.append(char)
         elif char in "}]":
-            if not opened or opened.pop() != {"}": "{", "]": "["}[char]:
+            if not opened or opened[-1] != {"}": "{", "]": "["}[char]:
+                if len(opened) != 1:
+                    return None
                 mended = text[start:place] + text[place + 1:]
                 try:
                     end = _DECODER.raw_decode(mended)[1]
                 except (ValueError, RecursionError):
                     return None
                 return mended if mended[end:].strip() in ("", "```") else None
+            opened.pop()
             if not opened:
                 return None  # the first value is whole as it is written
     return None

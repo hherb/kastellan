@@ -29,8 +29,7 @@ pub(super) fn row_error(e: &dyn std::fmt::Display) -> String {
 /// The `sift.started` row; `reads` is the plan's count. When no reads plan
 /// runs (`costed`: none planned, or the reply was late) there is no
 /// `plan.formulate` row for this turn, so this one carries the turn's model cost.
-/// For the same reason it names the classification floor and who set it: the
-/// sift may just have raised it (issue 1165).
+/// For the same reason it names the floor ([`name_floor`]).
 pub(super) fn started_payload(
     ctx: &TaskContext,
     scrap: &ScrapRef,
@@ -44,18 +43,25 @@ pub(super) fn started_payload(
         "task_id": ctx.task_id, "plan_count": ctx.plan_count, "scrapbook": scrap.to_string(),
         "criterion_sha256": format!("{:x}", Sha256::digest(p.keep_if.as_bytes())),
         "items": items, "reads": reads,
-        "classification_floor": ctx.classification_floor.as_pascal_str(),
-        "classification_floor_source": ctx.classification_floor_source.as_snake_str(),
         "read_methods": p.read.iter().map(|t| read_key(&t.tool, &t.method)).collect::<Vec<_>>(),
         // The planner-written templates, in `read_methods`' order: without
         // them a sift that made no reads cannot be diagnosed (#956).
         "read_parameters": p.read.iter().map(|t| &t.parameters).collect::<Vec<_>>(),
     });
+    name_floor(&mut v, ctx);
     if costed {
         v["latency_ms"] = json!(meta.latency_ms);
         v["llm_usage"] = serde_json::to_value(&meta.usage).expect("CompletionStats serialises");
     }
     v
+}
+
+/// Add the task's classification floor and who set it to `row`, in the keys of
+/// a `plan.formulate` row: the sift may just have raised it, and a turn whose
+/// sift was refused or made no reads has no such row (issue 1165).
+pub(super) fn name_floor(row: &mut Value, ctx: &TaskContext) {
+    row["classification_floor"] = json!(ctx.classification_floor.as_pascal_str());
+    row["classification_floor_source"] = json!(ctx.classification_floor_source.as_snake_str());
 }
 
 /// The `sift.finished` row of a sift an error ended (#956): without it a

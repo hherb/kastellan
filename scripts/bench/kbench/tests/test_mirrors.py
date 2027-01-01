@@ -185,7 +185,8 @@ MIRRORS = (
     ("replies", NOTEBOOK + "reply.rs", "call.returns.trim_start().starts_with(super::sift::SIFT_READS_DECISION.trim_end())"),
     ("replies", NOTEBOOK + "reply.rs", "!call.tool.is_empty() || !call.method.is_empty() || !call.parameters.is_null()"),
     ("replies", NOTEBOOK + "reply/parse.rs", 'a.get("l1_insight"), None | Some(Value::Null)'),
-    ("replies", NOTEBOOK + "reply/parse.rs", "if open.pop() != Some(partner) {"),
+    ("replies", NOTEBOOK + "reply/parse.rs", "if open.last() != Some(&partner) { if open.len() != 1 { return None; }"),
+    ("replies", NOTEBOOK + "reply/parse.rs", "parse_json_lenient::<EachKeyOnce>(raw)"),
     ("replies", NOTEBOOK + "reply/parse.rs", 'text[values.byte_offset()..].trim(), "" | "```"'),
     ("replies", NOTEBOOK + "sift/sorter.rs", "(Some(Value::Bool(false)), _) => SortReply::No, "
                                              "(Some(Value::Bool(true)), Some(Value::Object(got))) =>"),

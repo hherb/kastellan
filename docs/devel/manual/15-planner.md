@@ -148,9 +148,12 @@ growing prompt with external working memory:
   done. The step list is required with the first `call`;
   a first reply that ends the task (an answer from what the prompt already
   holds, or `infeasible`) needs none, and such a task's notebook holds one
-  `answer` entry. Two slips are mended before the reply is checked
-  (`reply/mend.rs`); every other broken rule is refused with a reason and
-  re-asked once.
+  `answer` entry. A slip whose meaning is not in doubt is read for what it
+  means (one INFO line each): of shape in `reply/parse.rs` (a call without
+  its `call` wrapper, an `l1_insight` beside the `answer`, a tick without a
+  `summary`, one closing bracket too many), against the notebook in
+  `reply/mend.rs` (a call for a step that is not listed lists it). Every
+  other broken rule is refused with a reason and re-asked once.
 - **Every `call` becomes a one-step `Plan`** and goes through
   `execute::review_and_dispatch` (above) — no review is skipped. A
   refused or failed call becomes a `failed_step` entry and the next turn

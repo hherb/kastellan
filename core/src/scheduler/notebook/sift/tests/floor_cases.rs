@@ -71,6 +71,11 @@ pub(super) async fn a_refused_sift_keeps_the_floor_it_raised(pool: &sqlx::PgPool
     let r = run(pool, &script, new_task(pool, 5).await).await;
     assert!(script.messages()[2].contains("sift_refused"), "{}", script.messages()[2]);
     assert!(script.messages()[2].contains(r#""classification_floor":"ClinicalConfidential""#), "{}", script.messages()[2]);
+    // Its own row says so: the turn has no `plan.formulate` row, and the task may end here.
+    let refused = test_harness::rows(pool, r.task_id, "scheduler", "sift.refused").await;
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(refused[0]["classification_floor"], "ClinicalConfidential", "{refused:#?}");
+    assert_eq!(refused[0]["classification_floor_source"], "agent_raised", "{refused:#?}");
     let last = test_harness::rows(pool, r.task_id, "agent", "plan.formulate").await.pop().unwrap();
     assert_eq!(last["classification_floor_source"], "agent_raised", "{last:#?}");
     assert_eq!(last_ceiling(pool, r.task_id).await, "ClinicalConfidential");

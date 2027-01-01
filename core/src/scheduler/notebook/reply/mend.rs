@@ -36,16 +36,18 @@ pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState)
 }
 
 /// A call for a step that nothing lists, in a reply without `steps`, lists
-/// it (issue 1165): the model ticks step 1 and calls step 2, which it never
-/// listed. The call says all that a step says (what it brings, its tool, when
-/// it is done), so the step is written from it.
+/// it (issue 1165): the model ticks the current step 1 and calls step 2,
+/// which it never listed. The call says all that a step says (what it brings,
+/// its tool, when it is done), so the step is written from it.
 ///
-/// It goes **before** the pending steps: a call's result is shown while its
-/// step is the current one (issue 1168). They stay, but for the one this
-/// reply's tick finishes.
+/// It goes **before** the steps still pending: a call's result is shown while
+/// its step is the current one (issue 1168).
 ///
 /// Left to [`validate`](super::validate), which refuses them:
 ///
+/// * a reply that leaves the current step open: that step's last result would
+///   not be shown again, although no tick recorded it, and when the repeat
+///   guard stops the call nothing is shown in its place;
 /// * a reply with its own `steps` that leave the called one out: the number or
 ///   the list could be the mistake;
 /// * a first call without `steps`: the first list is the plan of the whole task;
@@ -54,7 +56,9 @@ pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState)
 fn list_called_step(reply: &mut NotebookReply, state: &NotebookState) {
     let Some(call) = &reply.call else { return };
     let known = state.steps.iter().any(|s| s.spec.id == call.step);
-    if reply.steps.is_some() || state.steps.is_empty() || known || call.tool.is_empty() {
+    let finished = reply.tick.as_ref().map(|t| t.step);
+    let leaves_open = state.current_step().is_some_and(|c| Some(c.id) != finished);
+    if leaves_open || reply.steps.is_some() || state.steps.is_empty() || known || call.tool.is_empty() {
         return;
     }
     let new = StepSpec {
@@ -65,7 +69,6 @@ fn list_called_step(reply: &mut NotebookReply, state: &NotebookState) {
         echoed_status: None,
         echoed_note: None,
     };
-    let finished = reply.tick.as_ref().map(|t| t.step);
     let pending = state.steps.iter().filter(|s| s.status == StepStatus::Pending && Some(s.spec.id) != finished);
     tracing::info!(step = call.step, "a notebook reply calls a step that is not listed; the step is listed from the call (issue 1165)");
     reply.steps = Some(std::iter::once(new).chain(pending.map(|s| s.spec.clone())).collect());

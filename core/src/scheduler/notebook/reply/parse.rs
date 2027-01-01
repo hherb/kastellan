@@ -1,6 +1,7 @@
 //! Reading a raw reply into a [`NotebookReply`], past the slips of shape a
 //! model makes. The ones of meaning are `mend`'s, which knows the notebook.
 
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
 use super::NotebookReply;
@@ -16,7 +17,8 @@ pub(super) const CALL_FIELDS: [&str; 9] = [
 /// and the slips of shape below ([`parse_as_written`], [`without_stray_closer`]).
 ///
 /// The audit row keeps the plan, not the raw reply, so the INFO line of each
-/// slip is the only record that it was read past. None repeats the model's words.
+/// slip is the only record that it was read past. None repeats the model's
+/// words, and none says that the reply was used: a later check may refuse it.
 pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
     let reply = parse_as_written(raw).or_else(|why| {
         // Still not a reply: the reason is the one of what the model wrote.
@@ -63,6 +65,10 @@ fn parse_as_written(raw: &str) -> Result<NotebookReply, String> {
     if !insight && !wrapped {
         return Err(refused(&strict, stray));
     }
+    // `top` holds the last of two equal keys, where the typed reply refuses them.
+    if let Err(twice) = parse_json_lenient::<EachKeyOnce>(raw) {
+        return Err(refused(&twice, false));
+    }
     let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| refused(&e, stray))?;
     if wrapped {
         tracing::info!("notebook reply wrote its call without the `call` wrapper; read as `call` (#980)");
@@ -97,15 +103,20 @@ fn move_insight_into_answer(top: &mut Map<String, Value>) -> bool {
     true
 }
 
-/// `raw` from its first `{` on without the first closing bracket that does
-/// not close what is open, if what is left is one whole JSON value. Pure.
+/// `raw` from its first `{` on without a `]` at the reply's top level, if
+/// what is left is one whole JSON value. Pure.
 ///
 /// A model that closes a tick and then a list it never opened
 /// (`…"summary": "s"}], "steps": …`) wrote a whole reply and one bracket: two
-/// such replies running ended a task (issue 1165). Anything else is not
-/// repaired: a second stray bracket or a missing one leaves no JSON, and when
-/// the value ends before the text does, its end would be lost unseen. This is
-/// for the planner's replies only; `plan_parser` repairs nothing.
+/// such replies running ended a task (issue 1165). Between two keys of the
+/// reply a `]` can close nothing, so its meaning is not in doubt.
+///
+/// Nothing else is repaired. Further in, a bracket that fits nothing may be
+/// the partner of one that is missing: `{"ids": "7"]` was a list as likely as
+/// not, and `parameters` has no type that would refuse the text it became. A
+/// second stray bracket leaves no JSON, and when the value ends before the
+/// text does, its end would be lost unseen. This is for the planner's replies
+/// only; `plan_parser` repairs nothing.
 fn without_stray_closer(raw: &str) -> Option<String> {
     let start = raw.find('{')?;
     let mut open: Vec<u8> = Vec::new();
@@ -126,10 +137,14 @@ fn without_stray_closer(raw: &str) -> Option<String> {
             b'{' | b'[' => open.push(b),
             b'}' | b']' => {
                 let partner = if b == b'}' { b'{' } else { b'[' };
-                if open.pop() != Some(partner) {
+                if open.last() != Some(&partner) {
+                    if open.len() != 1 {
+                        return None;
+                    }
                     let mended = format!("{}{}", &raw[start..i], &raw[i + 1..]);
                     return is_one_value(&mended).then_some(mended);
                 }
+                open.pop();
                 // The first value is whole as it is written.
                 if open.is_empty() {
                     return None;
@@ -145,4 +160,63 @@ fn without_stray_closer(raw: &str) -> Option<String> {
 fn is_one_value(text: &str) -> bool {
     let mut values = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
     matches!(values.next(), Some(Ok(_))) && matches!(text[values.byte_offset()..].trim(), "" | "```")
+}
+
+/// Any JSON value in which no object, however deep, has a key twice; reading
+/// it is the whole check. The reason does not repeat the key: it may be one of
+/// a call's `parameters`, and so anything.
+struct EachKeyOnce;
+
+impl<'de> Deserialize<'de> for EachKeyOnce {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(EachKeyOnce)
+    }
+}
+
+impl<'de> Visitor<'de> for EachKeyOnce {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut seen = std::collections::HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            map.next_value::<EachKeyOnce>()?;
+            if !seen.insert(key) {
+                return Err(A::Error::custom("an object gives the same key twice"));
+            }
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<EachKeyOnce>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
 }

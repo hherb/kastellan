@@ -3,8 +3,8 @@
 //! A task's `classification_floor` can be set five ways (operator flag, CLI
 //! keyword inference, an agent mid-task raise, inheritance from an earlier
 //! turn of the same conversation, or the default). [`ClassificationFloorSource`]
-//! records *which*, and [`apply_floor_raise`] is the one place the agent-raise
-//! path is taken. Both are re-exported from [`super`] so existing paths
+//! records *which*, and [`raise_floor`] is the one place the agent-raise path
+//! is taken (by way of [`apply_floor_raise`] for a request on a plan). Both are re-exported from [`super`] so existing paths
 //! (`scheduler::inner_loop::ClassificationFloorSource`) keep resolving.
 
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,8 @@ pub enum ClassificationFloorSource {
     Operator,
     /// CLI keyword classifier elevated above Public.
     CliInferred,
-    /// Agent raised the floor mid-task via `Plan.floor_request` — or, on a
+    /// Agent raised the floor mid-task via `Plan.floor_request`, or via the
+    /// `floor_request` of a `sift` call (issue 1165) — or, on a
     /// resume that lost its plan history, the class the agent's steps had
     /// touched became the floor (`asks::resume`).
     AgentRaised,
