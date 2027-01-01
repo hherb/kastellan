@@ -55,6 +55,14 @@ fn a_step_listed_from_its_call_goes_before_the_pending_ones() {
     assert_eq!(after.current_step().map(|s| s.id), Some(9));
 }
 
+/// The common reply: the next listed step is called. Nothing is added to the
+/// list, which would name that step twice.
+#[test]
+fn a_call_for_a_listed_step_leaves_the_list_alone() {
+    let r = read_json(json!({"tick": tick(1), "call": call(2)}), &two_steps()).unwrap();
+    assert_eq!(r.steps, None);
+}
+
 /// Nothing is pending (the last step failed): there is no step to finish first.
 #[test]
 fn a_call_for_an_unlisted_step_lists_it_when_none_is_pending() {
@@ -202,6 +210,8 @@ fn a_moved_field_lets_no_repeated_key_through() {
         r#"{"tick":{"step":1,"note":"A"},"tick":{"step":1,"note":"B"},"answer":{"body":"b"},"l1_insight":"x"}"#.to_string(),
         // The same for a call without its wrapper (#980).
         call.replacen("{", r#"{"classification":"Secret","#, 1),
+        // In an object of a list too: the whole reply is looked through.
+        r#"{"answer":{"body":"b"},"l1_insight":"x","tick":{"step":1,"note":"n","findings":[{"text":"A","text":"B"}]}}"#.to_string(),
     ] {
         let err = read(&reply, &two_steps()).unwrap_err();
         assert!(err.contains("the same key twice"), "{reply}: {err}");
