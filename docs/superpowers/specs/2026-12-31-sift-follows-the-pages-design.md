@@ -30,7 +30,7 @@ which the planner asks for pages; following the pages of a scrapbook.
 
 ## The rules
 
-1. **When a sift goes on.** All of: the page was gone through to its end, it kept at least one item (a sift that begins inside a page counts
+1. **When a sift goes on** (changed 2027-01-01, see the end). All of: the page was gone through to its end, it kept at least one item (a sift that begins inside a page counts
    what the sifts it continues kept), there is a page after it, no planner step holds that page already, the sift has taken fewer than `KASTELLAN_SIFT_MAX_PAGES`
    pages (default 5, from 1 to 20; 1 is one page, as before), and the time allows it.
 2. **The time.** The pages after the first may take half of the time that was left when the sift started. A page is
@@ -66,3 +66,31 @@ nothing changed but the cursor, which the tool wrote; it is reviewed again befor
 
 `kbench` mail, seeds 1301 and 1302, against `20261230T131332-full-c2` (PR 1156). Beside the score: how many sifts took
 more than one page, and what was left of the time.
+
+## Changed 2027-01-01: an empty first page is not the end (issue 1164)
+
+Rule 1 stopped a sift at the first page that kept nothing, also when that was page 1. In the three mail campaigns
+after PR 1163 the planner's first search was often "invoice" by rank, received mail only, 50 hits a page; its sift kept
+0 of 50, and the planner dropped the search as noise.
+
+**What the pages really hold**, by replaying those searches on the two worlds (16 invoices that the three questions ask
+for in each; invoices on pages 1, 2, 3, 4):
+
+| search | 1301 | 1302 |
+| --- | --- | --- |
+| "invoice" by rank, `from_me: false` (6 of the empty first pages) | 0, 8, 1, 3 | 0, 9, 1, 3 |
+| the same by date | 1, 4, 1, 2 | 3, 3, 3, 2 |
+| the same by rank, `attachment_name: "invoice"` | 1, 8, 0, 3 | 2, 8, 0, 2 |
+
+**The rule now:** a page that kept nothing ends the sift, except the search's own first page when the page limit allows a
+second. The time rule holds for the second page as for any. Two empty pages end the sift with `kept_nothing`.
+
+- "The search's own first page" is a listed call without a `cursor`. A later page the planner listed itself, or one a
+  continued sift begins at, ends the sift when it is empty, as before.
+- With `KASTELLAN_SIFT_MAX_PAGES=1` an empty page still says `kept_nothing`, not `page_limit`, which would tell the
+  planner to fetch the next page itself.
+- **The cost** is one page for a search that really is poor: 17 to 54 s in `mail.no_answer`, where it happened one to four
+  times a run.
+- **Not chosen:** ordering by date (it spreads the invoices over more pages, see the table, and the order is the
+  planner's to choose); only telling the planner that page 1 is not the whole search (another planner turn, and the
+  prompt already offers `next_page`); going on past an empty page anywhere (it costs every good sift a page at its end).

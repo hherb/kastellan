@@ -89,6 +89,42 @@ pub(super) async fn a_page_that_kept_nothing_is_the_last(pool: &sqlx::PgPool) {
     assert!(body(&r.result).contains("the search has further pages that were not gone through"), "{}", body(&r.result));
 }
 
+/// The best hits for "invoice" can be newsletters about invoices, and the real
+/// ones on page 2 (issue 1164: none on page 1, 8 and 9 of 16 on page 2, in both
+/// of kbench's worlds). So a sift looks at one page past an empty first one.
+pub(super) async fn an_empty_first_page_is_followed_by_the_second(pool: &sqlx::PgPool) {
+    let ctx = new_task(pool, 8).await;
+    let s = script(paged_search(three_pages()), sift(2, None), &[no(), no(), keep(30), no()], &ctx);
+    let r = run(pool, &s, ctx).await;
+    let seen = summary_seen(&s, 2);
+    assert_eq!((&seen["pages"], &seen["looked_at"], &seen["kept"], seen.get("pages_stopped")), (&json!(3), &json!(4), &json!(1), None), "{seen}");
+    let row = &finished(pool, r.task_id).await[0];
+    assert_eq!(row["page_kept"], json!([0, 1, 0]), "{row}");
+
+    // The second is empty too: now the search is taken for the wrong one.
+    let ctx = new_task(pool, 8).await;
+    let s = script(paged_search(three_pages()), sift(2, None), &[no(), no(), no()], &ctx);
+    let r = run(pool, &s, ctx).await;
+    let seen = summary_seen(&s, 2);
+    assert_eq!((&seen["pages"], &seen["kept"], &seen["pages_stopped"]), (&json!(2), &json!(0), &json!("kept_nothing")), "{seen}");
+    assert_eq!(seen["next_page"]["parameters"]["cursor"], "c3", "{seen}");
+    let searches = r.tools.dispatched.lock().unwrap().iter().filter(|m| *m == "mail.search").count();
+    assert_eq!(searches, 2, "the third page was not fetched");
+}
+
+/// The planner listed page 2 itself. An empty one ends that sift at once: only
+/// the top of a search gets the benefit of the doubt, or a planner that goes
+/// on by hand would pay for two more pages each time.
+pub(super) async fn an_empty_later_page_the_planner_listed_is_the_last(pool: &sqlx::PgPool) {
+    let mut listed = paged_search(three_pages());
+    listed["parameters"]["cursor"] = json!("c2");
+    let ctx = new_task(pool, 8).await;
+    let s = script(listed, sift(2, None), &[no()], &ctx);
+    let r = run(pool, &s, ctx).await;
+    let row = &finished(pool, r.task_id).await[0];
+    assert_eq!((&row["pages"], &row["pages_stopped"], &row["looked_at"]), (&json!(1), &json!("kept_nothing"), &json!(1)), "{row}");
+}
+
 pub(super) async fn the_page_limit_ends_the_pages_and_offers_the_next(pool: &sqlx::PgPool) {
     let ctx = new_task(pool, 8).await;
     let mut s = script(paged_search(three_pages()), sift(2, None), &[keep(10), keep(20), keep(30)], &ctx);

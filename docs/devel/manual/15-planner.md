@@ -239,7 +239,8 @@ nothing; a new one resumes with `after_seq`.
 `sift` (tool `sift`, method `sift.run`; the name is reserved in
 `registry_build`) is a **core built-in**. One
 call applies one criterion to every item of a candidate list, and to the
-next pages of the same search as long as they keep something: each page's reads are
+next pages of the same search as long as they keep something (an empty first page does
+not end it, an empty second one does): each page's reads are
 **one reviewed plan** (read-only methods only, capped), each item goes to a
 small "sorter" LLM call (`prompts/sift_sorter.md`, through `llm-router`), up to
 `KASTELLAN_SIFT_BATCH` items in one call, and
@@ -272,7 +273,9 @@ What binds when you change it:
   of its own (`step 2 list 3`, numbered by `chain::span_of`).
 - **A sift goes through the pages of its search by itself** (`sift/run/pages.rs`;
   [design](../../superpowers/specs/2026-12-31-sift-follows-the-pages-design.md)).
-  It begins the next page while the last one kept something, it has taken fewer
+  It begins the next page while the last one kept something (or was the search's
+  first: the best hits for "invoice" are often newsletters, issue
+  [#1164](https://github.com/hherb/kastellan/issues/1164)), it has taken fewer
   than `KASTELLAN_SIFT_MAX_PAGES`, and another page as long as the longest so far
   fits in **half of the time that was left when it started** (`why_not_on`). The
   search for a page is a reviewed plan of its own, and code makes it only for

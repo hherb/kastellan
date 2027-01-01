@@ -5,7 +5,7 @@ use kastellan_db::scrapbook::{self, RowKind};
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::super::next_page::Next;
+use super::super::next_page::{is_first_page, Next};
 use super::super::params::{check_read, parse_params, Over, SiftParams};
 use super::pages::{open, open_fetched, ListPage};
 use super::super::answer::row_class;
@@ -23,6 +23,9 @@ pub(super) struct OverList {
     /// The place of the page's first item in the whole list, which `from`
     /// counts through: the items of the pages before it.
     pub first: usize,
+    /// Is it the first page of its search? A list that begins at a later one,
+    /// because its call had a `cursor`, has none.
+    pub first_page: bool,
     /// The calls of the pages up to and including this one.
     pub seen: Vec<CallKey>,
     pub tool: String,
@@ -138,7 +141,9 @@ under a new id, call it, and sift `over` that id"
                 first += page.items.len();
                 page = after;
             }
-            Ok(OverList { page, first, seen, tool: step.tool.clone(), class: step.classification })
+            // By the pages passed, not by `first`: an empty page adds no items.
+            let first_page = seen.len() == 1 && is_first_page(step);
+            Ok(OverList { page, first, first_page, seen, tool: step.tool.clone(), class: step.classification })
         }
         Over::Scrapbook(r) => {
             if !may_read(ctx, *r) {
@@ -151,7 +156,7 @@ under a new id, call it, and sift `over` that id"
             let kept: Vec<&scrapbook::Row> = rows.iter().filter(|row| row.kind == RowKind::Kept).collect();
             let class = kept.iter().map(|row| row_class(row)).fold(ctx.classification_floor, DataClass::max);
             let items = kept.iter().map(|row| json!({"fields": row.fields, "source": row.source})).collect();
-            Ok(OverList { page: ListPage { items, next: None, class }, first: 0, seen: Vec::new(), tool: SIFT_TOOL.into(), class })
+            Ok(OverList { page: ListPage { items, next: None, class }, first: 0, first_page: false, seen: Vec::new(), tool: SIFT_TOOL.into(), class })
         }
     }
 }

@@ -125,7 +125,7 @@ scrapbook, and lets the answer show them as a table built by code. Four knobs:
   every item a call of its own.
 - `KASTELLAN_SIFT_MAX_PAGES` (default `5`, from `1` to `20`) — how many pages of
   its search one sift goes through by itself. It goes on only while the last page
-  kept something, and the pages after the first take at most about half of the
+  kept something (an empty first page does not stop it), and the pages after the first take at most about half of the
   time the task had left. Each page is one more reviewed search and one more
   reviewed plan of up to `KASTELLAN_SIFT_MAX_READS` reads, so this number is how
   much one call of the planner can set going. `1` keeps a sift to the page the

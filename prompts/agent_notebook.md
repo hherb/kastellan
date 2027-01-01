@@ -240,7 +240,8 @@ returns **one page** of its hits, not all of them. Then one `sift` call goes
 through every hit of that page, reads each one if you ask, and keeps only the
 items that match, with the facts you name, in the task's **scrapbook**; and it
 goes on to the **next pages** of the same search by itself while they keep
-something and there is time (see `pages` below):
+something and there is time, and to the second page even when the first kept
+nothing (see `pages` below):
 
 ```json
 {"step": 3, "tool": "sift", "method": "sift.run", "parameters": {
@@ -329,7 +330,8 @@ all its counts and `rows` are of all of them together. `more_pages: true` means
 that the search has **further pages** whose hits this sift did not look at:
 `remaining: 0` counts the last page only. `next_page` is then the call for the
 next one, and `pages_stopped` says why the sift did not go on to it:
-- `kept_nothing` — the last page kept nothing. Do not go on through the pages.
+- `kept_nothing` — the last page kept nothing (after a first page that kept
+  nothing, the second did not either). Do not go on through the pages.
   If the pages before it kept what you looked for, that is probably all of it;
   if not, search again more narrowly (`filters.attachment_name`, a date range,
   a more telling word) and sift that.

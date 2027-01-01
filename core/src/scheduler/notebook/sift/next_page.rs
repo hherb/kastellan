@@ -82,7 +82,8 @@ impl Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PagesStop {
     /// The last page kept no item, so the search is probably the wrong one:
-    /// the pages after it are the same newsletters. The planner decides.
+    /// the pages after it are the same newsletters. The planner decides. Said
+    /// of a search's first page only when the sift may take no second one.
     KeptNothing,
     /// The operator's `KASTELLAN_SIFT_MAX_PAGES`.
     PageLimit,
@@ -114,6 +115,8 @@ pub(super) struct SoFar {
     pub max_pages: usize,
     /// How many items the last of them kept.
     pub kept_on_last: usize,
+    /// Is the last of them the search's own first page ([`is_first_page`])?
+    pub on_first_page: bool,
     /// The task's time left when the sift began; `None`: it has no deadline.
     pub left_at_start: Option<Duration>,
     /// The time taken since the first page ended.
@@ -122,12 +125,24 @@ pub(super) struct SoFar {
     pub longest_page: Duration,
 }
 
+/// Does `step` list its search from the top? Not when it carries a `cursor`:
+/// the planner then asked for a later page itself. Pure.
+pub(super) fn is_first_page(step: &PlannedStep) -> bool {
+    step.parameters.get(CURSOR).map_or(true, Value::is_null)
+}
+
 /// What speaks against beginning another page, if anything does. The pages
 /// after the first may take half of the time that was left when the sift
 /// began, so that the task can still look for something else (the receipts
-/// of the invoices found) and answer. Pure.
+/// of the invoices found) and answer.
+///
+/// A page that kept nothing ends the sift, but not the search's first page
+/// alone (issue 1164): a search by rank puts the newsletters *about* invoices
+/// before the invoices. In both of kbench's worlds the first 50 hits for
+/// "invoice" hold none, and the next 50 hold 8 and 9 of the 16. Pure.
 pub(super) fn why_not_on(s: &SoFar) -> Option<PagesStop> {
-    if s.kept_on_last == 0 {
+    let may_try_the_second = s.on_first_page && s.pages < s.max_pages;
+    if s.kept_on_last == 0 && !may_try_the_second {
         Some(PagesStop::KeptNothing)
     } else if s.pages >= s.max_pages {
         Some(PagesStop::PageLimit)
@@ -360,6 +375,7 @@ mod tests {
             pages: 3,
             max_pages: 5,
             kept_on_last: 2,
+            on_first_page: false,
             left_at_start: Some(Duration::from_secs(600)),
             on_more_pages: Duration::from_secs(200),
             longest_page: Duration::from_secs(100),
@@ -373,6 +389,27 @@ mod tests {
         assert_eq!(why_not_on(&SoFar { on_more_pages: Duration::from_secs(201), ..so_far() }), Some(PagesStop::Time));
         assert_eq!(why_not_on(&SoFar { pages: 5, ..so_far() }), Some(PagesStop::PageLimit));
         assert_eq!(why_not_on(&SoFar { kept_on_last: 0, ..so_far() }), Some(PagesStop::KeptNothing));
+    }
+
+    /// The first page of a search by rank can be all newsletters while the
+    /// second holds the invoices (issue 1164), so an empty one is not yet the
+    /// end. The page limit and the time still are.
+    #[test]
+    fn an_empty_first_page_does_not_end_the_sift() {
+        let first = SoFar { pages: 1, kept_on_last: 0, on_first_page: true, on_more_pages: Duration::ZERO, ..so_far() };
+        assert_eq!(why_not_on(&first), None);
+        assert_eq!(why_not_on(&SoFar { pages: 2, on_first_page: false, ..first }), Some(PagesStop::KeptNothing), "the second is");
+        assert_eq!(why_not_on(&SoFar { longest_page: Duration::from_secs(301), ..first }), Some(PagesStop::Time));
+        // `page_limit` tells the planner to fetch the next page itself: with one
+        // page a sift it would go through a poor search to its end that way.
+        assert_eq!(why_not_on(&SoFar { max_pages: 1, ..first }), Some(PagesStop::KeptNothing));
+        assert_eq!(why_not_on(&SoFar { max_pages: 1, kept_on_last: 1, ..first }), Some(PagesStop::PageLimit));
+    }
+
+    #[test]
+    fn a_call_with_a_cursor_is_not_for_the_first_page() {
+        assert!(is_first_page(&step(json!({"query": "invoice"}))) && is_first_page(&step(json!({"cursor": null}))));
+        assert!(!is_first_page(&step(json!({"query": "invoice", "cursor": "c2"}))));
     }
 
     /// A long-running task has no deadline: only the page limit ends it.

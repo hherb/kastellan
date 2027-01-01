@@ -133,7 +133,7 @@ pub(crate) async fn run_sift(
     let page = Ready::new(page, &p, &cfg, ctx);
     audit(r.pool, ACTION_SIFT_STARTED, started_payload(ctx, &scrap, &p, page.items.len(), page.batch.reads.len(), !page.reads_run, meta)).await;
 
-    let going = Going { run: &r, call, params: &p, sorter, cfg: &cfg, tool: &over.tool, class, kept_before, meta, started };
+    let going = Going { run: &r, call, params: &p, sorter, cfg: &cfg, tool: &over.tool, class, first_page: over.first_page, kept_before, meta, started };
     let Through { sorted, reads, done, class, remaining, next, pages_stopped, fetch_error, ended } = going.through(ctx, st, page, over.seen).await;
     let Sorted {
         counts, rows, stopped, sorter_calls, group_calls, asked_alone, group_error, failed_calls, sorter_retries, sorter_retry_error, sorter_error,
