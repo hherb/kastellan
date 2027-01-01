@@ -17,7 +17,7 @@ use crate::scheduler::audit::{
     build_l3_invoke_outcome_payload, ACTION_L3_INVOKE_OUTCOME, SCHEDULER_AUDIT_ACTOR,
 };
 
-pub(crate) use self::floor::apply_floor_raise;
+pub(crate) use self::floor::{apply_floor_raise, raise_floor};
 pub use self::floor::ClassificationFloorSource;
 use self::invoke_expand::{expand_invoke_skill, InvokeExpansion};
 // `pub use` rather than a private import: `TaskContext::plans` is a public

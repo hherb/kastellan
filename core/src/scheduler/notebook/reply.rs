@@ -17,10 +17,11 @@
 //!
 //! A reply that breaks a rule is refused by [`validate`] with a reason, and
 //! the loop treats that exactly like a reply that is not JSON: one re-ask
-//! (#945), then the task fails in words. Two slips are mended instead of
-//! refused, before the check: a replan that leaves out the step it calls
-//! ([`keep_called_step`]) and a tick in a reply that ends the task before
-//! any step is listed ([`drop_unlisted_closing_tick`]).
+//! (#945), then the task fails in words. A slip whose meaning is not in
+//! doubt is read for what it means instead: `reply/parse.rs` holds the ones
+//! of shape (a call without its wrapper, one closing bracket too many, …) and
+//! `reply/mend.rs` the ones that need the notebook (a call for a step that is
+//! not listed, …).
 //!
 //! Every `call` becomes a one-step [`Plan`] ([`call_plan`]) and goes through
 //! the same review and dispatch as a classic plan. An `answer` becomes a
@@ -58,6 +59,8 @@ pub(crate) struct TickSpec {
     pub note: String,
     #[serde(default)]
     pub findings: Vec<FindingSpec>,
+    /// Blank, or left out: the summary before stands (issue 1165).
+    #[serde(default)]
     pub summary: String,
 }
 
@@ -79,7 +82,8 @@ pub(crate) struct CallSpec {
     pub done_when: String,
     pub classification: DataClass,
     /// An agent-raised classification floor (#996): the task touches data
-    /// above `classification_floor`. `execute`'s `apply_floor_raise` raises
+    /// above `classification_floor`. `execute`'s `apply_floor_raise` (for a
+    /// `sift`, `run_sift`'s `raise_floor`) raises
     /// the task's floor before this call is reviewed, for this and every
     /// later turn (a repeated call, never dispatched, still raises it: see
     /// `run`); a request at or below the floor changes nothing.
@@ -267,11 +271,6 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
             }
             _ => {}
         }
-        // A sift builds its own reads plan from the call (`sift::run`), so a
-        // request on it would be dropped unseen.
-        if call.tool == super::sift::SIFT_TOOL && call.floor_request.is_some() {
-            return Err("`floor_request` goes on a tool call, not on a `sift`".into());
-        }
     }
     Ok(())
 }
@@ -421,7 +420,9 @@ pub(crate) use parse::parse_reply;
 #[cfg(test)]
 use parse::CALL_FIELDS;
 mod mend;
-pub(crate) use mend::{drop_unlisted_closing_tick, keep_called_step};
+pub(crate) use mend::mend;
+#[cfg(test)]
+use mend::{drop_unlisted_closing_tick, keep_called_step};
 
 #[cfg(test)]
 mod tests;

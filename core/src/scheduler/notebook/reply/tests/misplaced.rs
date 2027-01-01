@@ -1,0 +1,224 @@
+//! A reply with one field out of place is read for what it plainly means,
+//! not refused whole (issue 1165;
+//! `docs/superpowers/specs/2027-01-02-misplaced-field-design.md`).
+//!
+//! The replies are the shapes of the kbench campaigns since 2026-12-28. Each
+//! was refused and asked for again without thinking, which costs 8 to 32 s
+//! and can lose what the first reply recorded; two refusals running end the
+//! task. Beside each shape stands the one next to it that is still refused,
+//! because there the meaning is in doubt.
+
+use super::*;
+
+/// Read `raw`, mend it and check it, as `ask` does.
+fn read(raw: &str, state: &NotebookState) -> Result<NotebookReply, String> {
+    let mut r = parse_reply(raw)?;
+    mend(&mut r, state);
+    validate(&r, state).map(|()| r)
+}
+
+fn read_json(reply: Value, state: &NotebookState) -> Result<NotebookReply, String> {
+    read(&reply.to_string(), state)
+}
+
+fn listed(r: &NotebookReply) -> Vec<u32> {
+    r.steps.iter().flatten().map(|s| s.id).collect()
+}
+
+/// A notebook with step 1 alone, current.
+fn one_step() -> NotebookState {
+    fold(&[entry(1, EntryKind::Steps, json!({"steps": [step(1)]}))]).unwrap()
+}
+
+// ── a call for a step nothing lists ─────────────────────────────────────
+
+/// Campaign 20270101T093054, `mail.final_destination`: the one listed step is
+/// ticked and the next one called, without listing it. The call says all a
+/// step says.
+#[test]
+fn a_call_for_an_unlisted_step_lists_it() {
+    let r = read_json(json!({"tick": tick(1), "call": call(2)}), &one_step()).expect("the call says what its step is");
+    let want: Vec<StepSpec> =
+        serde_json::from_value(json!([{"id": 2, "purpose": "hits", "tool": "mail", "done_when": "listed"}])).unwrap();
+    assert_eq!(r.steps, Some(want), "purpose is the call's `returns`");
+}
+
+/// The called step is the current one, or its result would not be shown
+/// (issue 1168); what was pending stays, after it.
+#[test]
+fn a_step_listed_from_its_call_goes_before_the_pending_ones() {
+    let r = read_json(json!({"call": call(9)}), &two_steps()).unwrap();
+    assert_eq!(listed(&r), [9, 1, 2]);
+    let r = read_json(json!({"tick": tick(1), "call": call(9)}), &two_steps()).unwrap();
+    assert_eq!(listed(&r), [9, 2], "the step this reply finishes is not listed again");
+    let mut after = two_steps();
+    after.apply_tick(r.tick_payload(&two_steps(), DataClass::Public).unwrap()).unwrap();
+    after.apply_steps(r.steps.unwrap()).unwrap();
+    assert_eq!(after.current_step().map(|s| s.id), Some(9));
+}
+
+/// A reply with its own list that leaves the called step out contradicts
+/// itself: the number or the list could be the mistake.
+#[test]
+fn a_call_outside_the_replys_own_list_is_still_refused() {
+    let err = read_json(json!({"steps": [step(3)], "call": call(9)}), &two_steps()).unwrap_err();
+    assert!(err.contains("`call.step` 9 is not a pending step: it is not listed"), "{err}");
+}
+
+/// The first list is the plan of the whole task, which one call does not give.
+#[test]
+fn a_first_call_without_steps_is_still_refused() {
+    let err = read_json(json!({"call": call(1)}), &NotebookState::default()).unwrap_err();
+    assert!(err.contains("the first reply must list the `steps`"), "{err}");
+}
+
+/// A listed step keeps its own rule, whatever its status: a done one is never
+/// run again, and a failed one is retried by listing it.
+#[test]
+fn a_call_for_a_finished_step_is_still_refused() {
+    let state = fold(&[
+        entry(1, EntryKind::Steps, json!({"steps": [step(1), step(2), step(3)]})),
+        entry(2, EntryKind::Tick, json!({"step": 1, "note": "n", "findings": [], "summary": "s", "classification": "Public"})),
+        entry(3, EntryKind::FailedStep, json!({"step": 2, "code": "E", "detail": "d", "classification": "Public"})),
+    ])
+    .unwrap();
+    let err = read_json(json!({"call": call(1)}), &state).unwrap_err();
+    assert!(err.contains("it is done"), "{err}");
+    let err = read_json(json!({"call": call(2)}), &state).unwrap_err();
+    assert!(err.contains("it failed"), "{err}");
+}
+
+/// A call that runs a skill names no tool to write into the step.
+#[test]
+fn an_invoke_for_an_unlisted_step_is_still_refused() {
+    let err = read_json(json!({"call": invoke_call(9)}), &two_steps()).unwrap_err();
+    assert!(err.contains("it is not listed"), "{err}");
+}
+
+// ── a tick without a summary ────────────────────────────────────────────
+
+/// Campaign 20261229T025249, `mail.currently_due`: `{"step": 13, "note": "…"}`
+/// beside a call for the same step. What the fold does with it is pinned in
+/// `state/tests.rs`.
+#[test]
+fn a_tick_needs_no_summary() {
+    let mut t = tick(1);
+    t.as_object_mut().unwrap().remove("summary");
+    let r = read_json(json!({"tick": t, "call": call(1)}), &two_steps()).expect("the one before stands");
+    assert_eq!(r.tick.unwrap().summary, "");
+}
+
+/// The note is what the step list shows of a finished step: nothing stands in for it.
+#[test]
+fn a_tick_still_needs_its_note() {
+    let mut t = tick(1);
+    t.as_object_mut().unwrap().remove("note");
+    let err = read_json(json!({"tick": t, "call": call(1)}), &two_steps()).unwrap_err();
+    assert!(err.contains("missing field `note`"), "{err}");
+}
+
+// ── an insight beside the answer ────────────────────────────────────────
+
+/// Campaign 20261231T220931, `mail.currently_due`: `l1_insight` at the top
+/// level. Moved before the reply is read, so it is the same reply as one that
+/// had it in its place, and passes the same checks (#1001).
+#[test]
+fn an_insight_beside_the_answer_is_moved_into_it() {
+    let beside = json!({"tick": tick(1), "answer": {"body": "b"}, "l1_insight": "page by date"});
+    let inside = json!({"tick": tick(1), "answer": {"body": "b", "l1_insight": "page by date"}});
+    assert_eq!(read_json(beside, &two_steps()).unwrap(), read_json(inside, &two_steps()).unwrap());
+    // An answer that says `null` has none either.
+    let null = json!({"answer": {"body": "b", "l1_insight": null}, "l1_insight": "page by date"});
+    assert_eq!(read_json(null, &two_steps()).unwrap().answer.unwrap().l1_insight.as_deref(), Some("page by date"));
+}
+
+#[test]
+fn an_insight_with_no_place_to_go_is_still_refused() {
+    for reply in [
+        // Two of them: which one is meant?
+        json!({"answer": {"body": "b", "l1_insight": "one"}, "l1_insight": "two"}),
+        // Only an answer carries one.
+        json!({"call": call(1), "l1_insight": "two"}),
+        json!({"infeasible": {"reason": "r"}, "l1_insight": "two"}),
+    ] {
+        let err = read_json(reply.clone(), &two_steps()).unwrap_err();
+        assert!(err.contains("unknown field `l1_insight`"), "{reply}: {err}");
+    }
+    // Moved, and then refused for what it is.
+    let err = read_json(json!({"answer": {"body": "b"}, "l1_insight": 5}), &two_steps()).unwrap_err();
+    assert!(err.contains("invalid type") && err.contains("expected a string"), "{err}");
+}
+
+/// Moving the insight hides no other fault, and its reason keeps its hint.
+#[test]
+fn a_reply_with_another_stray_field_is_refused_for_that() {
+    let err = read_json(json!({"answer": {"body": "b"}, "l1_insight": "i", "step": 1}), &two_steps()).unwrap_err();
+    assert!(err.contains("unknown field `step`") && err.contains("goes inside `call`"), "{err}");
+}
+
+// ── one closing bracket too many ────────────────────────────────────────
+
+/// The reply of campaign 20270101T011315, `mail.no_answer`, that was sent
+/// twice and ended the task, with its strings cut short: a `]` after the tick.
+const STRAY: &str = r#"{"tick":{"step":1,"note":"n","findings":[{"text":"f","source":"m1"}],"summary":"s"}],"steps":[{"id":3,"purpose":"p","tool":"mail","done_when":"d"}],"call":{"step":3,"tool":"mail","method":"mail.search","parameters":{"q":"x"},"returns":"hits","done_when":"listed","classification":"Personal"}}"#;
+
+#[test]
+fn one_closing_bracket_too_many_is_dropped() {
+    let want = read(&STRAY.replacen("}],\"steps\"", "},\"steps\"", 1), &two_steps()).expect("the reply as it was meant");
+    assert_eq!((want.tick.is_some(), want.call.is_some()), (true, true), "the whole reply, not its first part");
+    assert_eq!(read(STRAY, &two_steps()).unwrap(), want);
+    assert_eq!(read(&format!("```json\n{STRAY}\n```"), &two_steps()).unwrap(), want, "in a fence too");
+}
+
+/// A bracket inside a string is text, also after an escaped quote.
+#[test]
+fn a_bracket_in_a_string_is_not_the_stray_one() {
+    let worded = STRAY.replacen("\"note\":\"n\"", r#""note":"a ] b } \"]\" c""#, 1);
+    assert_eq!(read(&worded, &two_steps()).unwrap().tick.unwrap().note, r#"a ] b } "]" c"#);
+}
+
+/// A brace that closes nothing open is the same slip.
+#[test]
+fn a_stray_brace_inside_a_list_is_dropped() {
+    let reply = r#"{"steps":[{"id":3,"purpose":"p","tool":"mail","done_when":"d"}}],"infeasible":{"reason":"r"}}"#;
+    assert_eq!(listed(&read(reply, &two_steps()).unwrap()), [3]);
+}
+
+/// Anything more than one is refused, for the fault of the reply as it was
+/// written: two too many, one that is missing (which also leaves a closing
+/// bracket without its partner), and one too many in a reply that is refused
+/// for something else as well.
+#[test]
+fn any_other_broken_bracket_is_still_refused() {
+    let broken = |raw: &str| {
+        let err = read(raw, &two_steps()).unwrap_err();
+        assert!(err.contains("expected `,` or"), "the first fault, as `serde_json` words it: {err}");
+    };
+    broken(&STRAY.replacen("}],\"steps\"", "}]],\"steps\"", 1));
+    // The finding's closing brace is missing, so its list's `]` closes nothing.
+    broken(&STRAY.replacen("}],\"steps\"", "},\"steps\"", 1).replacen("\"m1\"}]", "\"m1\"]", 1));
+    broken(&STRAY.replacen("\"classification\"", "\"class\"", 1));
+}
+
+/// Without its stray `]` this reply would end early, and what follows (a tick)
+/// would be lost unseen: not the whole reply, so not read.
+#[test]
+fn a_reply_that_would_lose_its_end_is_still_refused() {
+    let reply = r#"{"answer":{"body":"b"]}},"tick":{"step":1,"note":"n","summary":"s"}}"#;
+    let err = read(reply, &two_steps()).unwrap_err();
+    assert!(err.contains("expected `,` or `}`"), "{err}");
+}
+
+// ── a sift that raises the floor ────────────────────────────────────────
+
+/// A `floor_request` on a `sift` is honoured, as on any other call: `run_sift`
+/// raises the floor before the sift runs (`sift/tests/floor_cases.rs`). It was
+/// refused, because nothing on a sift's way read it.
+#[test]
+fn a_sift_call_may_raise_the_floor() {
+    let mut c = call(1);
+    c["tool"] = json!(crate::scheduler::notebook::sift::SIFT_TOOL);
+    c["floor_request"] = json!("Secret");
+    let r = read_json(json!({"call": c}), &two_steps()).expect("honoured");
+    assert_eq!(r.call.unwrap().floor_request, Some(DataClass::Secret));
+}

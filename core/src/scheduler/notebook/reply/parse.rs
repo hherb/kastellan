@@ -1,5 +1,7 @@
-//! Reading a raw reply into a [`NotebookReply`]. Moved out of `reply.rs`
-//! unchanged (issue 1165) to keep it under the size cap.
+//! Reading a raw reply into a [`NotebookReply`], past the slips of shape a
+//! model makes. The ones of meaning are `mend`'s, which knows the notebook.
+
+use serde_json::{Map, Value};
 
 use super::NotebookReply;
 use crate::scheduler::plan_parser::parse_json_lenient;
@@ -10,16 +12,35 @@ pub(super) const CALL_FIELDS: [&str; 9] = [
     "step", "tool", "method", "parameters", "returns", "done_when", "classification", "floor_request", "invoke_skill",
 ];
 
-/// Parse a raw reply, tolerating a fence or a preamble like a classic plan.
+/// Parse a raw reply, tolerating a fence or a preamble like a classic plan,
+/// and the slips of shape below ([`parse_as_written`], [`without_stray_closer`]).
+///
+/// The audit row keeps the plan, not the raw reply, so the INFO line of each
+/// slip is the only record that it was read past. None repeats the model's words.
+pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
+    let reply = parse_as_written(raw).or_else(|why| {
+        // Still not a reply: the reason is the one of what the model wrote.
+        let reply = without_stray_closer(raw).and_then(|mended| parse_as_written(&mended).ok()).ok_or(why)?;
+        tracing::info!("notebook reply had one closing bracket too many; read without it (issue 1165)");
+        Ok::<_, String>(reply)
+    })?;
+    if reply.tick.as_ref().is_some_and(|t| t.summary.trim().is_empty()) {
+        tracing::info!("notebook reply ticks without a `summary`; the one before stands (issue 1165)");
+    }
+    Ok(reply)
+}
+
+/// Read `raw`, whose brackets are as they are.
 ///
 /// A reply with no `call` key that names a `tool` and a `method` at its top
 /// level is a call written without its wrapper (DGX tasks 350 and 371,
 /// #980): the model mirrors the shapes it is shown, so its call fields are
-/// read as `call` and the other keys (`steps`, `tick`) stay. Any other
+/// read as `call` and the other keys (`steps`, `tick`) stay. An `l1_insight`
+/// beside the `answer` is read as the answer's (issue 1165). Any other
 /// refusal over a stray field only a call has (not `tool` or `done_when`,
 /// which a step has too) names the fix, which the re-ask passes on to the
 /// model.
-pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
+fn parse_as_written(raw: &str) -> Result<NotebookReply, String> {
     let refused = |e: &dyn std::fmt::Display, hint: bool| {
         let hint = if hint {
             " (a tool call or `invoke_skill` goes inside `call`: {\"call\": {\"step\": …, \"tool\": …}})"
@@ -32,18 +53,96 @@ pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
         Ok(reply) => return Ok(reply),
         Err(e) => e,
     };
-    let Ok(serde_json::Value::Object(mut top)) = parse_json_lenient::<serde_json::Value>(raw) else {
+    let Ok(Value::Object(mut top)) = parse_json_lenient::<Value>(raw) else {
         return Err(refused(&strict, false));
     };
+    let insight = move_insight_into_answer(&mut top);
+    let wrapped = wrap_bare_call(&mut top);
     // `tool` and `done_when` are step fields too: a step left out of its list is not told to use `call`.
     let stray = CALL_FIELDS.iter().any(|f| !matches!(*f, "tool" | "done_when") && top.contains_key(*f));
-    if top.contains_key("call") || !top.contains_key("tool") || !top.contains_key("method") {
+    if !insight && !wrapped {
         return Err(refused(&strict, stray));
     }
-    let call: serde_json::Map<_, _> = CALL_FIELDS.iter().filter_map(|f| top.remove_entry(*f)).collect();
-    top.insert("call".into(), call.into());
-    let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| refused(&e, false))?;
-    // The audit row keeps the plan, not the raw reply: this line is the only record that the lift fired.
-    tracing::info!("notebook reply wrote its call without the `call` wrapper; read as `call` (#980)");
+    let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| refused(&e, stray))?;
+    if wrapped {
+        tracing::info!("notebook reply wrote its call without the `call` wrapper; read as `call` (#980)");
+    }
+    if insight {
+        tracing::info!("notebook reply wrote its `l1_insight` beside the `answer`; read as the answer's (issue 1165)");
+    }
     Ok(reply)
+}
+
+/// Put the call fields at a reply's top level into a `call`, if that is what
+/// they are: it has no `call`, and names a `tool` and a `method`. Whether it did.
+fn wrap_bare_call(top: &mut Map<String, Value>) -> bool {
+    if top.contains_key("call") || !top.contains_key("tool") || !top.contains_key("method") {
+        return false;
+    }
+    let call: Map<_, _> = CALL_FIELDS.iter().filter_map(|f| top.remove_entry(*f)).collect();
+    top.insert("call".into(), call.into());
+    true
+}
+
+/// Move an `l1_insight` at a reply's top level into its `answer`, if the
+/// answer has none of its own. Whether it did. The reply is read after this,
+/// so the insight passes every check of one written in its place (#1001).
+fn move_insight_into_answer(top: &mut Map<String, Value>) -> bool {
+    let has_none = |answer: &Value| answer.as_object().is_some_and(|a| matches!(a.get("l1_insight"), None | Some(Value::Null)));
+    if !top.get("answer").is_some_and(has_none) {
+        return false;
+    }
+    let Some(insight) = top.remove("l1_insight") else { return false };
+    top["answer"]["l1_insight"] = insight;
+    true
+}
+
+/// `raw` from its first `{` on without the first closing bracket that does
+/// not close what is open, if what is left is one whole JSON value. Pure.
+///
+/// A model that closes a tick and then a list it never opened
+/// (`…"summary": "s"}], "steps": …`) wrote a whole reply and one bracket: two
+/// such replies running ended a task (issue 1165). Anything else is not
+/// repaired: a second stray bracket or a missing one leaves no JSON, and when
+/// the value ends before the text does, its end would be lost unseen. This is
+/// for the planner's replies only; `plan_parser` repairs nothing.
+fn without_stray_closer(raw: &str) -> Option<String> {
+    let start = raw.find('{')?;
+    let mut open: Vec<u8> = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    // By bytes: no byte of a longer UTF-8 character is one of these.
+    for (i, b) in raw.bytes().enumerate().skip(start) {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => open.push(b),
+            b'}' | b']' => {
+                let partner = if b == b'}' { b'{' } else { b'[' };
+                if open.pop() != Some(partner) {
+                    let mended = format!("{}{}", &raw[start..i], &raw[i + 1..]);
+                    return is_one_value(&mended).then_some(mended);
+                }
+                // The first value is whole as it is written.
+                if open.is_empty() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Is `text` one JSON value, with at most the end of a markdown fence after it?
+fn is_one_value(text: &str) -> bool {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
+    matches!(values.next(), Some(Ok(_))) && matches!(text[values.byte_offset()..].trim(), "" | "```")
 }

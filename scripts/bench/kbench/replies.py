@@ -3,11 +3,12 @@
 This mirrors Rust code. If one of these changes, change this too (paths under `core/src/scheduler/`):
 
 - `plan_parser.rs`, `parse_json_lenient`: the whole text as JSON, else one value from its first `{`;
-- `notebook/reply.rs`, `NotebookReply` and the types in it, `parse_reply` (the call written without
-  its `call` wrapper) and `validate`;
+- `notebook/reply.rs`, `NotebookReply` and the types in it, and `validate`; `notebook/reply/parse.rs`,
+  `parse_reply` (the call written without its `call` wrapper, the insight beside the `answer`, and one
+  closing bracket too many);
 - `notebook/state.rs`, `StepSpec`, `FindingSpec` and `apply_steps`; `notebook/sift/table.rs`, `OrderBy`;
 - `../cassandra/types.rs`, `DataClass`, `RefusedReason` and `InvokeDirective`;
-- `notebook/sift/sorter.rs`, `parse_sort_reply`; `notebook/sift/mod.rs`, the two `SIFT_` constants.
+- `notebook/sift/sorter.rs`, `parse_sort_reply`; `notebook/sift/mod.rs`, `SIFT_READS_DECISION`.
 
 Left out: what `validate` checks against the task's notebook (is the step listed, pending, current; must
 this turn give `steps` or an answer), and a few oddities of the two JSON readers: half a surrogate pair,
@@ -19,8 +20,9 @@ import json
 
 INSIDE = "JSON found inside other text"
 _UNWRAPPED = "a call without its `call` wrapper"
+_INSIGHT = "an `l1_insight` beside the `answer`"
+_STRAY = "one closing bracket too many"
 _CLASSES = ("Public", "Personal", "ClinicalConfidential", "Secret")
-_SIFT_TOOL = "sift"
 _SIFT_READS = "sift reads:"
 
 
@@ -134,7 +136,7 @@ _CALL = _object({"step": _U32, "returns": _text, "done_when": _text, "classifica
                  "invoke_skill": _option(_INVOKE)})
 _STEP = _object({"id": _U32, "purpose": _text, "tool": _text, "done_when": _text}, {"status": _any, "note": _any})
 _FINDING = _object({"text": _text, "source": _text}, {"step": _any})
-_TICK = _object({"step": _U32, "note": _text, "summary": _text}, {"findings": _list(_FINDING)})
+_TICK = _object({"step": _U32, "note": _text}, {"findings": _list(_FINDING), "summary": _text})
 _TABLE = _object({"scrapbook": _refs}, {
     "columns": _option(_list(_text)), "limit": _option(_number(64)),
     "order_by": _option(_object({"column": _text}, {"desc": _flag}))})
@@ -164,8 +166,6 @@ def _check_rules(reply: dict) -> None:
             raise _Refused("call gives `invoke_skill` and a tool, too")
     elif not all(named):
         raise _Refused("call does not name its `tool`, `method` and `parameters`")
-    if call.get("tool") == _SIFT_TOOL and call.get("floor_request") is not None:
-        raise _Refused("a `sift` call gives `floor_request`")
 
 
 def _value(text: str) -> tuple:
@@ -176,29 +176,79 @@ def _value(text: str) -> tuple:
         return _from_first_brace(text), INSIDE
 
 
-def _read_planner(text: str) -> str:
+def _as_written(text: str) -> tuple:
+    """(a reply whose shape is right, what had to be looked past), with the brackets as they are."""
     refused = None
     for reader, note in _READERS:
         try:
             reply = reader(text)
             _REPLY(reply, "")
+            return reply, note
         except (ValueError, RecursionError):
             continue
         except _Refused as error:
             refused = error
-            continue
-        _check_rules(reply)
-        return note
     top, note = _value(text)
     if not isinstance(top, dict):
         raise _Refused("the reply is JSON, but not an object")
-    if "call" in top or "tool" not in top or "method" not in top:
+    notes, top = [note], json.loads(json.dumps(top))  # the daemon has it as a plain value by now: no key twice
+    answer = top.get("answer")
+    if "l1_insight" in top and isinstance(answer, dict) and answer.get("l1_insight") is None:
+        answer["l1_insight"] = top.pop("l1_insight")
+        notes.append(_INSIGHT)
+    if "call" not in top and "tool" in top and "method" in top:
+        top["call"] = {key: top.pop(key) for key in _CALL_KEYS if key in top}
+        notes.append(_UNWRAPPED)
+    if len(notes) == 1:
         raise refused
-    top = json.loads(json.dumps(top))  # the daemon has it as a plain value by now: no key twice
-    top["call"] = {key: top.pop(key) for key in _CALL_KEYS if key in top}
     _REPLY(top, "")
-    _check_rules(top)
-    return ", ".join(filter(None, (note, _UNWRAPPED)))
+    return top, ", ".join(filter(None, notes))
+
+
+def _without_stray_closer(text: str):
+    """The text from its first `{` on without the first closing bracket that closes nothing open, if one
+    JSON value is left, with at most the end of a fence after it; else None."""
+    start, opened, in_string, escaped = text.find("{"), [], False, False
+    for place in range(max(start, 0), len(text)):
+        char = text[place]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            opened.append(char)
+        elif char in "}]":
+            if not opened or opened.pop() != {"}": "{", "]": "["}[char]:
+                mended = text[start:place] + text[place + 1:]
+                try:
+                    end = _DECODER.raw_decode(mended)[1]
+                except (ValueError, RecursionError):
+                    return None
+                return mended if mended[end:].strip() in ("", "```") else None
+            if not opened:
+                return None  # the first value is whole as it is written
+    return None
+
+
+def _read_planner(text: str) -> str:
+    try:
+        reply, note = _as_written(text)
+    except (_Refused, ValueError, RecursionError) as refused:
+        mended = _without_stray_closer(text)
+        if mended is None:
+            raise
+        try:
+            reply, note = _as_written(mended)
+        except (_Refused, ValueError, RecursionError):
+            raise refused  # the reason is the one of what the model wrote
+        note = ", ".join(filter(None, (note, _STRAY)))
+    _check_rules(reply)
+    return note
 
 
 def _read_sorter(text: str) -> str:

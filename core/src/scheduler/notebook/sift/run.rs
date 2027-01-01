@@ -44,7 +44,7 @@ use crate::cassandra::types::{DataClass, Plan, PlannedStep};
 use crate::scheduler::agent::FormulationMeta;
 use crate::scheduler::inner_loop::execute::{self, ExecState, Executed};
 use crate::scheduler::inner_loop::{
-    InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
+    raise_floor, InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
 };
 use crate::scheduler::notebook::formulator::NotebookFormulator;
 use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
@@ -100,6 +100,13 @@ pub(crate) async fn run_sift(
     failed_llm_calls: &mut u32,
 ) -> Result<Executed, InnerLoopError> {
     let started = Instant::now();
+    // First, as `execute` does for any other call (issue 1165): all below is
+    // then of the raised class, and a refused sift keeps the raise, as a
+    // blocked call does. A sift classified below it is raised with it, not
+    // blocked: a sift is always of the floor at least (`class`).
+    if raise_floor(ctx, call.floor_request) {
+        tracing::info!(task_id = ctx.task_id, plan_count = ctx.plan_count, new_floor = ctx.classification_floor.as_pascal_str(), "agent raised classification floor on a sift");
+    }
     let cfg = r.nb.sift_config();
     let checked = check(&r, ctx, call, &cfg).await;
     let (p, sorter, over) = match checked {

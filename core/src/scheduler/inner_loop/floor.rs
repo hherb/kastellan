@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cassandra::types::Plan;
+use crate::cassandra::types::{DataClass, Plan};
 
 use super::TaskContext;
 
@@ -70,13 +70,20 @@ impl ClassificationFloorSource {
 /// `ctx.classification_floor_signals` (the signals explained the
 /// original CLI inference, not the elevated floor).
 pub(crate) fn apply_floor_raise(ctx: &mut TaskContext, plan: &Plan) -> bool {
-    if let Some(req) = plan.floor_request {
-        if req.rank() > ctx.classification_floor.rank() {
+    raise_floor(ctx, plan.floor_request)
+}
+
+/// [`apply_floor_raise`] for a request that is not on a plan: a `sift`'s call
+/// becomes its reads and its pages, several plans or none, so the request on
+/// the call itself is what counts (issue 1165).
+pub(crate) fn raise_floor(ctx: &mut TaskContext, request: Option<DataClass>) -> bool {
+    match request {
+        Some(req) if req.rank() > ctx.classification_floor.rank() => {
             ctx.classification_floor = req;
             ctx.classification_floor_source = ClassificationFloorSource::AgentRaised;
             ctx.classification_floor_signals.clear();
-            return true;
+            true
         }
+        _ => false,
     }
-    false
 }

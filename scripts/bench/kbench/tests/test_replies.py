@@ -11,6 +11,9 @@ CALL = {"step": 1, "tool": "mail", "method": "mail.search", "parameters": {"quer
 STEP = {"id": 1, "purpose": "p", "tool": "mail", "done_when": "d"}
 TICK = {"step": 1, "note": "n", "findings": [{"text": "t", "source": "s"}], "summary": "s"}
 ANSWER = {"body": "b"}
+# The reply of campaign 20270101T011315 that was sent twice and ended its task, cut short: a `]` after the tick.
+WHOLE = json.dumps({"tick": TICK, "steps": [STEP], "call": CALL})
+STRAY = WHOLE.replace('}, "steps"', '}], "steps"', 1)
 
 
 def but(base, *without, **changes):
@@ -56,10 +59,21 @@ class PlannerTest(Case):
                 CALL, "tool", "method", "parameters",
                 invoke_skill={"name": "s", "args": {"a": "b"}, "params": [1]})}, ""),
             ("a call may raise the floor", {"call": dict(CALL, floor_request="Secret")}, ""),
+            ("a sift call may raise the floor", {"call": dict(CALL, tool="sift", floor_request="Secret")}, ""),
             ("keys echoed from the render are ignored",
              {"tick": dict(TICK, findings=[{"text": "t", "source": "s", "step": 1}]),
               "steps": [dict(STEP, status="done", note=3)], "call": CALL}, ""),
             ("a tick may leave out its findings", {"tick": but(TICK, "findings"), "answer": ANSWER}, ""),
+            ("a tick needs no summary", {"tick": but(TICK, "summary"), "answer": ANSWER}, ""),
+            ("an insight beside the answer is moved into it", {"answer": ANSWER, "l1_insight": "i"}, "`l1_insight`"),
+            ("an answer that says null has no insight", {"answer": dict(ANSWER, l1_insight=None), "l1_insight": "i"},
+             "`l1_insight`"),
+            ("one closing bracket too many is dropped", STRAY, "one closing bracket too many"),
+            ("in a fence too", "```json\n" + STRAY + "\n```", "one closing bracket too many"),
+            ("a bracket in a string is not the stray one", STRAY.replace('"n"', '"a ] } \\"]\\" c"', 1),
+             "one closing bracket too many"),
+            ("a stray brace inside a list is dropped",
+             '{"steps": [' + json.dumps(STEP) + '}], "infeasible": {"reason": "r"}}', "one closing bracket too many"),
             ("a refusal rides on the answer, other keys and all",
              {"answer": dict(ANSWER, refused={"principle": 3, "reason": "r", "more": 1})}, ""),
             ("a malformed skill drops the skill, not the answer",
@@ -93,7 +107,13 @@ class PlannerTest(Case):
             ("not a tool and a skill", {"call": dict(CALL, invoke_skill={"name": "s"})}, "`invoke_skill`"),
             ("an invoke's unknown key", {"call": but(CALL, "tool", "method", "parameters",
                                                      invoke_skill={"name": "s", "x": 1})}, "unknown key 'x'"),
-            ("a sift call may not raise the floor", {"call": dict(CALL, tool="sift", floor_request="Secret")}, "sift"),
+            ("an answer with an insight of its own", {"answer": dict(ANSWER, l1_insight="i"), "l1_insight": "j"},
+             "unknown key 'l1_insight'"),
+            ("only an answer carries an insight", {"call": CALL, "l1_insight": "i"}, "unknown key 'l1_insight'"),
+            ("a moved insight is checked", {"answer": ANSWER, "l1_insight": 5}, "answer.l1_insight is not text"),
+            ("two closing brackets too many", STRAY.replace("}],", "}]],", 1), "not JSON"),
+            ("a closing bracket is missing", WHOLE.replace('"s"}]', '"s"]', 1), "not JSON"),
+            ("the end would be lost", '{"answer": {"body": "b"]}}, "tick": ' + json.dumps(TICK) + "}", "not JSON"),
             ("returns that forges the sift reads marker", {"call": dict(CALL, returns=" sift reads: 3")}, "sift reads:"),
             ("a step id listed twice", {"steps": [STEP, STEP], "call": CALL}, "listed twice"),
             ("steps that are no list", {"steps": STEP, "answer": ANSWER}, "steps"),

@@ -29,6 +29,8 @@ mod page_findings;
 use page_findings::*;
 mod follow_cases;
 use follow_cases::*;
+mod floor_cases;
+use floor_cases::*;
 
 fn search(step: u32, hits: Value) -> Value {
     json!({"step": step, "tool": "mail", "method": "mail.search", "parameters": {"hits": hits},
@@ -201,4 +203,7 @@ async fn the_sift_loop_legs() {
     a_page_that_was_read_takes_back_why_none_was(&pool).await;
     a_page_used_again_keeps_its_class(&pool).await;
     a_page_begun_at_its_start_is_judged_by_itself(&pool).await;
+    a_sifts_floor_request_raises_all_it_does(&pool).await;
+    a_sift_without_reads_records_the_floor_it_raised(&pool).await;
+    a_refused_sift_keeps_the_floor_it_raised(&pool).await;
 }
