@@ -146,6 +146,11 @@ fn a_partial_tick_keeps_the_step_pending() {
     assert_eq!(ids_with(&s, StepStatus::Done), vec![1], "the full tick closes it");
 }
 
+/// Step 1's note as it is shown.
+fn shown(s: &NotebookState) -> String {
+    s.steps[0].note_text(|n| n).expect("step 1 has a note")
+}
+
 /// A late tick (issue 1162) for step `id`.
 fn late(seq: i64, id: u32, note: &str, finding: &str, class: &str) -> Entry {
     let mut t = tick(seq, id, class);
@@ -161,7 +166,7 @@ fn a_late_tick_adds_to_a_done_step_and_replaces_nothing_of_it() {
     let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), late(3, 1, "more", "f-late", "Personal")]).unwrap();
     assert_eq!(ids_with(&s, StepStatus::Done), vec![1], "still done");
     assert_eq!(s.current_step().map(|c| c.id), Some(2), "and the current step stays open");
-    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: more"), "the first note is kept");
+    assert_eq!(shown(&s), "n1; later: more", "the first note is kept");
     assert_eq!(s.steps[1].note, None, "the tick is not guessed onto the current step");
     let texts: Vec<&str> = s.findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(texts, ["f1", "f-late"]);
@@ -178,20 +183,64 @@ fn a_late_tick_sent_twice_is_noted_once() {
     let mut blank = again(5);
     blank.payload["note"] = json!("  ");
     let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), again(3), again(4), blank]).unwrap();
-    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: more"));
+    assert_eq!(shown(&s), "n1; later: more");
     assert_eq!(s.findings.len(), 2, "{:?}", s.findings);
     // A step whose own note is blank takes the late one as it is.
     let mut bare = tick(2, 1, "Public");
     bare.payload["note"] = json!("");
     let s = fold(&[steps(1, &[1, 2]), bare, again(3)]).unwrap();
-    assert_eq!(s.steps[0].note.as_deref(), Some("more"));
+    assert_eq!(shown(&s), "more");
     // A note that is only a part of an earlier one is a note of its own, and
     // so is a finding with the same text from another source.
     let mut other = late(3, 1, "n", "f1", "Public");
     other.payload["findings"][0]["source"] = json!("msg-2");
     let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), other]).unwrap();
-    assert_eq!(s.steps[0].note.as_deref(), Some("n1; later: n"));
+    assert_eq!(shown(&s), "n1; later: n");
     assert_eq!(s.findings.len(), 2);
+}
+
+#[test]
+fn a_late_tick_that_sends_the_notes_back_adds_only_what_is_new() {
+    let seq_of = |notes: &[&str]| {
+        let mut entries = vec![steps(1, &[1, 2]), tick(2, 1, "Public")];
+        entries.extend(notes.iter().enumerate().map(|(i, n)| late(3 + i as i64, 1, n, "f", "Public")));
+        shown(&fold(&entries).unwrap())
+    };
+    assert_eq!(seq_of(&["n1"]), "n1", "the step's own note again");
+    assert_eq!(seq_of(&["a", "b", "a", "n1"]), "n1; later: a; later: b", "any earlier one again");
+    // The prompt shows the joined note: sent back whole, it doubled each time.
+    assert_eq!(seq_of(&["a", "n1; later: a", "n1; later: a"]), "n1; later: a");
+    assert_eq!(seq_of(&["a", "n1; later: a; later: b"]), "n1; later: a; later: b", "the new part is kept");
+}
+
+#[test]
+fn a_finding_sent_again_under_another_step_is_kept_once_with_its_class() {
+    let mut again = late(4, 1, "more", "f2", "Secret");
+    again.payload["findings"][0]["source"] = json!("msg-1");
+    let mut second = tick(3, 2, "Personal");
+    second.payload["findings"] = json!([{"text": "f2", "source": "msg-1"}]);
+    let s = fold(&[steps(1, &[1, 2]), tick(2, 1, "Public"), second, again]).unwrap();
+    let found: Vec<_> = s.findings.iter().map(|f| (f.text.as_str(), f.step, f.classification)).collect();
+    assert_eq!(found, [("f1", 1, DataClass::Public), ("f2", 2, DataClass::Personal)]);
+    assert_eq!(s.touched.last(), Some(&DataClass::Secret), "the ceiling still counts the tick's class");
+}
+
+#[test]
+fn a_late_tick_never_puts_an_old_summary_back() {
+    let with = |seq, summary: &str| {
+        let mut t = late(seq, 1, "more", "f", "Public");
+        t.payload["summary"] = json!(summary);
+        t
+    };
+    let first = tick(2, 1, "Public").payload["summary"].as_str().unwrap().to_string();
+    let second = tick(3, 2, "Public").payload["summary"].as_str().unwrap().to_string();
+    assert_ne!(first, second, "test precondition");
+    let after = |late: Entry| {
+        fold(&[steps(1, &[1, 2, 3]), tick(2, 1, "Public"), tick(3, 2, "Public"), late]).unwrap().summary.unwrap()
+    };
+    assert_eq!(after(with(4, &first)), second, "step 1's tick sent again");
+    assert_eq!(after(with(4, "  ")), second, "a blank one says nothing");
+    assert_eq!(after(with(4, "newer")), "newer");
 }
 
 #[test]

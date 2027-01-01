@@ -7,7 +7,8 @@
 //!   done: a 1–2 line note, the facts found (each naming its source), and
 //!   the new progress summary; with a `call` for the same step it is
 //!   progress and the step stays open. A tick of a step that is already done
-//!   is kept as a *late* one: it adds, and replaces nothing (issue 1162);
+//!   is kept as a *late* one: it adds to that step, which stays done
+//!   (issue 1162);
 //! * `steps` — a step list: required with the first `call`, a replan after
 //!   (a first reply that ends the task needs none);
 //! * exactly one of `call` (the next tool call), `answer` (the final answer,

@@ -3,10 +3,10 @@
 //! In six mail campaigns 37 replies were refused for it, 21 minutes of
 //! planner time. The usual pattern: the model ticks step 1 and calls step 2,
 //! and on the next turn it tells what step 2 brought under the number 1,
-//! beside its next `call`. The re-asked reply mostly had no tick at all (23
-//! of the 26 that went on to a plan), so what the first one had found was
-//! lost. Such a tick is now taken as a *late* one. These tests pin the rule; `state/tests.rs` pins what a late
-//! tick does to the notebook.
+//! beside its next `call`. The re-asked reply mostly had no tick at all (21
+//! of the 24 that went on to a call), so what the first one had found was
+//! lost. Such a tick is now taken as a *late* one. These tests pin the rule;
+//! `state/tests.rs` pins what a late tick does to the notebook.
 
 use super::*;
 

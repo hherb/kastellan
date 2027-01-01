@@ -52,7 +52,7 @@ pub fn fold_view(entries: &[Entry]) -> Result<Value, String> {
                     StepStatus::Done => "done",
                     StepStatus::Failed => "failed",
                 },
-                "note": s.note,
+                "note": s.note_text(|n| n),
             })
         })
         .collect();

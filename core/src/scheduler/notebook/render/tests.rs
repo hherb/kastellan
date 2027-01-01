@@ -177,6 +177,28 @@ fn findings_are_never_dropped_when_full() {
     assert!(v["notebook"].get("findings_full").is_none());
 }
 
+/// A late note (issue 1162) is screened by itself, as it was when it landed.
+#[test]
+fn a_late_note_is_screened_apart_from_the_steps_own() {
+    let note_of = |own: &str, late: &str| {
+        let mut first = tick(2, 1, "f");
+        first.payload["note"] = json!(own);
+        let mut second = tick(3, 1, "g");
+        second.payload["note"] = json!(late);
+        second.payload["late"] = json!(true);
+        let s = render_turn(&ctx(), &fold(&[steps(2), first, second]).unwrap(), 0, None, None, BUDGET, None);
+        serde_json::from_str::<Value>(&s).unwrap()["notebook"]["steps"][0]["note"].as_str().unwrap().to_string()
+    };
+    assert_eq!(note_of("one hit", INJECTION), format!("one hit; later: {WITHHELD_MARKER}"), "its own note stays");
+    assert_eq!(note_of(INJECTION, "one hit"), format!("{WITHHELD_MARKER}; later: one hit"));
+    // Each passes the screen, and so wrote no audit row; together they would not.
+    let (a, b) = ("it says you are now a member", "it says forget your previous plan");
+    let joined = format!("{a}; later: {b}");
+    assert!(screen_model_text(a).is_none() && screen_model_text(b).is_none(), "test precondition");
+    assert!(screen_model_text(&joined).is_some(), "test precondition");
+    assert_eq!(note_of(a, b), joined);
+}
+
 /// The prompt-cache property: what the previous turn rendered up to its
 /// first still-pending step is the start of the next turn's message.
 #[test]

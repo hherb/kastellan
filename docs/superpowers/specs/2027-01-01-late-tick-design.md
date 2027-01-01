@@ -20,7 +20,7 @@ characters of each (`raw_head` of the `plan.formulate_failed` row). Read for all
 | a done step ticked again with no current step | 1 |
 | the last call was certainly for the current step, not for the ticked one | 19 (a sift's rows do not name their step, so there are more) |
 | findings in the refused tick | 18 at least |
-| the next reply was a plan | 26, of which 23 had no tick any more |
+| the next reply was a plan | 26: 24 calls, of which 21 had no tick any more, and 2 answers |
 
 The pattern: the model ticks step 1 and calls step 2 in one reply, as the prompt asks. On the next turn
 it tells what step 2 brought, but under the number 1. The re-ask says "leave out the `tick`", the model
@@ -40,26 +40,32 @@ So the refusal cost time, and in about half of the cases facts.
 
 - The step stays done and keeps its own note; the late note goes after it (`; later: `).
 - Its findings are added under that step's number. The summary is the new one.
-- A note or a finding (text and source) that is already there is not added twice: findings have a
-  budget, and `findings_full` ends the task.
+- What is already there is not added twice: a part of the note (the model may send the whole note back as
+  it was shown), a finding (text and source, under whichever step), a summary that an earlier tick
+  had. Findings have a budget, and `findings_full` tells the model to answer at once; a step-1 tick sent
+  again while step 3 is current must not put step 1's summary back. A blank summary changes nothing.
+- The step's own note and each late one are screened apart, as each was when it landed. So a late note
+  that the screen blocks does not take the step's own with it, and nothing is withheld without its
+  `injection.blocked` row.
 - The entry says `"late": true`, set by code. A done step ticked twice without it is still an error of
   the fold, so a notebook written twice by mistake is still noticed.
 - **Its data class is the highest the task has touched**, not that of the step it names. The findings
   mostly come from another step's call, so the named step's class could be too low. The answer's
   ceiling does not change by this: it already covers every class touched.
-- `kastellan-cli ask` prints it as `step 1, added later: …`. The daemon logs one INFO line, with the
-  step's number and no model text.
+- `kastellan-cli ask` prints it as `step 1 ticked again: …`. The daemon logs one INFO line, with the
+  step's number, how many findings the tick had and how many were new, and no model text.
 
 Unchanged: a tick of a pending step that is not the current one, progress on a failed step, and a tick
 of a step nobody listed are refused as before. A **call** for a done step is refused as before.
 
 ## Accepted
 
-- When the screen blocks a late note, the step's whole note is shown as withheld, its own part too.
 - Two late ticks that say the same in other words are both kept.
 - A binary from before this change cannot read a notebook that holds a late tick: it does not know the
-  key, and that task fails in words. It matters only for a task that was waiting for the operator when
-  the daemon was rolled back.
+  key. A task that was waiting for the operator when the daemon was rolled back fails in words, and
+  `task.status` shows a `notebook_error` in place of the notebook for every task that holds one.
+- A late tick beside a call for a later step leaves the current step open, and that call's result is
+  not shown. This is older than the late tick (any call for a later step has it): issue [1168](https://github.com/hherb/kastellan/issues/1168).
 - The prompt is not changed, so the effect in the benchmark is that of the code alone.
 
 ## How it is measured
@@ -69,7 +75,9 @@ score must not fall against campaign `20261231T020944-full-c2`.
 
 ## Result
 
-Mail campaign `20261231T220931-full-c2`, 2027-01-01, same worlds, model and prompts.
+Mail campaign `20261231T220931-full-c2`, 2027-01-01, same worlds, model and prompts. It ran before the
+review of the PR: the rules for a repeated note and summary and the screening of each note apart came
+after it and are not measured.
 
 - **The first measure is met:** no reply was refused for ticking a done step (nine in the campaign before). Three
   late ticks were kept, in two questions.

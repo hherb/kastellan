@@ -242,17 +242,19 @@ pub(crate) async fn run_notebook_to_terminal(
         // The reply's own entries, in the order `validate` checked them.
         let mut after = state.clone();
         if let Some((tick, payload)) =
-            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(&state, tick_class(t.step, &state, last_call, &ctx))?)))
+            reply.tick.as_ref().and_then(|t| Some((t, reply.tick_payload(&state, tick_class(t.step, &state, last_call, ctx.classification_floor, &ctx.plans))?)))
         {
             audit_screened_tick(pool, ctx.task_id, tick).await;
-            if payload.late {
-                tracing::info!(task_id = ctx.task_id, step = tick.step, "notebook: a done step was ticked again; kept as a late tick (issue 1162)");
-            }
+            let late = payload.late;
             db::append(pool, ctx.task_id, EntryKind::Tick, entry(&payload)).await?;
             // `validate` applied the same tick to a copy, so this cannot fail;
             // if it did, the notebook and the task would disagree.
             if let Err(e) = after.apply_tick(payload) {
                 return finish!(Outcome::Failed(format!("the task notebook rejected its own tick: {e}")));
+            }
+            if late {
+                let added = after.findings.len() - state.findings.len();
+                tracing::info!(task_id = ctx.task_id, step = tick.step, findings = tick.findings.len(), added, "notebook: a done step was ticked again; kept as a late tick (issue 1162)");
             }
         }
         if let Some(steps) = &reply.steps {
