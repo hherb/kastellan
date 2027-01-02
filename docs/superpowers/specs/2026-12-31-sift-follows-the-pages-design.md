@@ -31,7 +31,7 @@ which the planner asks for pages; following the pages of a scrapbook.
 ## The rules
 
 1. **When a sift goes on** (changed 2027-01-01, see the end). All of: the page was gone through to its end, it kept at least one item (a sift that begins inside a page counts
-   what the sifts it continues kept), there is a page after it, no planner step holds that page already, the sift has taken fewer than `KASTELLAN_SIFT_MAX_PAGES`
+   what the sifts it continues kept) or is the search's own first page, there is a page after it, no planner step holds that page already, the sift has taken fewer than `KASTELLAN_SIFT_MAX_PAGES`
    pages (default 5, from 1 to 20; 1 is one page, as before), and the time allows it.
 2. **The time.** The pages after the first may take half of the time that was left when the sift started. A page is
    begun only when the longest page so far would still fit in what is left of that half. A page once begun is
@@ -89,8 +89,10 @@ second. The time rule holds for the second page as for any. Two empty pages end 
   continued sift begins at, ends the sift when it is empty, as before.
 - With `KASTELLAN_SIFT_MAX_PAGES=1` an empty page still says `kept_nothing`, not `page_limit`, which would tell the
   planner to fetch the next page itself.
-- **The cost** is one page for a search that really is poor: 17 to 54 s in `mail.no_answer`, where it happened one to four
-  times a run.
+- A first page that lists no hit at all is empty in the same way, and the second is looked at (found in the review of
+  PR 1170: looking for the page a sift begins at counted the page after it as passed, so such a sift ended at once).
+- **The cost** is one page for a search that really is poor: by the campaigns before this change, 17 to 54 s in
+  `mail.no_answer`, where it happened one to four times a run (measured with it: 22 and 58 s, below).
 - **Not chosen:** ordering by date (it spreads the invoices over more pages, see the table, and the order is the
   planner's to choose); only telling the planner that page 1 is not the whole search (another planner turn, and the
   prompt already offers `next_page`); going on past an empty page anywhere (it costs every good sift a page at its end).
