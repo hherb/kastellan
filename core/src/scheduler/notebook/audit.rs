@@ -70,6 +70,10 @@ pub(crate) async fn audit_discarded_turn(
         "plan_count": ctx.plan_count,
         "reason": reason,
         "method": method,
+        // A repeated call still raises the floor (`run`), and its turn has no
+        // `plan.formulate` row to say so: the keys are that row's.
+        "classification_floor": ctx.classification_floor.as_pascal_str(),
+        "classification_floor_source": ctx.classification_floor_source.as_snake_str(),
         "prompt_name": meta.prompt_name,
         "llm_model": meta.llm_model,
         "latency_ms": meta.latency_ms,

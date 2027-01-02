@@ -1,5 +1,7 @@
 //! A sift in the notebook loop (#922, §6.2).
 //!
+//! 0. Raise the task's floor if the call asks for it (issue 1165), before
+//!    anything is read: a sift that is refused below keeps the raise.
 //! 1. Check the call: its parameters, its reads (K3a), that a sorter exists,
 //!    that `over` names a list, that `from` falls inside it, and that the
 //!    turn (the sift's number) is recorded. A refusal is a block

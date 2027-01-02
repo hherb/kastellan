@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use super::NotebookReply;
 use crate::scheduler::plan_parser::parse_json_lenient;
 
-/// The fields of a [`CallSpec`]: the ones a model writes at a reply's top
+/// The fields of a [`super::CallSpec`]: the ones a model writes at a reply's top
 /// level when it leaves out the `call` wrapper (#980).
 pub(super) const CALL_FIELDS: [&str; 9] = [
     "step", "tool", "method", "parameters", "returns", "done_when", "classification", "floor_request", "invoke_skill",
@@ -20,9 +20,12 @@ pub(super) const CALL_FIELDS: [&str; 9] = [
 /// slip is the only record that it was read past. None repeats the model's
 /// words, and none says that the reply was used: a later check may refuse it.
 pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
-    let reply = parse_as_written(raw).or_else(|why| {
+    let reply = parse_as_written(raw, true).or_else(|why| {
         // Still not a reply: the reason is the one of what the model wrote.
-        let reply = without_stray_closer(raw).and_then(|mended| parse_as_written(&mended).ok()).ok_or(why)?;
+        // No call is read without its wrapper here: its `parameters` would be
+        // a key of the reply, and the `]` after it as likely the end of a
+        // list that lost its `[` as a bracket too many.
+        let reply = without_stray_closer(raw).and_then(|mended| parse_as_written(&mended, false).ok()).ok_or(why)?;
         tracing::info!("notebook reply had one closing bracket too many; read without it (issue 1165)");
         Ok::<_, String>(reply)
     })?;
@@ -32,7 +35,8 @@ pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
     Ok(reply)
 }
 
-/// Read `raw`, whose brackets are as they are.
+/// Read `raw`, whose brackets are as they are. `bare_call`: may a call
+/// written without its wrapper be read as one?
 ///
 /// A reply with no `call` key that names a `tool` and a `method` at its top
 /// level is a call written without its wrapper (DGX tasks 350 and 371,
@@ -42,7 +46,7 @@ pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
 /// refusal over a stray field only a call has (not `tool` or `done_when`,
 /// which a step has too) names the fix, which the re-ask passes on to the
 /// model.
-fn parse_as_written(raw: &str) -> Result<NotebookReply, String> {
+fn parse_as_written(raw: &str, bare_call: bool) -> Result<NotebookReply, String> {
     let refused = |e: &dyn std::fmt::Display, hint: bool| {
         let hint = if hint {
             " (a tool call or `invoke_skill` goes inside `call`: {\"call\": {\"step\": …, \"tool\": …}})"
@@ -59,17 +63,28 @@ fn parse_as_written(raw: &str) -> Result<NotebookReply, String> {
         return Err(refused(&strict, false));
     };
     let insight = move_insight_into_answer(&mut top);
-    let wrapped = wrap_bare_call(&mut top);
+    let wrapped = bare_call && wrap_bare_call(&mut top);
     // `tool` and `done_when` are step fields too: a step left out of its list is not told to use `call`.
     let stray = CALL_FIELDS.iter().any(|f| !matches!(*f, "tool" | "done_when") && top.contains_key(*f));
     if !insight && !wrapped {
         return Err(refused(&strict, stray));
     }
-    // `top` holds the last of two equal keys, where the typed reply refuses them.
+    // `top` holds the last of two equal keys, where the typed reply refuses
+    // them (but for the keys inside `parameters` and a skill's `args`, which
+    // have no type: a moved reply is held to more than one read as written).
     if let Err(twice) = parse_json_lenient::<EachKeyOnce>(raw) {
         return Err(refused(&twice, false));
     }
-    let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| refused(&e, stray))?;
+    let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| {
+        // A value read from a value names no place in the text, and this one
+        // is not the reply as it was written: the re-ask says how it was read.
+        let read_as = match (insight, wrapped) {
+            (true, true) => "the `l1_insight` read as the answer's, and the call fields at the top level as `call`",
+            (true, false) => "the `l1_insight` beside the `answer` read as the answer's",
+            _ => "the call fields at the top level read as `call`",
+        };
+        refused(&format_args!("{e} (with {read_as})"), stray)
+    })?;
     if wrapped {
         tracing::info!("notebook reply wrote its call without the `call` wrapper; read as `call` (#980)");
     }
@@ -108,8 +123,10 @@ fn move_insight_into_answer(top: &mut Map<String, Value>) -> bool {
 ///
 /// A model that closes a tick and then a list it never opened
 /// (`…"summary": "s"}], "steps": …`) wrote a whole reply and one bracket: two
-/// such replies running ended a task (issue 1165). Between two keys of the
-/// reply a `]` can close nothing, so its meaning is not in doubt.
+/// such replies running ended a task (issue 1165). At the top level of a
+/// reply, whose keys each have a type, a `]` can close nothing, so its meaning
+/// is not in doubt. (A call written without its wrapper has `parameters`
+/// there, which has none: [`parse_reply`] reads no such call past a bracket.)
 ///
 /// Nothing else is repaired. Further in, a bracket that fits nothing may be
 /// the partner of one that is missing: `{"ids": "7"]` was a list as likely as

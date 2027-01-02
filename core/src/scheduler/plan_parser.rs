@@ -26,7 +26,9 @@
 //!    braces, smart-quotes, or trailing commas. If the model's JSON is
 //!    structurally broken, the error surfaces to the agent loop as
 //!    `AgentError::Decode` (same surface as the strict path): the
-//!    notebook re-asks once (#945), then the task fails.
+//!    notebook re-asks once (#945), then the task fails. (One exception,
+//!    and not here: `notebook/reply/parse.rs` first drops one stray `]`
+//!    at the top level of a planner reply, issue 1165.)
 //! 4. **First `{` wins.** The lenient path anchors on the *first* `{`
 //!    in the input. If a model emits prose that contains a `{`
 //!    character *before* the real JSON body (e.g. "expected shape is

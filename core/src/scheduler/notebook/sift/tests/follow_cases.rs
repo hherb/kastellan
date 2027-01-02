@@ -11,12 +11,12 @@ use crate::scheduler::inner_loop::Outcome;
 use crate::scheduler::notebook::test_harness;
 
 /// One page of a search: its hits, and the cursor of the page after it.
-fn page(ids: &[&str], next: Option<&str>) -> Value {
+pub(super) fn page(ids: &[&str], next: Option<&str>) -> Value {
     json!({"results": hits(ids), "next_cursor": next})
 }
 
 /// Step 1's search over `pages`, keyed by cursor (`""` is the first).
-fn paged_search(pages: Value) -> Value {
+pub(super) fn paged_search(pages: Value) -> Value {
     let mut c = search(1, json!([]));
     c["parameters"] = json!({"query": "invoice", "pages": pages});
     c

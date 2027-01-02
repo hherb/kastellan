@@ -210,4 +210,6 @@ async fn the_sift_loop_legs() {
     a_sifts_floor_request_raises_all_it_does(&pool).await;
     a_sift_without_reads_records_the_floor_it_raised(&pool).await;
     a_refused_sift_keeps_the_floor_it_raised(&pool).await;
+    a_sift_that_waits_for_the_operator_keeps_the_floor_it_raised(&pool).await;
+    a_raising_sift_fetches_its_next_page_at_the_raised_class(&pool).await;
 }

@@ -45,15 +45,17 @@ started 17 s before the deadline: the refusal is not why the receipts were not l
    binary reads the blank as written, and shows no summary until the next tick.)
 4. **`l1_insight` beside an `answer` that has none is moved into it**, before the reply is read, so every
    check of one in its right place applies.
-5. **One closing bracket too many is dropped**: a `]` at the reply's top level, between two of its keys,
-   where it can close nothing, when the whole reply can be read without it. Planner replies only. `plan_parser`'s rule "no partial-recovery JSON repair"
+5. **One closing bracket too many is dropped**: a `]` at the reply's top level, where it can close nothing,
+   when the whole reply can be read without it. Not in a call written without its wrapper (the final review): its
+   `parameters` stand at the top level and have no type, so the `]` may be the end of a list that lost its `[`. Planner replies only. `plan_parser`'s rule "no partial-recovery JSON repair"
    stays for every other reader.
 
 Each of 2 to 5 writes one INFO line, without the model's words. The line says how the reply was read; a
 later check may still refuse it, so count it against the `plan.formulate_failed` rows.
 
 A reply read by 4, or by the older rule for a call without its wrapper, is refused when an object in it
-gives the same key twice. The typed reply always refused that, but these two rules work on the plain JSON
+gives the same key twice. The typed reply always refused that (but for the keys inside `parameters` and a
+skill's `args`, which have no type), but these two rules work on the plain JSON
 value, which keeps the last one: a `Secret` with a `Public` after it was read as `Public`.
 
 ## What stays refused

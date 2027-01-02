@@ -25,7 +25,7 @@ pub(crate) fn mend(reply: &mut NotebookReply, state: &NotebookState) {
 /// first: the model meant "these come after the one I am on" (DGX task 292
 /// listed only the new steps while calling the current one). Applied before
 /// [`validate`], so the step list written is the one checked.
-pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState) {
+pub(super) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState) {
     let (Some(call), Some(steps)) = (&reply.call, &mut reply.steps) else { return };
     if steps.iter().any(|s| s.id == call.step) {
         return;
@@ -43,7 +43,8 @@ pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState)
 /// It goes **before** the steps still pending: a call's result is shown while
 /// its step is the current one (issue 1168).
 ///
-/// Left to [`validate`](super::validate), which refuses them:
+/// Left to [`validate`](super::validate), which refuses the first four and
+/// judges the last by its own rule:
 ///
 /// * a reply that leaves the current step open: that step's last result would
 ///   not be shown again, although no tick recorded it, and when the repeat
@@ -51,14 +52,15 @@ pub(crate) fn keep_called_step(reply: &mut NotebookReply, state: &NotebookState)
 /// * a reply with its own `steps` that leave the called one out: the number or
 ///   the list could be the mistake;
 /// * a first call without `steps`: the first list is the plan of the whole task;
-/// * a call for a step that is listed, whatever its status;
-/// * a call that runs a skill: it names no tool to write into the step.
+/// * a call that runs a skill: it names no tool to write into the step;
+/// * a call for a step that is listed, whatever its status: a pending one
+///   runs, a done or failed one is refused.
 fn list_called_step(reply: &mut NotebookReply, state: &NotebookState) {
     let Some(call) = &reply.call else { return };
-    let known = state.steps.iter().any(|s| s.spec.id == call.step);
+    let listed = state.steps.iter().any(|s| s.spec.id == call.step);
     let finished = reply.tick.as_ref().map(|t| t.step);
     let leaves_open = state.current_step().is_some_and(|c| Some(c.id) != finished);
-    if leaves_open || reply.steps.is_some() || state.steps.is_empty() || known || call.tool.is_empty() {
+    if leaves_open || reply.steps.is_some() || state.steps.is_empty() || listed || call.tool.is_empty() {
         return;
     }
     let new = StepSpec {
@@ -101,7 +103,7 @@ fn list_called_step(reply: &mut NotebookReply, state: &NotebookState) {
 ///   shown either (a reply's `steps` replace every pending step). The
 ///   notebook judges that tick, and the re-ask names the step to tick
 ///   instead.
-pub(crate) fn drop_unlisted_closing_tick(reply: &mut NotebookReply, state: &NotebookState) {
+pub(super) fn drop_unlisted_closing_tick(reply: &mut NotebookReply, state: &NotebookState) {
     let Some(tick) = &reply.tick else { return };
     if reply.call.is_some() || !state.steps.is_empty() {
         return;
