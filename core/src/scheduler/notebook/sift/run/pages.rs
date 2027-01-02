@@ -134,6 +134,8 @@ pub(super) struct Going<'a> {
     pub tool: &'a str,
     /// The class of the first page, its reads and its rows.
     pub class: DataClass,
+    /// Is the page it begins with the first of its search?
+    pub first_page: bool,
     /// What the sifts this one continues kept, when it begins inside a page
     /// they began ([`super::super::chain::kept_before`]).
     pub kept_before: usize,
@@ -180,6 +182,7 @@ impl Going<'_> {
                 pages: t.done.len(),
                 max_pages: self.cfg.max_pages,
                 kept_on_last: if first { kept + self.kept_before } else { kept },
+                on_first_page: first && self.first_page,
                 left_at_start,
                 on_more_pages: first_ended.get_or_insert_with(Instant::now).elapsed(),
                 longest_page: longest,

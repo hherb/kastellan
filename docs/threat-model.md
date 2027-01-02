@@ -160,7 +160,7 @@ of the planner can set going 4 more searches and 5 plans of up to 64 reads. What
 repeats is the planner's own call with nothing changed but the cursor, which the tool
 wrote; it does so only for two methods that read a list (`mail.search`,
 `mail.list_messages`), and every page's search and reads is reviewed and audited like
-any plan. A hostile page can make a sift go on (by holding one item that is kept), which
+any plan. A hostile page can make a sift go on (by holding one item that is kept; to the second page it goes anyway), which
 costs time and nothing else. `KASTELLAN_SIFT_MAX_PAGES=1` turns it off.
 
 **Known limitation: `from_me` repeats the `From:` header.** localmail says of
