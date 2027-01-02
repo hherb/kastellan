@@ -82,6 +82,13 @@ invalid value is a config error, never a silent default):
 | `KASTELLAN_LLM_GUARD_*` | unset (tier off) | See [chapter 11](./11-cassandra-pipeline.md) |
 | `KASTELLAN_LLM_FRONTIER_URL` / `_MODEL` | unset | Forward-compatible seam only |
 
+One more `KASTELLAN_LLM_*` key is read by the core at boot, not by the router,
+because it is about the planner's turns:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `KASTELLAN_LLM_THINK_TIMEOUT_MS` | unset (no limit) | The most time one planner call **that thinks** may take; cut there, the turn is asked again without thinking ("A time limit for a thinking call", below) |
+
 ### Thinking
 
 There are two incompatible wire conventions for "don't think":
@@ -98,7 +105,8 @@ A caller can override the config per request with
 `ChatRequest::with_thinking(ThinkingPolicy::{RouterDefault, Suppress,
 Allow})`. The notebook picks it per turn (`scheduler::notebook::thinking`):
 `Suppress` for the forced-answer turn and for every re-ask (the #945 re-ask
-of an unusable reply, the table show-back); `Allow` for plan, replan and
+of an unusable reply, the table show-back, a turn cut off at `max_tokens` or
+at the think limit); `Allow` for plan, replan and
 answer-rewrite turns; routine turns keep the router default. Thinking-on vs.
 off is a measured choice per deployment: on the reference hosts planning completed
 more reliably with thinking on, so they run `KASTELLAN_LLM_DISABLE_THINKING=0`
@@ -126,6 +134,9 @@ planner-side request without a measured reason.
   the wire) bounds one call. The planner derives it from the fast lane's
   wall-clock ceiling — the time left, never below a 120 s floor, never
   above the configured timeout — so a slow call cannot outlive its task.
+- **Per thinking call**: `KASTELLAN_LLM_THINK_TIMEOUT_MS`, when set, is a
+  shorter timeout for a planner call that thinks
+  (`ceiling::think_timeout`). See the next section.
 - **Per reply**: `ChatRequest.max_tokens`. The planner caps a reply at
   `PLANNER_MAX_TOKENS` (16 384); a reply cut off there is recovered the
   same way as a timeout. The sorter's cap is `SORTER_MAX_TOKENS` (4096):
@@ -137,6 +148,82 @@ planner-side request without a measured reason.
 - A timeout stays a timeout: error-body reads preserve it as a transport
   error rather than flattening it into an HTTP-status error (the guard's
   boot probe depends on telling them apart).
+
+### A time limit for a thinking call
+
+How long a reasoning model thinks about one turn is mostly chance. Measured
+on the reference host (issue 1172, [experiments](../notes/notebook-experiments.md)
+#51): eight recorded planner prompts, each sent again four times unchanged,
+took from 37 s to 485 s for the same prompt, all of it thinking. Across 32
+kept benchmark runs (1884 planner turns) the turns that generated more than
+2000 tokens were 10 % of the turns and 39 % of the planner's time. The long
+turns do no arithmetic: the model works out again what a result's fields
+mean, and doubts decisions it has already made.
+
+`KASTELLAN_LLM_THINK_TIMEOUT_MS` bounds that. It is **unset by default**:
+nothing changes until an operator sets it.
+
+- **What it limits.** A planner call that thinks gets the limit as its
+  timeout when that is shorter than the call's own (`ceiling::think_timeout`).
+  Which calls think is the notebook's choice per turn ("Thinking", above) and
+  the router's configured default. A call that does not think keeps its whole
+  timeout: it has no thinking to cut. The sorter, the guard and embeddings
+  are not touched.
+- **What happens at the limit.** The call ends as a request timeout and
+  writes its `plan.formulate_failed` row, which carries `think_limit_ms`.
+  The same turn is then asked again once with thinking suppressed
+  (`ceiling::cut_at_think_limit`, `notebook::ask`). If that call fails too,
+  the turn is out of room like any timeout: the forced-answer turn when
+  something was gathered, a failure in words when not.
+- **Past the task's deadline** a cut turn is not asked again: the forced
+  answer is the next turn anyway.
+- **The value** is whole milliseconds, at least `10000` (a smaller number
+  was almost surely meant as seconds) and below `KASTELLAN_LLM_TIMEOUT_MS`
+  (a limit at or above it would never cut a call). Anything else stops the
+  daemon at boot, naming the key.
+
+What a value would have cut in those 1884 turns, had it been set:
+
+| Limit | Turns cut |
+|---|---|
+| 60 s | 8.4 % |
+| 90 s | 3.3 % |
+| 120 s | 1.9 % |
+| 150 s | 1.0 % |
+
+The time thought up to the limit is lost, and the re-ask's reply is written
+without thinking. Sent without thinking, the same eight prompts replied in a
+median of 14 s, so a cut turn takes about the limit plus that.
+
+**Measured at 90 s** (benchmark campaign `20270102T052443-full-c2`: two
+worlds, 14 mail questions, the same model):
+
+- **12 of 118 planner calls were cut** (10 %), three times the table's
+  share. These questions sift a lot, and after 5 of the 6 sifts that kept
+  nothing the next turn thought until the limit.
+- **Every cut turn went on.** Eleven were asked again; the ten whose time
+  is on record replied within 11 s to 67 s. One was cut past the task's
+  deadline, and the forced answer followed. No task failed. No call ran
+  longer than 92 s; the campaign before had one of 330 s, which cost it a
+  question that was right this time.
+- **It saved no time.** The campaign took 7585 s, the two before it 6419 s
+  and 7288 s. The 12 cut calls cost 1084 s of thinking that was thrown away.
+  The score, 0.786, cannot be told apart from 0.821 and 0.643 before.
+- **"Without thinking" is not always short.** On this model a re-ask
+  generated up to 2700 tokens with no reasoning shown.
+
+So the limit bounds the worst turn, and at 90 s it is not shown to make a
+task faster or better. A higher value cuts fewer turns and loses more with
+each. No value is recommended yet; none is set on the reference hosts.
+
+To count the cut turns of a deployment:
+
+```sql
+SELECT count(*) FROM audit_log
+WHERE actor = 'agent' AND action = 'plan.formulate_failed'
+  AND (payload->>'request_timeout')::bool
+  AND (payload->>'elapsed_ms')::bigint >= (payload->>'think_limit_ms')::bigint;
+```
 
 ### What a reply can look like
 

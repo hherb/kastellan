@@ -1210,3 +1210,86 @@ Cell format: `turns / seconds`, then the outcome.
   - Not faster: 7258 s, against 7255 in #47/#48. Q1, Q2 and Q7 use their whole 900 s budgets.
 - **Reproduce:** `bash ~/bench2.sh 1078` (→ `~/requery7.log.1078{a,b}`); `bash ~/q1049.sh 599 612` plus the
   `retry` and `sift.finished` queries (→ `~/q-1078.txt`).
+
+## 2027-01-02 #51 — what the planner thinks about in its long turns (issue 1172)
+
+- **Build:** `main` at 7e0b64b7 (PR 1173), release build, in the benchmark's own instance beside the live agent
+  (`kbench up --tap`, which keeps every request and reply of the model). Model `inkling-2-mini:26b-a5b-ctx64k` on
+  Ollama, thinking on, the vendor's sampling.
+- **Question:** issue 1172 counted that 3.6 % of the planner's turns take 100 s or more and use 20 % of its time,
+  and asked what the model thinks about in them before anything is changed.
+- **The kept campaigns, counted again** (32 mail runs of this model, 1884 planner turns, 44 159 s of planner time):
+  completion tokens per turn have a median of 659, a 90th percentile of 2275, a 99th of 6720, at about 39 tokens
+  a second. Turns above 2000 tokens are 10.1 % of the turns and 39.2 % of the time.
+- **One recorded run** (`20270102T023734-all-s1302`, the seven mail questions of world 1302, 2773 s, 4 right):
+  39 planner turns, none of 100 s or more, the longest 3147 tokens. So the long turn did not show up on demand.
+- **Eight of its prompts sent again** (`~/sweep-logs/1172-replay/replay.py`), each the turn right after a sift,
+  straight to Ollama, unchanged but for the reasoning setting:
+
+  | setting | runs | median s | mean s | longest s | 90 s or more | at the 16 384-token cap |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | as the agent sends it (no `reasoning_effort`) | 32 | 49 | 75 | 485 | 7 | 1 |
+  | `reasoning_effort: "medium"` | 48 | 17 | 21 | 84 | 0 | 0 |
+  | `reasoning_effort: "low"` | 32 | 12 | 33 | 301 | 2 | 2 |
+  | `reasoning_effort: "none"` | 24 | 14 | 26 | 129 | 1 | 0 |
+
+- **Learned:**
+  - **The length of a turn is mostly chance.** The same prompt took from 37 s to 485 s (1222 to 16 384 tokens).
+    The prompt matters less: a sift result that is unclear (reads that failed, pages not gone through) gives a
+    median of about 2500 tokens, a clear one about 1000.
+  - **The long turns do no arithmetic.** The model works out again what the sift's summary means (`remaining`,
+    `more_pages`, `pages_stopped`, `failed_reads`, which step the next page's call belongs to) and doubts what it
+    has already decided. The 485 s run holds "Hmm" 101 times and "wait" 61 times. It is not the repetition loop of
+    #46: the lines differ.
+  - **Every setting has a runaway of its own.** Unset: the doubting above. `low`: 2 of 32 fell into a true
+    repetition loop of two or three words until the token cap (about 300 s); a third got out at 62 s. `none`:
+    one run generated 7088 tokens with no reasoning shown (129 s). `medium` had none in 48 runs.
+  - So a time limit for a thinking turn is needed whatever the setting, and a lower reasoning effort for routine
+    turns is a second change on top of it. Each is measured alone.
+  - Two faults seen on the way, filed: the `next_page` call mis-copied with `limit` and `query` inside `filters`
+    (12 of 17 replays of one turn, issue 1177); a read refused for its parameters does not fall through to the
+    next read, and the planner sifts the list again (3 of 4 replays, issue 1178).
+- **Modelled on the 1884 kept turns:** a limit of 90 s with a re-ask of 25 s would have cut 62 turns (3.3 %) and
+  saved 2158 s (4.9 %) of planner time; 60 s cuts 8.4 % of the turns, 120 s 1.9 %, 150 s 1.0 %. On the 32 replays
+  as the agent sends them, 90 s cuts 7 and takes the total from 2388 s to about 1870 s.
+- **Reproduce:** `kbench up --seed 1302 --anchor 2026-12-28 --beside-live --tap`, `kbench run --size all --skill
+  mail`, `kbench down`; the exchanges are in `~/.local/share/kastellan-bench/tap`. `python3 replay.py OUT.jsonl
+  base|medium|low|none TIMES RECORD…` with records 15, 42, 66, 104, 114, 135, 160 and 163.
+
+## 2027-01-02 #52 — a thinking turn cut off at 90 s and asked again (issue 1172)
+
+- **Build:** the branch of the time limit at 47999fef (release build), the benchmark's own instance beside the live
+  agent. Model and settings as #51, plus `KASTELLAN_LLM_THINK_TIMEOUT_MS=90000` in the benchmark's settings file
+  for this campaign only.
+- **Hypothesis:** a planner call that thinks past 90 s is better cut off and asked again without thinking. #51
+  modelled 3.3 % of the turns cut and 4.9 % of the planner's time saved.
+- **Results** (campaign `20270102T052443-full-c2`, worlds 1301 and 1302, the 14 mail questions):
+  - Mail **0.786**: 11 right, 1 partial, 1 incomplete, 1 wrong, none failed. The two campaigns before had 0.821
+    and 0.643; `kbench compare` cannot tell any of them apart.
+  - **12 of 118 planner calls cut** at the limit (10 %). Eleven were asked again; the ten whose time is on record
+    replied within 11 s to 67 s. One was cut past the task's deadline, so the forced answer followed. No task
+    failed and no call ran past 92 s.
+  - 7585 s for the campaign, against 6419 s and 7288 s before. Planner time 3148 s, of it 1084 s in the cut calls.
+- **Learned:**
+  - **The limit works as built and saves no time at 90 s.** The thinking of a cut call is thrown away, and the
+    long questions use their whole 900 s either way.
+  - **A sift that kept nothing is what the model now thinks longest about:** after 5 of the 6 such sifts the next
+    turn was cut, and 7 of the 12 cuts came right after a sift. It is new. In this model's 28 runs up to PR 1166
+    the turn after such a sift had a median of 30 s (91 cases, 4 of 90 s or more). In the three runs since (the
+    campaigns of PR 1170 and PR 1173 and #51's recorded run) it has a median of 56 s over 8 cases, two of them
+    114 s and 152 s. Since PR 1170 such a sift has gone through two pages and its summary says `pages`,
+    `pages_stopped: "kept_nothing"` and `more_pages`: the fields #51 found the model working out again and again.
+    The next thing to try is there: the summary of a sift that kept nothing, or what the prompt says to do after one.
+  - The cut rate is three times the modelled one. The two campaigns before had 5 of 96 and 3 of 74 turns of 90 s
+    or more (of the turns whose row kept its token count). Whether the difference is chance or follows from the
+    cuts themselves (a reply without thinking leaves a murkier notebook) is not known.
+  - **The re-ask is not always short:** with `reasoning_effort: "none"` two re-asks generated 2191 and 2736 tokens
+    (67 s each) with no reasoning shown, as one replay in #51 did.
+  - One question (`mail.currently_due`, world 1302) was right, as in 2 of this model's 14 campaigns before. In the
+    campaign before, the same question had every invoice and then lost 330 s to one turn. Here two of its turns
+    were cut at 90 s and the answer was written. One case, and no proof.
+  - Generation speed was the same in all three campaigns (31 tokens a second, so 90 s is about 2800 tokens).
+- **Reproduce:** add the key to `~/.local/share/kastellan-bench/settings.env`; `kbench bench --seed 1301 --seed
+  1302 --anchor 2026-12-28 --size full --skill mail --model inkling-2-mini:26b-a5b-ctx64k --purpose "…"
+  --beside-live` with `KBENCH_LOCALMAIL_BIN` as the handover says; `python3
+  ~/sweep-logs/1172-replay/campaign_turns.py <run directory>…` counts the turns and the cuts.

@@ -9,7 +9,7 @@ use super::sift;
 use super::state::NotebookState;
 use super::thinking::{self, TurnKind};
 use crate::scheduler::agent::{for_log, AgentError, FormulationMeta};
-use crate::scheduler::inner_loop::{ceiling::Exhausted, llm_failure, llm_failure::{Attempt, CallFacts}, TaskContext};
+use crate::scheduler::inner_loop::{ceiling, ceiling::Exhausted, llm_failure, llm_failure::{Attempt, CallFacts}, TaskContext};
 
 /// What a notebook turn produced.
 pub(super) enum Asked {
@@ -33,7 +33,8 @@ pub(super) struct TurnGuard {
 /// Ask the model for one turn and check the reply, with its recoveries
 /// (the decisions are `llm_failure`'s, but for #1047's): an empty answer is
 /// asked again once, and so, with thinking suppressed, is a thinking turn
-/// that said nothing because it thought until `max_tokens` (#1047) — if that
+/// that said nothing because it thought until `max_tokens` (#1047) or that
+/// was cut off at the operator's think limit (issue 1172) — if that
 /// re-ask fails too, the turn is out of room as the first call was; a call
 /// the backend answered 5xx because it could not read what the model wrote is
 /// asked again once, with thinking suppressed (issue 1113), and any other 5xx
@@ -87,6 +88,7 @@ pub(super) async fn ask(
     let mut retried = false;
     let mut reasked = false;
     let mut ran_away = false;
+    let mut cut = false;
     // #960/#973/#981: a first reply that answers with no table after a sift
     // that kept rows, or whose table names no ref it can show, is shown back once.
     // It passed every check, so it is no failed call, and a re-ask that fails
@@ -129,6 +131,21 @@ pub(super) async fn ask(
             retried = true;
             reasked = true;
             ran_away = true;
+            let (sent, facts) = send(nb, ctx, msg, None, ThinkingPolicy::Suppress).await;
+            call = facts;
+            check(sent)
+        }
+        // Issue 1172: the turn thought until the operator's think limit. How
+        // long a turn thinks is mostly chance (the same prompt took 37 s to
+        // 485 s), and without thinking the same turn replies in seconds. Not
+        // past the task's deadline: there the forced answer is next anyway.
+        Err(e) if ceiling::cut_at_think_limit(e.is_request_timeout(), call.think_limit(), call.elapsed(), ctx.deadline, std::time::Instant::now()) => {
+            record(pool, ctx, guard, failed_llm_calls, call, &e, Attempt::First).await;
+            tracing::warn!(task_id = ctx.task_id, elapsed_ms = call.elapsed_ms, "notebook turn thought until its time limit; asking again once without thinking");
+            retried = true;
+            reasked = true;
+            ran_away = true;
+            cut = true;
             let (sent, facts) = send(nb, ctx, msg, None, ThinkingPolicy::Suppress).await;
             call = facts;
             check(sent)
@@ -188,7 +205,8 @@ pub(super) async fn ask(
             // A reply cut off by `max_tokens` (#941) ran out of room the way a
             // timeout runs out of time: the same request fails the same way,
             // so after gathering it spends the forced-answer turn too. So does
-            // a failed #1047 re-ask, however it failed: the first call ran out.
+            // a failed re-ask of a turn that thought until `max_tokens` (#1047)
+            // or its time limit (issue 1172), however it failed: the first call ran out.
             let out_of_room = timed_out || e.ran_out_of_tokens() || ran_away;
             if llm_failure::should_force_synthesis(out_of_room, guard.gathered, guard.answer_attempted) {
                 return Asked::ForceAnswer;
@@ -209,7 +227,9 @@ pub(super) async fn ask(
             } else {
                 format!("llm: {e}")
             };
-            Asked::Failed(if reasked && e.non_plan_answer().is_none() {
+            Asked::Failed(if cut {
+                format!("The language model thought past its time limit, so it was asked again without thinking. {detail}")
+            } else if reasked && e.non_plan_answer().is_none() {
                 format!("The language model's first reply could not be used, so it was asked again. {detail}")
             } else {
                 detail
@@ -229,7 +249,9 @@ async fn send(
     let start = std::time::Instant::now();
     let sent = nb.notebook_turn(ctx, msg, prior, thinking).await;
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    (sent, CallFacts { elapsed_ms, thinking: !thinking.suppresses(!nb.thinks_by_default()) })
+    let thinks = !thinking.suppresses(!nb.thinks_by_default());
+    let think_limit_ms = nb.think_limit().filter(|_| thinks).map(|l| u64::try_from(l.as_millis()).unwrap_or(u64::MAX));
+    (sent, CallFacts { elapsed_ms, thinking: thinks, think_limit_ms })
 }
 
 /// Count one failed model call and write its `plan.formulate_failed` row.

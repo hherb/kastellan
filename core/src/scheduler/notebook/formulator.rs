@@ -95,6 +95,13 @@ pub trait NotebookFormulator: Send + Sync {
         true
     }
 
+    /// The operator's time limit for a call that thinks (issue 1172,
+    /// `KASTELLAN_LLM_THINK_TIMEOUT_MS`); `None`: there is none. A turn cut
+    /// off there is asked again without thinking (`notebook::ask`).
+    fn think_limit(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// The per-item decision a `sift` uses (#922); `None`: this formulator
     /// cannot sift, and a `sift` call is refused.
     fn sorter(&self) -> Option<&dyn Sorter> {
@@ -113,6 +120,15 @@ impl RouterAgent {
     pub fn with_notebook(mut self, tools: std::sync::Arc<[crate::prompt_assembly::AdvertisedTool]>, sift: SiftConfig) -> Self {
         self.notebook_tools = Some(tools);
         self.sift_cfg = sift;
+        self
+    }
+
+    /// Hold each planner call that thinks to `limit` (issue 1172, the
+    /// operator's `KASTELLAN_LLM_THINK_TIMEOUT_MS` as
+    /// [`think_limit_setting`](crate::scheduler::inner_loop::ceiling::think_limit_setting)
+    /// read it); `None` leaves such a call its whole timeout.
+    pub fn with_think_limit(mut self, limit: Option<std::time::Duration>) -> Self {
+        self.think_limit = limit;
         self
     }
 
@@ -144,6 +160,10 @@ impl NotebookFormulator for RouterAgent {
 
     fn thinks_by_default(&self) -> bool {
         !self.router.config().disable_thinking
+    }
+
+    fn think_limit(&self) -> Option<std::time::Duration> {
+        self.think_limit
     }
 
     fn sorter(&self) -> Option<&dyn Sorter> {
