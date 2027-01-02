@@ -137,7 +137,13 @@ under a new id, call it, and sift `over` that id"
                 let Some(call) = page.next.as_ref().and_then(Next::followable).cloned() else { break };
                 // Each page once: `seen` ends a cursor that leads back.
                 seen.push(call_key(&call));
-                let Some(after) = open_fetched(dispatcher, ctx, &call, path, &seen) else { break };
+                let Some(after) = open_fetched(dispatcher, ctx, &call, path, &seen) else {
+                    // No sift fetched it: `seen` holds the pages passed, and
+                    // this one was not. A first page without a hit is still
+                    // the first (`from` 0 is at its end too).
+                    seen.pop();
+                    break;
+                };
                 first += page.items.len();
                 page = after;
             }

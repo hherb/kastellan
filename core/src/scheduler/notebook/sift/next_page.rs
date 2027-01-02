@@ -137,9 +137,10 @@ pub(super) fn is_first_page(step: &PlannedStep) -> bool {
 /// of the invoices found) and answer.
 ///
 /// A page that kept nothing ends the sift, but not the search's first page
-/// alone (issue 1164): a search by rank puts the newsletters *about* invoices
-/// before the invoices. In both of kbench's worlds the first 50 hits for
-/// "invoice" hold none, and the next 50 hold 11 of the 14 received. Pure.
+/// alone when the sift may take a second (issue 1164): a search by rank puts
+/// the newsletters *about* invoices before the invoices. In both of kbench's
+/// worlds (seeds 1301 and 1302) the first 50 hits for "invoice" hold none, and
+/// the next 50 hold 11 of the 14 received. Pure.
 pub(super) fn why_not_on(s: &SoFar) -> Option<PagesStop> {
     let may_try_the_second = s.on_first_page && s.pages < s.max_pages;
     if s.kept_on_last == 0 && !may_try_the_second {
@@ -404,12 +405,17 @@ mod tests {
         // page a sift it would go through a poor search to its end that way.
         assert_eq!(why_not_on(&SoFar { max_pages: 1, ..first }), Some(PagesStop::KeptNothing));
         assert_eq!(why_not_on(&SoFar { max_pages: 1, kept_on_last: 1, ..first }), Some(PagesStop::PageLimit));
+        assert_eq!(why_not_on(&SoFar { max_pages: 2, ..first }), None, "a limit of two leaves room for the second");
     }
 
     #[test]
     fn a_call_with_a_cursor_is_not_for_the_first_page() {
         assert!(is_first_page(&step(json!({"query": "invoice"}))) && is_first_page(&step(json!({"cursor": null}))));
         assert!(!is_first_page(&step(json!({"query": "invoice", "cursor": "c2"}))));
+        // An empty cursor is a cursor the tool will judge (localmail refuses
+        // it), not a way to ask for the top: unlike an empty `next_cursor` in
+        // a result, which names no page.
+        assert!(!is_first_page(&step(json!({"query": "invoice", "cursor": ""}))));
     }
 
     /// A long-running task has no deadline: only the page limit ends it.

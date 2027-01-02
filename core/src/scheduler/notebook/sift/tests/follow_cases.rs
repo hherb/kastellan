@@ -74,8 +74,8 @@ pub(super) async fn a_sift_goes_through_the_pages_of_its_search(pool: &sqlx::PgP
     assert!(body(&r.result).ends_with("3 kept of 4 looked at."), "{}", body(&r.result));
 }
 
-/// Newsletters: a page with nothing to keep says that the search is wrong,
-/// and the pages after it would cost a minute each. The planner is offered
+/// Newsletters: a page after the first with nothing to keep says that the
+/// search is wrong, and the pages after it would cost a minute each. The planner is offered
 /// the next page and told why it was not begun.
 pub(super) async fn a_page_that_kept_nothing_is_the_last(pool: &sqlx::PgPool) {
     let ctx = new_task(pool, 8).await;
@@ -91,7 +91,8 @@ pub(super) async fn a_page_that_kept_nothing_is_the_last(pool: &sqlx::PgPool) {
 
 /// The best hits for "invoice" can be newsletters about invoices, and the real
 /// ones on page 2 (issue 1164: none on page 1, 11 of 14 on page 2, in both
-/// of kbench's worlds). So a sift looks at one page past an empty first one.
+/// of kbench's worlds, seeds 1301 and 1302). So a sift looks at one page past
+/// an empty first one.
 pub(super) async fn an_empty_first_page_is_followed_by_the_second(pool: &sqlx::PgPool) {
     let ctx = new_task(pool, 8).await;
     let s = script(paged_search(three_pages()), sift(2, None), &[no(), no(), keep(30), no()], &ctx);
@@ -123,6 +124,79 @@ pub(super) async fn an_empty_later_page_the_planner_listed_is_the_last(pool: &sq
     let r = run(pool, &s, ctx).await;
     let row = &finished(pool, r.task_id).await[0];
     assert_eq!((&row["pages"], &row["pages_stopped"], &row["looked_at"]), (&json!(1), &json!("kept_nothing"), &json!(1)), "{row}");
+    let searches = r.tools.dispatched.lock().unwrap().iter().filter(|m| *m == "mail.search").count();
+    assert_eq!(searches, 1, "the page after it was not fetched");
+}
+
+/// A first page that lists no hit at all, and names a page after it, is as
+/// empty as one that kept nothing, and as little the end. Finding the page a
+/// sift begins at looks for the next one; a page it did not open is not one
+/// it passed.
+pub(super) async fn a_first_page_without_a_hit_is_followed_by_the_second(pool: &sqlx::PgPool) {
+    let ctx = new_task(pool, 8).await;
+    let pages = json!({"": page(&[], Some("c2")), "c2": page(&["m2"], None)});
+    let s = script(paged_search(pages), sift(2, None), &[keep(10)], &ctx);
+    let r = run(pool, &s, ctx).await;
+    let seen = summary_seen(&s, 2);
+    assert_eq!((&seen["pages"], &seen["looked_at"], &seen["kept"], seen.get("pages_stopped")), (&json!(2), &json!(1), &json!(1), None), "{seen}");
+    let searches = r.tools.dispatched.lock().unwrap().iter().filter(|m| *m == "mail.search").count();
+    assert_eq!(searches, 2, "the second page was fetched");
+}
+
+/// The page limit counts an empty first page like any other: with a limit of
+/// two the sift takes the second, and offers the third.
+pub(super) async fn the_page_limit_holds_after_an_empty_first_page(pool: &sqlx::PgPool) {
+    let ctx = new_task(pool, 8).await;
+    let mut s = script(paged_search(three_pages()), sift(2, None), &[no(), no(), keep(30)], &ctx);
+    s.sift_cfg.max_pages = 2;
+    let r = run(pool, &s, ctx).await;
+    let seen = summary_seen(&s, 2);
+    assert_eq!((&seen["pages"], &seen["kept"], &seen["pages_stopped"]), (&json!(2), &json!(1), &json!("page_limit")), "{seen}");
+    assert_eq!(seen["next_page"]["parameters"]["cursor"], "c3", "{seen}");
+    let searches = r.tools.dispatched.lock().unwrap().iter().filter(|m| *m == "mail.search").count();
+    assert_eq!(searches, 2, "the third page was not fetched");
+}
+
+/// The second page, which only an empty first one led to, fails, or review
+/// blocks the search for it: the sift says that, not that a page kept
+/// nothing, and offers the call.
+pub(super) async fn a_second_page_that_cannot_be_fetched_after_an_empty_first_says_so(pool: &sqlx::PgPool) {
+    for (why, blocked) in [("failed", false), ("blocked", true)] {
+        let mut search_call = paged_search(json!({"": page(&["m1"], Some("c2")), "c2": "down"}));
+        if blocked {
+            search_call["parameters"]["forbid"] = json!("c2");
+        }
+        let ctx = new_task(pool, 8).await;
+        let s = script(search_call, sift(2, None), &[no()], &ctx);
+        let r = run(pool, &s, ctx).await;
+        let seen = summary_seen(&s, 2);
+        assert_eq!((&seen["kept"], &seen["pages_stopped"], &seen["next_page"]["parameters"]["cursor"]), (&json!(0), &json!(why), &json!("c2")), "{seen}");
+        assert!(rows(pool, r.task_id, 2).await.is_empty(), "{why}");
+        assert!(failed_codes(pool, r.task_id).await.is_empty(), "the sift itself did not fail");
+    }
+}
+
+/// A sift that begins inside the first page (`from`), after one that kept
+/// nothing of it: the page is still the search's first, and still kept
+/// nothing, so the second is looked at.
+pub(super) async fn the_end_of_an_empty_first_page_leads_on(pool: &sqlx::PgPool) {
+    let pages = json!({"": page(&["m1", "m2", "m3"], Some("c2")), "c2": page(&["m4"], None)});
+    let mut on = sift(2, Some(("mail", "mail.read")));
+    on["parameters"]["from"] = json!(2);
+    let ctx = new_task(pool, 8).await;
+    let mut s = Script::new(&[
+        json!({"steps": steps(&[1, 2]), "call": paged_search(pages)}),
+        json!({"tick": tick(1, "listed"), "call": sift(2, Some(("mail", "mail.read")))}),
+        json!({"call": on}),
+        json!({"tick": tick(2, "sorted"), "answer": {"body": "Your invoices:", "table": {"scrapbook": format!("sb:{}:3", ctx.task_id)}}}),
+    ])
+    .sorting(&[no(), no(), no(), keep(40)]);
+    s.sift_cfg.max_pages = 5;
+    s.sift_cfg.max_reads = 2;
+    let r = run(pool, &s, ctx).await;
+    let second = summary_seen(&s, 3);
+    assert_eq!((&second["pages"], &second["kept"], second.get("pages_stopped")), (&json!(2), &json!(1), None), "{second}");
+    assert!(body(&r.result).ends_with("1 kept of 4 looked at."), "{}", body(&r.result));
 }
 
 pub(super) async fn the_page_limit_ends_the_pages_and_offers_the_next(pool: &sqlx::PgPool) {
