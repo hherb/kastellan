@@ -759,8 +759,19 @@ async fn main() -> Result<()> {
         )),
         entity_extractor.clone(),
     );
+    // Issue 1172: the time limit of a planner call that thinks. Unset, there
+    // is none; a value that is not whole milliseconds, or could never cut a
+    // call short, stops the daemon, naming the key.
+    let think_limit = kastellan_core::scheduler::inner_loop::ceiling::think_limit_setting(
+        knob(kastellan_core::scheduler::inner_loop::ceiling::THINK_TIMEOUT_ENV)?.as_deref(),
+        router.timeout(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if let Some(limit) = think_limit {
+        info!(think_timeout_ms = limit.as_millis() as u64, "a planner turn that thinks this long is asked again without thinking");
+    }
     let formulator: Arc<dyn kastellan_core::scheduler::notebook::formulator::NotebookFormulator> =
-        Arc::new(agent.with_notebook(tool_docs.clone(), sift));
+        Arc::new(agent.with_notebook(tool_docs.clone(), sift).with_think_limit(think_limit));
 
     // ── Bootstrap secret materialization vault (Item 31, slice 1). ──
     //

@@ -48,6 +48,8 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 #[path = "router_agent_mock_e2e/no_text.rs"]
 mod no_text;
+#[path = "router_agent_mock_e2e/think_limit.rs"]
+mod think_limit;
 
 // ---------------------------------------------------------------------------
 // Mock server boilerplate — mirrors llm-router/tests/local_backend_e2e.rs.
@@ -96,9 +98,7 @@ const MOCK_MAX_REQUEST_BYTES: usize = 1 << 20;
 async fn spawn_one_shot_mock(
     canned: CannedResponse,
 ) -> (String, oneshot::Receiver<ServedRequest>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().unwrap().port();
     let base_url = format!("http://127.0.0.1:{port}");
 

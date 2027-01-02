@@ -176,7 +176,8 @@ growing prompt with external working memory:
 - **Thinking** (`thinking.rs`): planning, replanning and writing the answer
   think; routine turns follow `KASTELLAN_LLM_DISABLE_THINKING`; the forced
   answer never thinks, nor does any re-ask but the plain retry of an empty
-  answer (below).
+  answer (below). A call that thinks can be given a time limit of its own
+  (`KASTELLAN_LLM_THINK_TIMEOUT_MS`, unset by default).
 - **Trust.** Notes, findings, summary and replans are model-written from tool
   output, so they carry tool-output trust and are re-screened on every
   render. The answer's data ceiling is the highest class of *every* step the
@@ -192,6 +193,7 @@ retry of any kind per turn**, and a retry's own failure is never retried:
 |---|---|
 | An **empty** answer (no text, not cut off; `content: null` counts, #939) | Asked again once, the same request, thinking as it was. |
 | A thinking turn **cut off at `max_tokens` having said nothing** (a runaway, #1047) | Asked again once, the same turn, **thinking suppressed**. If that fails too, the turn is out of room (next row). |
+| A thinking turn that **timed out at the think limit** (`KASTELLAN_LLM_THINK_TIMEOUT_MS`, issue 1172) while the task has time left | Asked again once, the same turn, **thinking suppressed**. If that fails too, the turn is out of room (next row), and a task that then fails says "thought past its time limit, so it was asked again without thinking". Past the task's deadline the turn is not asked again. The setting and how to choose it: [chapter 13](./13-llm-router.md). |
 | **Cut off at `max_tokens`**, or a **request timeout**, after something was gathered | Jump to the forced-answer turn now. With nothing gathered the task fails in words ("used its whole reply budget…" / the timeout detail). |
 | A reply that **does not parse** or breaks a rule (#945) | Shown back once with the reason, thinking suppressed. A syntax error's re-ask quotes the line it is on (`line_at_error`, #1024). |
 | A **refusal** or a **`tool_calls`** in the text's place (issue 1076) | Not asked again. The task fails with `no_text_failure_detail` ("The language model refused to answer…"). |

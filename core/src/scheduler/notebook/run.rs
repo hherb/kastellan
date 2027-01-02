@@ -476,6 +476,8 @@ mod python_skill_tests;
 #[cfg(test)]
 mod timeout_tests;
 #[cfg(test)]
+mod think_limit_tests;
+#[cfg(test)]
 mod rewrite_tests;
 #[cfg(test)]
 mod partial_tests;

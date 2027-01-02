@@ -48,7 +48,7 @@ use super::inner_loop_audit::{
     write_audit_plan_formulate, write_audit_plan_outcome, write_audit_verdict,
 };
 
-pub(crate) mod ceiling;
+pub mod ceiling;
 pub(crate) mod execute;
 mod floor;
 mod invoke_expand;

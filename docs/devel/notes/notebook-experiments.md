@@ -1210,3 +1210,48 @@ Cell format: `turns / seconds`, then the outcome.
   - Not faster: 7258 s, against 7255 in #47/#48. Q1, Q2 and Q7 use their whole 900 s budgets.
 - **Reproduce:** `bash ~/bench2.sh 1078` (→ `~/requery7.log.1078{a,b}`); `bash ~/q1049.sh 599 612` plus the
   `retry` and `sift.finished` queries (→ `~/q-1078.txt`).
+
+## 2027-01-02 #51 — what the planner thinks about in its long turns (issue 1172)
+
+- **Build:** `main` at 7e0b64b7 (PR 1173), release build, in the benchmark's own instance beside the live agent
+  (`kbench up --tap`, which keeps every request and reply of the model). Model `inkling-2-mini:26b-a5b-ctx64k` on
+  Ollama, thinking on, the vendor's sampling.
+- **Question:** issue 1172 counted that 3.6 % of the planner's turns take 100 s or more and use 20 % of its time,
+  and asked what the model thinks about in them before anything is changed.
+- **The kept campaigns, counted again** (32 mail runs of this model, 1884 planner turns, 44 159 s of planner time):
+  completion tokens per turn have a median of 659, a 90th percentile of 2275, a 99th of 6720, at about 39 tokens
+  a second. Turns above 2000 tokens are 10.1 % of the turns and 39.2 % of the time.
+- **One recorded run** (`20270102T023734-all-s1302`, the seven mail questions of world 1302, 2773 s, 4 right):
+  39 planner turns, none of 100 s or more, the longest 3147 tokens. So the long turn did not show up on demand.
+- **Eight of its prompts sent again** (`~/sweep-logs/1172-replay/replay.py`), each the turn right after a sift,
+  straight to Ollama, unchanged but for the reasoning setting:
+
+  | setting | runs | median s | mean s | longest s | 90 s or more | at the 16 384-token cap |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | as the agent sends it (no `reasoning_effort`) | 32 | 49 | 75 | 485 | 7 | 1 |
+  | `reasoning_effort: "medium"` | 48 | 17 | 21 | 84 | 0 | 0 |
+  | `reasoning_effort: "low"` | 32 | 12 | 33 | 301 | 2 | 2 |
+  | `reasoning_effort: "none"` | 24 | 14 | 26 | 129 | 1 | 0 |
+
+- **Learned:**
+  - **The length of a turn is mostly chance.** The same prompt took from 37 s to 485 s (1222 to 16 384 tokens).
+    The prompt matters less: a sift result that is unclear (reads that failed, pages not gone through) gives a
+    median of about 2500 tokens, a clear one about 1000.
+  - **The long turns do no arithmetic.** The model works out again what the sift's summary means (`remaining`,
+    `more_pages`, `pages_stopped`, `failed_reads`, which step the next page's call belongs to) and doubts what it
+    has already decided. The 485 s run holds "Hmm" 101 times and "wait" 61 times. It is not the repetition loop of
+    #46: the lines differ.
+  - **Every setting has a runaway of its own.** Unset: the doubting above. `low`: 2 of 32 fell into a true
+    repetition loop of two or three words until the token cap (about 300 s); a third got out at 62 s. `none`:
+    one run generated 7088 tokens with no reasoning shown (129 s). `medium` had none in 48 runs.
+  - So a time limit for a thinking turn is needed whatever the setting, and a lower reasoning effort for routine
+    turns is a second change on top of it. Each is measured alone.
+  - Two faults seen on the way, filed: the `next_page` call mis-copied with `limit` and `query` inside `filters`
+    (12 of 17 replays of one turn, issue 1177); a read refused for its parameters does not fall through to the
+    next read, and the planner sifts the list again (3 of 4 replays, issue 1178).
+- **Modelled on the 1884 kept turns:** a limit of 90 s with a re-ask of 25 s would have cut 62 turns (3.3 %) and
+  saved 2158 s (4.9 %) of planner time; 60 s cuts 8.4 % of the turns, 120 s 1.9 %, 150 s 1.0 %. On the 32 replays
+  as the agent sends them, 90 s cuts 7 and takes the total from 2388 s to about 1870 s.
+- **Reproduce:** `kbench up --seed 1302 --anchor 2026-12-28 --beside-live --tap`, `kbench run --size all --skill
+  mail`, `kbench down`; the exchanges are in `~/.local/share/kastellan-bench/tap`. `python3 replay.py OUT.jsonl
+  base|medium|low|none TIMES RECORD…` with records 15, 42, 66, 104, 114, 135, 160 and 163.
