@@ -192,9 +192,15 @@ Two related keys, both in this file:
   `KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort` and
   `KASTELLAN_LLM_DISABLE_THINKING=0`, and the daemon refuses to start on any
   other combination or any other value. Try it on a benchmark run before
-  setting it live: what `low` means differs from model to model. ⚠️ Set it
-  only together with `KASTELLAN_LLM_THINK_TIMEOUT_MS`: at `low` one turn in
-  sixteen was seen to loop until the token cap, five minutes for nothing.
+  setting it live: what an effort does differs from model to model. ⚠️ Set
+  it only together with `KASTELLAN_LLM_THINK_TIMEOUT_MS`: at `low` one turn
+  in sixteen was seen to loop until the token cap, and at `medium` two turns
+  of one benchmark run did, five minutes each for nothing. Measured on the
+  benchmark's mail questions, `medium` with a limit of `90000` took a
+  quarter off the planner's time with a score that could not be told from
+  the one before; `medium` by itself did not. One question with no answer
+  was answered wrong both times `medium` was on. No value is recommended
+  yet; the developer manual's chapter 13 has the table.
 
 ## Local web endpoints
 

@@ -29,7 +29,10 @@
 //! 12 s where it had been 49 s, and decided no worse by eye. (Two of 32
 //! looped to the token cap at `low`, as one of 32 did with no effort named:
 //! a lower effort is no cure for that turn. Its cure is the time limit of
-//! `ceiling::think_timeout`.)
+//! `ceiling::think_timeout`.) In whole benchmark runs `medium` did the same:
+//! the usual turn was shorter, two turns ran to the cap all the same, and
+//! only together with the time limit did the planner's time fall, by about
+//! a quarter. The numbers are in the developer manual's chapter 13.
 //!
 //! So the operator may name an effort for routine turns
 //! ([`ROUTINE_EFFORT_ENV`]). It is a setting and not a default because what

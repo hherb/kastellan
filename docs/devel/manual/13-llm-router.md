@@ -152,6 +152,34 @@ planner's token cap, and only then is the turn asked again without thinking
 (#1047). ⚠️ **Set an effort only together with
 `KASTELLAN_LLM_THINK_TIMEOUT_MS`**, which ends such a turn early.
 
+**Measured in two benchmark campaigns** (two worlds, 14 mail questions, the
+same model; log #53 and #54), beside the three campaigns with no effort:
+
+| Settings | Mail score | Planner time | Median turn | Turns of 60 s or more | Failed calls |
+|---|---|---|---|---|---|
+| none (two campaigns) | 0.643, 0.821 | 3302 s, 2762 s | 15 s | 13, 12 | 3, 3 |
+| think limit 90 s | 0.786 | 3148 s | 15 s | 3 | 14 (12 of them cut) |
+| `medium` | 0.607 | 2693 s | 11 s | 2 | 7 |
+| `medium` and think limit 90 s | 0.75 | 2005 s | 14 s | 0 | 5 (3 of them cut) |
+
+- **`medium` by itself:** the usual turn was shorter and generated half the
+  tokens, but two routine turns thought until the token cap all the same,
+  about 290 s each, and the re-ask of one ran to the cap as well, told not
+  to think and with no reasoning shown (issue 1180). The warning above is
+  from that: 0 of 48 replays ran away, 2 turns of one campaign did.
+- **Together with the limit:** the planner's time fell by about a quarter
+  against the best campaign without either, only 3 calls were cut where the
+  limit alone cut 12, and no call ran past 90 s.
+- **The score cannot be told apart** in any pair of these campaigns. One
+  thing to know before setting an effort: the question with no answer in
+  one world was answered wrong in both campaigns with `medium` and right in
+  the three without. Both times the reply said there was nothing, after a
+  quarter of the searching, and named a near miss beside it.
+
+No value is recommended yet, and none is set on the reference hosts: these
+are the worlds the agent is tuned on, and a change counts when questions it
+was never tuned on improve too.
+
 ### Sampling is the backend's
 
 The planner (`scheduler/agent.rs`) and the sift sorter
@@ -252,9 +280,16 @@ worlds, 14 mail questions, the same model):
 - **"Without thinking" is not always short.** On this model a re-ask
   generated up to 2700 tokens with no reasoning shown.
 
-So the limit bounds the worst turn, and at 90 s it is not shown to make a
-task faster or better. A higher value cuts fewer turns and loses more with
-each. No value is recommended yet; none is set on the reference hosts.
+So the limit bounds the worst turn, and at 90 s **by itself** it is not
+shown to make a task faster or better. A higher value cuts fewer turns and
+loses more with each. Beside a `medium` effort for routine turns it cut 3
+calls in place of 12 and the planner's time fell by a quarter ("How hard a
+routine turn thinks", above). No value is recommended yet; none is set on
+the reference hosts.
+
+A call that is **told not to think** is not held to the limit, and on this
+model such a call has run to the token cap once, 291 s with no reasoning
+shown (issue 1180).
 
 To count the cut turns of a deployment:
 

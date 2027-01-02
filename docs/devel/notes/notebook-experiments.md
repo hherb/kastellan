@@ -1293,3 +1293,75 @@ Cell format: `turns / seconds`, then the outcome.
   1302 --anchor 2026-12-28 --size full --skill mail --model inkling-2-mini:26b-a5b-ctx64k --purpose "…"
   --beside-live` with `KBENCH_LOCALMAIL_BIN` as the handover says; `python3
   ~/sweep-logs/1172-replay/campaign_turns.py <run directory>…` counts the turns and the cuts.
+
+## 2027-01-02 #53 — routine turns at a `medium` reasoning effort (issue 1172)
+
+- **Build:** the branch of the routine turns' effort at 1f176f0e (release build), on top of #52's. Model and
+  settings as #51, plus `KASTELLAN_LLM_ROUTINE_EFFORT=medium` in the benchmark's settings file for this campaign
+  only. No think limit: the effort by itself.
+- **Hypothesis:** #51's replays: sent with `medium`, the turn after a sift took a median of 17 s where it had
+  taken 49 s, and none of 48 ran away. So routine turns at `medium` make a task faster and no worse.
+- **Results** (campaign `20270102T083113-full-c2`, worlds 1301 and 1302, the 14 mail questions):
+  - Mail **0.607**: 9 right, 1 partial, 2 incomplete, 2 wrong, none failed. `kbench compare` cannot tell it from
+    0.821 (PR 1173's; the interval of the difference is 0.0 to 0.536), 0.786 (#52) or 0.643 (PR 1170's).
+  - **The usual turn is shorter:** 108 planner turns with a median of 11.3 s and a mean of 14.8 s (the three
+    campaigns before: medians 14.7 s to 15.4 s, means 19.2 s to 23.3 s), and a median of 324 completion tokens
+    where it was 612 to 707.
+  - **Three calls ran to the token cap**, each 16 384 tokens and about 290 s. Two were routine turns sent with
+    `medium`, after an ordinary search and an ordinary read, with 47 000 and 67 000 characters of reasoning. The
+    third was the re-ask of one of them, told not to think, with no reasoning shown (issue 1180). A fourth
+    re-ask timed out at the time its task had left (155 s). The 7 failed calls took 1090 s of the planner's
+    2693 s.
+  - 6167 s for the campaign (6419 s, 7288 s and 7585 s before). `mail.one_fact` of world 1301 took 606 s for two
+    turns, 581 s of it in two calls at the cap; it takes 36 s to 50 s otherwise.
+- **Learned:**
+  - **`medium` shortens the usual turn and does not end the runaway.** Two routine turns among the campaign's
+    115 planner calls ran to the cap, where none of #51's 48 replays did. So an effort is not to be set without
+    a time limit.
+  - **A call told not to think can run to the cap too** (issue 1180), and the think limit does not hold it.
+  - Two questions that were right in the two campaigns before were wrong: `mail.no_answer` and `mail.paid` of
+    world 1302. The first said there was no booking and then named another booking's reference, after 220 s
+    where the right answers took 815 s to 930 s. One campaign: no proof that the effort did it.
+- **Reproduce:** as #52, with the key above in place of the think limit's.
+
+## 2027-01-02 #54 — `medium` routine turns and a think limit of 90 s together (issue 1172)
+
+- **Build:** as #53 (1f176f0e, the same release build), with `KASTELLAN_LLM_ROUTINE_EFFORT=medium` and
+  `KASTELLAN_LLM_THINK_TIMEOUT_MS=90000` in the benchmark's settings file for this campaign only.
+- **Hypothesis:** the two settings cover each other: the effort shortens the usual turn (#53), the limit ends the
+  turn that runs away (#52), and with shorter turns the limit cuts fewer of them.
+- **Results** (campaign `20270102T101748-full-c2`, worlds 1301 and 1302, the 14 mail questions):
+  - Mail **0.75**: 11 right, 2 incomplete, 1 wrong, none failed. `kbench compare` cannot tell it from 0.821,
+    0.786 or 0.607.
+  - **3 of 120 planner calls were cut** at the limit (12 of 118 in #52), 270 s thought and lost (1084 s). All
+    three were asked again and replied in 8 s, 14 s and 57 s. No call ran past 90 s, none to the token cap, and
+    no turn that replied took 60 s or more (the campaigns without an effort had 12 and 13 such turns).
+  - **Planner time 2005 s**, where the four campaigns before had 2693 s to 3302 s. 115 turns, median 13.8 s,
+    mean 14.7 s, 90th percentile 25.5 s (45 s to 65 s without an effort).
+  - **4185 s for the campaign**, where the four before took 6167 s to 7585 s. One question took 800 s or more;
+    the four before had 4 to 8 such questions.
+
+  | campaign | mail | seconds | planner seconds | turns | median turn | turns of 60 s or more | failed calls (seconds) | sorter calls |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | PR 1170's | 0.643 | 7288 | 3302 | 126 | 14.7 s | 13 | 3 (369) | 213 |
+  | PR 1173's | 0.821 | 6419 | 2762 | 101 | 15.0 s | 12 | 3 (528) | 191 |
+  | #52: limit 90 s | 0.786 | 7585 | 3148 | 104 | 15.4 s | 3 | 14 (1152) | 218 |
+  | #53: `medium` | 0.607 | 6167 | 2693 | 108 | 11.3 s | 2 | 7 (1090) | 247 |
+  | #54: both | 0.75 | 4185 | 2005 | 115 | 13.8 s | 0 | 5 (312) | 126 |
+
+- **Learned:**
+  - **Together the two settings cut the planner's time by about a quarter** against PR 1173's campaign (2005 s
+    for 2762 s), with a score that cannot be told from it. Neither did that alone.
+  - **The campaign's own time says less than it seems to.** Part of the 4185 s is that less was sifted (126
+    sorter calls, 426 tool calls; the others had 191 to 247 and 906 to 1430), and kbench itself says times
+    beside the live agent are not comparable. With `medium` a sift ran in 5 of the 14 questions, without it in
+    7 or 8. Whether the effort makes the planner sift less, and whether that costs answers, is not known.
+  - **`mail.no_answer` of world 1302 was wrong in both campaigns with `medium`** and right in the three without.
+    Both times the answer says there is no such booking and names another booking's reference beside it, after
+    about 215 s of searching where the right answers took 815 s to 930 s. Two of two: the first thing to look
+    at before an effort is set anywhere.
+  - `mail.newest_of_kind` of world 1302 was incomplete in 37 s, right in the four campaigns before.
+    `mail.currently_due` of world 1302 was right (4 of this model's 17 campaigns now), and both `mail.paid`.
+  - These are the tuning worlds. Nothing here counts as an improvement until the `test` questions of a seed
+    never tuned on show it too.
+- **Reproduce:** as #52, with both keys.

@@ -442,8 +442,10 @@ pub fn render_env_file(args: &InstallArgs, layout: &Layout) -> String {
     // for (low, medium or high). Commented → none is sent and the model
     // thinks as it does by itself. It needs a backend that takes the word:
     // KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort and
-    // KASTELLAN_LLM_DISABLE_THINKING=0, or the daemon refuses to start.
-    s.push_str("# KASTELLAN_LLM_ROUTINE_EFFORT=low\n");
+    // KASTELLAN_LLM_DISABLE_THINKING=0, or the daemon refuses to start. Set
+    // it only beside KASTELLAN_LLM_THINK_TIMEOUT_MS: a turn can think until
+    // the token cap at any effort.
+    s.push_str("# KASTELLAN_LLM_ROUTINE_EFFORT=medium\n");
     // `sift` (notebook mode, #922): how many reads one sift may make, how
     // many items one model call decides (1 to 16), how many pages of its search
     // it goes through by itself (1 to 20), and the read-only methods it
@@ -875,7 +877,7 @@ mod tests {
         // The think limit documented (commented — no limit; issue 1172).
         assert!(s.contains("# KASTELLAN_LLM_THINK_TIMEOUT_MS=90000\n"), "{s}");
         // The routine turns' reasoning effort documented (commented — none is sent; issue 1172).
-        assert!(s.contains("# KASTELLAN_LLM_ROUTINE_EFFORT=low\n"), "{s}");
+        assert!(s.contains("# KASTELLAN_LLM_ROUTINE_EFFORT=medium\n"), "{s}");
         // web.search_batch size cap documented (commented — worker default 8).
         assert!(
             s.contains("# KASTELLAN_WEB_SEARCH_MAX_BATCH_QUERIES=8\n"),
