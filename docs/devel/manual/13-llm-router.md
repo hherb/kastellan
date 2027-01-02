@@ -82,12 +82,13 @@ invalid value is a config error, never a silent default):
 | `KASTELLAN_LLM_GUARD_*` | unset (tier off) | See [chapter 11](./11-cassandra-pipeline.md) |
 | `KASTELLAN_LLM_FRONTIER_URL` / `_MODEL` | unset | Forward-compatible seam only |
 
-One more `KASTELLAN_LLM_*` key is read by the core at boot, not by the router,
-because it is about the planner's turns:
+Two more `KASTELLAN_LLM_*` keys are read by the core at boot, not by the
+router, because they are about the planner's turns:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `KASTELLAN_LLM_THINK_TIMEOUT_MS` | unset (no limit) | The most time one planner call **that thinks** may take; cut there, the turn is asked again without thinking ("A time limit for a thinking call", below) |
+| `KASTELLAN_LLM_ROUTINE_EFFORT` | unset (none sent) | `low`, `medium` or `high`: the reasoning effort a routine planner turn asks the model for. Needs `KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort` and `KASTELLAN_LLM_DISABLE_THINKING=0`, or the daemon stops at boot. ("How hard a routine turn thinks", below) |
 
 ### Thinking
 
@@ -103,14 +104,53 @@ thought anyway, logs **one** WARN per process naming the setting to change.
 
 A caller can override the config per request with
 `ChatRequest::with_thinking(ThinkingPolicy::{RouterDefault, Suppress,
-Allow})`. The notebook picks it per turn (`scheduler::notebook::thinking`):
+Allow, Effort(..)})`. The notebook picks it per turn (`scheduler::notebook::thinking`):
 `Suppress` for the forced-answer turn and for every re-ask (the #945 re-ask
 of an unusable reply, the table show-back, a turn cut off at `max_tokens` or
 at the think limit); `Allow` for plan, replan and
-answer-rewrite turns; routine turns keep the router default. Thinking-on vs.
+answer-rewrite turns; routine turns keep the router default, or carry
+`Effort` when the operator names one (below). Thinking-on vs.
 off is a measured choice per deployment: on the reference hosts planning completed
 more reliably with thinking on, so they run `KASTELLAN_LLM_DISABLE_THINKING=0`
 with a much longer `KASTELLAN_LLM_TIMEOUT_MS` than the default.
+
+### How hard a routine turn thinks
+
+`reasoning_effort` is a scale: besides `"none"` it takes `"low"`, `"medium"`
+and `"high"`. `ThinkingPolicy::Effort(ReasoningEffort::Low)` on a request
+lets the model think and asks for that effort. The router writes it only in
+the `reasoning_effort` dialect; `chat_template_kwargs` has no level, so there
+such a request goes out unchanged.
+
+The notebook sends an effort on **routine turns only**, and only when
+`KASTELLAN_LLM_ROUTINE_EFFORT` names one (issue 1172). It is a setting and
+not a default, because what an effort does belongs to the model and the
+backend: measure it on yours. The daemon refuses to start on a value that is
+not `low`, `medium` or `high` (`none` is refused on purpose: routine turns
+that do not think are `KASTELLAN_LLM_DISABLE_THINKING=1`), on the
+`chat_template_kwargs` dialect, and beside thinking turned off.
+
+Why it exists, measured on the DGX on 2027-01-02 (`inkling-2-mini` on
+Ollama; eight recorded routine turns, each the turn after a sift, asked
+again several times; [log](../notes/notebook-experiments.md) #51):
+
+| sent with | asked | median | mean | longest | 100 s or more | ran to the token cap |
+|-----------|-------|--------|------|---------|---------------|----------------------|
+| no effort (the model's own) | 32 | 49 s | 75 s | 485 s | 6 | 1 |
+| `medium` | 48 | 17 s | 21 s | 84 s | 0 | 0 |
+| `low` | 32 | 12 s | 33 s | 301 s | 2 | 2 |
+| `none` (thinking suppressed) | 24 | 14 s | 26 s | 129 s | 1 | 0 |
+
+The same turn took between 37 s and 485 s with no effort sent, so most of a
+long turn is chance. A lower effort makes the usual turn three to four times
+as fast, and by eye it decides no worse.
+
+What this does **not** cure is the turn that never ends. With no effort sent
+it is a decision made early and then doubted over and over; at `low` it is a
+plain repetition loop (two of the 32, each about 300 s). Either runs to the
+planner's token cap, and only then is the turn asked again without thinking
+(#1047). ⚠️ **Set an effort only together with
+`KASTELLAN_LLM_THINK_TIMEOUT_MS`**, which ends such a turn early.
 
 ### Sampling is the backend's
 

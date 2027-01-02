@@ -27,6 +27,21 @@
 //! the one every non-Ollama backend we run understands, so an existing
 //! deployment sends byte-identical requests.
 //!
+//! ## Thinking less, not not at all
+//!
+//! The second dialect's key is a scale, not a switch: besides `"none"` it
+//! takes `"low"`, `"medium"` and `"high"`. A caller names one with
+//! [`ThinkingPolicy::Effort`], and [`apply_thinking_policy`] writes it —
+//! in that dialect only. `chat_template_kwargs` has no level to write, so
+//! there the request goes out as it is and the model thinks as it would
+//! have; the core refuses at boot a setting that could only end that way.
+//! Measured on the DGX 2027-01-02 (issue 1172, `inkling-2-mini` on Ollama,
+//! eight recorded planner turns asked again): with no key the median turn
+//! took 49 s and 6 of 32 took 100 s or more, one of them 485 s; with
+//! `"low"` the median was 12 s, but 2 of 32 fell into a repetition loop
+//! and ran about 300 s to the token cap. A lower effort shortens the usual
+//! turn; it does not end the one that never stops.
+//!
 //! ## Why a leak detector as well
 //!
 //! A config switch that silently does nothing is the bug #773 is about,
@@ -96,6 +111,44 @@ impl ThinkingSwitch {
     }
 }
 
+/// How hard a model that thinks is asked to think: the values of
+/// `reasoning_effort` other than [`REASONING_EFFORT_NONE`].
+///
+/// What a level does is the backend's and the model's business. Some models
+/// know the three levels, some only "on" and "off", and a backend may pass
+/// the word on or ignore it. So no default is built on it: a caller sends
+/// one only because the operator measured it on their model and named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    /// The word on the wire, which is also how a setting spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        }
+    }
+
+    /// Parse a setting's value (trimmed, case-insensitive). `None` for
+    /// anything else, and on purpose for `"none"`: not thinking is
+    /// [`ThinkingPolicy::Suppress`], and a "think less" setting must not be
+    /// a second, quieter way to say it.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(ReasoningEffort::Low),
+            "medium" => Some(ReasoningEffort::Medium),
+            "high" => Some(ReasoningEffort::High),
+            _ => None,
+        }
+    }
+}
+
 /// A caller's per-request say over thinking, on top of the router's
 /// configured default (`KASTELLAN_LLM_DISABLE_THINKING`).
 ///
@@ -114,6 +167,10 @@ pub enum ThinkingPolicy {
     Suppress,
     /// Let the model think on this request even if the config suppresses it.
     Allow,
+    /// Let the model think on this request, and ask it for this effort
+    /// (issue 1172). As [`ThinkingPolicy::Allow`] where the configured
+    /// dialect has no level to write; see the module docs.
+    Effort(ReasoningEffort),
 }
 
 impl ThinkingPolicy {
@@ -122,7 +179,15 @@ impl ThinkingPolicy {
         match self {
             ThinkingPolicy::RouterDefault => config_disables_thinking,
             ThinkingPolicy::Suppress => true,
-            ThinkingPolicy::Allow => false,
+            ThinkingPolicy::Allow | ThinkingPolicy::Effort(_) => false,
+        }
+    }
+
+    /// The effort this request names, if it names one.
+    pub fn effort(self) -> Option<ReasoningEffort> {
+        match self {
+            ThinkingPolicy::Effort(effort) => Some(effort),
+            ThinkingPolicy::RouterDefault | ThinkingPolicy::Suppress | ThinkingPolicy::Allow => None,
         }
     }
 }
@@ -149,6 +214,32 @@ pub fn apply_thinking_switch(
         ThinkingSwitch::ReasoningEffort if request.reasoning_effort.is_none() => {
             let mut owned = request.clone();
             owned.reasoning_effort = Some(REASONING_EFFORT_NONE.to_string());
+            Cow::Owned(owned)
+        }
+        _ => Cow::Borrowed(request),
+    }
+}
+
+/// `request` as it goes out: with the suppression its policy and the config
+/// ask for ([`apply_thinking_switch`]), or else with the effort its policy
+/// names.
+///
+/// Pure. The effort is written only in the `reasoning_effort` dialect,
+/// whose key it is the value of, and only when the caller left that key
+/// empty: as with the suppression, an explicit caller value wins. In the
+/// other dialect a request that names an effort is borrowed unchanged.
+pub fn apply_thinking_policy(
+    request: &ChatRequest,
+    config_disables_thinking: bool,
+    switch: ThinkingSwitch,
+) -> Cow<'_, ChatRequest> {
+    if request.thinking.suppresses(config_disables_thinking) {
+        return apply_thinking_switch(request, true, switch);
+    }
+    match (request.thinking.effort(), switch) {
+        (Some(effort), ThinkingSwitch::ReasoningEffort) if request.reasoning_effort.is_none() => {
+            let mut owned = request.clone();
+            owned.reasoning_effort = Some(effort.as_str().to_string());
             Cow::Owned(owned)
         }
         _ => Cow::Borrowed(request),

@@ -482,6 +482,8 @@ mod rewrite_tests;
 #[cfg(test)]
 mod partial_tests;
 #[cfg(test)]
+mod effort_tests;
+#[cfg(test)]
 mod runaway_tests;
 #[cfg(test)]
 mod unread_reply_tests;

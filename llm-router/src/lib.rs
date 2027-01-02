@@ -72,7 +72,7 @@ pub use messages::{
     PromptTokensDetails, Usage,
 };
 pub use policy::{DefaultLocalPolicy, PolicyGate};
-pub use thinking::{ThinkingPolicy, ThinkingSwitch};
+pub use thinking::{ReasoningEffort, ThinkingPolicy, ThinkingSwitch};
 
 use error::{truncate_for_error, ERROR_BODY_CAP};
 
@@ -398,10 +398,15 @@ impl Router {
         // site — every local completion gets it or none does, unless the
         // caller's `ThinkingPolicy` says otherwise. It is written in the
         // configured dialect (#773); an explicit value for that dialect's
-        // key from the caller always wins.
+        // key from the caller always wins. A request that is not told to
+        // stop thinking may name an effort instead (issue 1172), written
+        // the same way.
         let suppress = request.thinking.suppresses(self.config.disable_thinking);
-        let request =
-            thinking::apply_thinking_switch(request, suppress, self.config.thinking_switch);
+        let request = thinking::apply_thinking_policy(
+            request,
+            self.config.disable_thinking,
+            self.config.thinking_switch,
+        );
 
         let mut post = self.http.post(&url).json(request.as_ref());
         if let Some(t) = request.timeout {

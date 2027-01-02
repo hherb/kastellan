@@ -62,6 +62,10 @@ KASTELLAN_PLANNER_MODE=notebook
 For results that say something about the live agent, give the same `KASTELLAN_LLM_*` values it runs with, the guard
 and thinking keys included. kbench does not read the live settings.
 
+`KASTELLAN_LLM_ROUTINE_EFFORT` (`low`, `medium` or `high`) is one of them: the reasoning effort the daemon asks of the
+model on the planner's routine turns. The pre-check sends its routine requests with it, and refuses the settings the
+daemon would refuse at boot (another value, another thinking switch than `reasoning_effort`, or thinking turned off).
+
 Values are read verbatim: no quotes are removed, nothing is expanded. In everything kbench prints or records, a value
 is replaced by `[hidden]` if its key looks like a credential (it contains KEY, TOKEN, SECRET, PASS, AUTH or
 CREDENTIAL) or if it is a URL with an `@`, a query or a fragment. Other values, model names and plain addresses among

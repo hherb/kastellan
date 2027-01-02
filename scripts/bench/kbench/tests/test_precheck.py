@@ -269,6 +269,33 @@ class RunTest(unittest.TestCase):
             self.assertEqual(turns.kind_of(body), name)
             self.assertEqual(self.sent({"KASTELLAN_LLM_DISABLE_THINKING": "0"}, body), KWARGS)
 
+    def test_a_routine_turn_is_sent_with_the_effort_the_settings_name(self):
+        """Issue 1172: `KASTELLAN_LLM_ROUTINE_EFFORT`, as `thinking.rs` gives it to a routine turn alone."""
+        on = {"KASTELLAN_LLM_THINKING_SWITCH": "reasoning_effort", "KASTELLAN_LLM_DISABLE_THINKING": "0"}
+        forced = planner(turn("pending", turn_budget={"directive": rust("ANSWER_DIRECTIVE", NOTEBOOK + "run.rs")}))
+        for word, sent in (("low", "low"), (" Medium ", "medium"), ("HIGH", "high")):
+            settings = dict(on, KASTELLAN_LLM_ROUTINE_EFFORT=word)
+            for captured in self.rows()[1]:
+                self.assertEqual(self.sent(settings, dict(planner(ROUTINE), **captured)), {"reasoning_effort": sent})
+            # No other request changes: a plan thinks as it likes, the last turn and the sorter do not think.
+            self.assertEqual(self.sent(settings, planner(turn())), {})
+            self.assertEqual(self.sent(settings, forced), EFFORT)
+            self.assertEqual(self.sent(settings, request(SORTER), "sorter"), EFFORT)
+        # Unset, a routine turn that may think carries no key, as before.
+        self.assertEqual(self.sent(on, planner(ROUTINE)), {})
+
+    def test_an_effort_the_daemon_would_refuse_at_boot_is_refused_here(self):
+        on = {"KASTELLAN_LLM_THINKING_SWITCH": "reasoning_effort", "KASTELLAN_LLM_DISABLE_THINKING": "0"}
+        name = "KASTELLAN_LLM_ROUTINE_EFFORT"
+        refused = [dict(on, **{name: word}) for word in ("none", "", "  ", "lo", "minimal")]
+        # The other dialect has no effort to send; and with thinking off a routine turn does not think at all.
+        refused += [{name: "low", "KASTELLAN_LLM_DISABLE_THINKING": "0"},
+                    {name: "low", "KASTELLAN_LLM_THINKING_SWITCH": "reasoning_effort"}]
+        for settings in refused:
+            with self.assertRaises(instance.SettingsError, msg=settings) as caught:
+                precheck.run("http://h/v1", "m", self.tmp, settings, post=lambda url, body: OK)
+            self.assertIn(name, str(caught.exception))
+
     def test_a_sorter_always_gets_the_key_also_when_captured_without(self):
         settings_rows, captures = self.rows()
         for captured in captures:

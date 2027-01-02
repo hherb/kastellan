@@ -10,7 +10,7 @@ use std::time::Instant;
 
 /// A backend that accepts every connection and never answers: the model
 /// still thinking. Abort the handle to close the connections.
-async fn silent_backend() -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn silent_backend() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
     let hold = tokio::spawn(async move {

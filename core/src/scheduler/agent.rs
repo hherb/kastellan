@@ -136,6 +136,9 @@ pub struct RouterAgent {
     /// The operator's time limit for a planner call that thinks (issue
     /// 1172), set by `with_think_limit`; `None`: there is none.
     pub(crate) think_limit: Option<std::time::Duration>,
+    /// The operator's reasoning effort for routine notebook turns (issue
+    /// 1172), set by `with_routine_effort`; `None` sends none.
+    pub(crate) routine_effort: Option<kastellan_llm_router::ReasoningEffort>,
 }
 
 impl RouterAgent {
@@ -155,6 +158,7 @@ impl RouterAgent {
             notebook_tools: None,
             sift_cfg: Default::default(),
             think_limit: None,
+            routine_effort: None,
         }
     }
 }

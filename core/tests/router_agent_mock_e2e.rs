@@ -46,10 +46,15 @@ use kastellan_llm_router::{Router, RouterConfig, ThinkingPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+#[path = "router_agent_mock_e2e/mock_http.rs"]
+mod mock_http;
 #[path = "router_agent_mock_e2e/no_text.rs"]
 mod no_text;
+#[path = "router_agent_mock_e2e/routine_effort.rs"]
+mod routine_effort;
 #[path = "router_agent_mock_e2e/think_limit.rs"]
 mod think_limit;
+use mock_http::{find_double_crlf, header_content_length};
 
 // ---------------------------------------------------------------------------
 // Mock server boilerplate — mirrors llm-router/tests/local_backend_e2e.rs.
@@ -154,36 +159,17 @@ async fn spawn_one_shot_mock(
     (base_url, rx, handle)
 }
 
-fn find_double_crlf(buf: &[u8]) -> Option<usize> {
-    if buf.len() < 4 {
-        return None;
-    }
-    for i in 0..(buf.len() - 3) {
-        if &buf[i..i + 4] == b"\r\n\r\n" {
-            return Some(i);
-        }
-    }
-    None
-}
-
-fn header_content_length(headers: &str) -> Option<usize> {
-    for line in headers.lines() {
-        let mut parts = line.splitn(2, ':');
-        let Some(name) = parts.next() else { continue };
-        let Some(value) = parts.next() else { continue };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            return value.trim().parse().ok();
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Construction helpers
 // ---------------------------------------------------------------------------
 
 fn router_pointing_at(base_url: &str) -> Arc<Router> {
-    let cfg = RouterConfig {
+    Arc::new(Router::new(router_config(base_url)).expect("build router"))
+}
+
+/// The config of [`router_pointing_at`]: thinking turned off, a 2 s timeout.
+fn router_config(base_url: &str) -> RouterConfig {
+    RouterConfig {
         local_url: base_url.to_string(),
         local_model: "test-local-model".into(),
         embedding_url: base_url.to_string(),
@@ -197,8 +183,7 @@ fn router_pointing_at(base_url: &str) -> Arc<Router> {
         timeout: Duration::from_secs(2),
         disable_thinking: true,
         thinking_switch: Default::default(),
-    };
-    Arc::new(Router::new(cfg).expect("build router"))
+    }
 }
 
 const PLANNER_PROMPT_CONTENT: &str = "you are a planner; emit a Plan JSON";

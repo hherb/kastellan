@@ -183,6 +183,18 @@ Two related keys, both in this file:
   turn, not a way to speed a task up, and no value is recommended yet. The
   developer manual's chapter 13 has the numbers and a query that counts the
   cut turns.
+- `KASTELLAN_LLM_ROUTINE_EFFORT` (unset by default; `low`, `medium` or
+  `high`) — how hard the planner's routine turns (read a result, tick, make
+  the next call) ask the model to think. Unset, nothing is sent and the model
+  thinks as much as it likes, which on a reasoning model is where most of a
+  task's time can go. The turns that plan, replan and write the answer are
+  not touched. It only works where the backend takes the word: it needs
+  `KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort` and
+  `KASTELLAN_LLM_DISABLE_THINKING=0`, and the daemon refuses to start on any
+  other combination or any other value. Try it on a benchmark run before
+  setting it live: what `low` means differs from model to model. ⚠️ Set it
+  only together with `KASTELLAN_LLM_THINK_TIMEOUT_MS`: at `low` one turn in
+  sixteen was seen to loop until the token cap, five minutes for nothing.
 
 ## Local web endpoints
 

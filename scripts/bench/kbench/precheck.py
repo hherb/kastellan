@@ -6,7 +6,9 @@ to the model again, and the check is whether the daemon would accept the replies
 How a request is told not to think follows `config.rs` and `thinking.rs`, and what counts as an empty
 reply `messages.rs`, in `llm-router/src/`; the wrapper of the planner's prompt is from
 `core/src/prompt_assembly/assemble.rs`, and that the sorter never thinks from `router_sorter.rs` in
-`core/src/scheduler/notebook/sift/`. `tests/test_mirrors.py` pins them; `replies` and `turns` name their own.
+`core/src/scheduler/notebook/sift/`. The effort a routine turn may be sent with, and when the daemon refuses
+it, is from `thinking.rs` in `core/src/scheduler/notebook/`. `tests/test_mirrors.py` pins them; `replies` and
+`turns` name their own.
 """
 from __future__ import annotations
 
@@ -37,6 +39,9 @@ _BASE = "<base>\n"  # the daemon's prompt assembly puts this before the planner'
 _ON_OFF = {"1": True, "0": False, "true": True, "false": False, "yes": True, "no": False, "on": True, "off": False}
 # The two ways to tell a model server not to think; only one is ever sent.
 _DIALECTS = {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"}
+# The efforts a routine turn may be sent with (`ReasoningEffort`), and the setting that names one.
+_EFFORTS = ("low", "medium", "high")
+_ROUTINE_EFFORT = "KASTELLAN_LLM_ROUTINE_EFFORT"
 # As `is_blank` in `llm-router/src/messages.rs`: Unicode's white space, and characters of no width.
 _BLANK = string.whitespace + "\x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000" \
     + "".join(map(chr, range(0x2000, 0x200b))) + "\u200b\u200c\u200d\u2060\ufeff"
@@ -116,13 +121,33 @@ def _thinking(settings: Mapping[str, str]) -> tuple:
     return off, {key: _DIALECTS[key]}
 
 
-def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict) -> Optional[dict]:
+def _routine_effort(settings: Mapping[str, str], off: bool, switch: dict) -> Optional[str]:
+    """The effort a routine turn is sent with, None if the settings name none.
+
+    Mirrors `routine_effort_setting` in `core/src/scheduler/notebook/thinking.rs`, which stops the daemon on
+    the same three things: a value that is no effort (`none` is one, on purpose), a dialect that has no
+    effort to send, and thinking turned off. `off` and `switch` are what `_thinking` gives.
+    """
+    if _ROUTINE_EFFORT not in settings:
+        return None
+    effort = settings[_ROUTINE_EFFORT].strip().lower()
+    if effort not in _EFFORTS:
+        raise instance.SettingsError("{} must be one of {}".format(_ROUTINE_EFFORT, ", ".join(_EFFORTS)))
+    if "reasoning_effort" not in switch:
+        raise instance.SettingsError(_ROUTINE_EFFORT + " needs KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort")
+    if off:
+        raise instance.SettingsError(_ROUTINE_EFFORT + " needs KASTELLAN_LLM_DISABLE_THINKING=0")
+    return effort
+
+
+def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict, effort: Optional[str] = None) -> Optional[dict]:
     """The fixture's request with what belongs to the host: the model, and how it is told not to think.
 
     How the capture was told decides nothing. The sorter is always told (`router_sorter.rs`,
     `ThinkingPolicy::Suppress`); for the planner it depends on the kind of turn (`turns`), and in a
-    routine turn on the settings. `off` and `switch` are what `_thinking` gives. None: the kind of
-    turn cannot be told.
+    routine turn on the settings: told not to think, left alone, or sent with `effort` (what
+    `_routine_effort` gives). `off` and `switch` are what `_thinking` gives. None: the kind of turn
+    cannot be told.
     """
     request = {key: value for key, value in fixture["request"].items() if key not in _DIALECTS}
     request["model"] = model
@@ -130,6 +155,8 @@ def _as_sent_here(fixture: dict, model: str, off: bool, switch: dict) -> Optiona
         turn = turns.kind_of(request)
         if turn is None:
             return None
+        if turn == turns.ROUTINE and effort:  # an effort is only ever named with thinking on (`_routine_effort`)
+            return dict(request, reasoning_effort=effort)
         if turn in turns.MAY_THINK or (turn == turns.ROUTINE and not off):
             return request
     return dict(request, **switch)
@@ -224,9 +251,10 @@ def run(url: str, model: str, fixtures_dir: Path, settings: Mapping[str, str], p
     fixture; its `note` says what a pass is owed to, if not to a plain first reply.
     """
     off, switch = _thinking(settings)
+    effort = _routine_effort(settings, off, switch)
     results = []
     for fixture in load(fixtures_dir):
-        body = _as_sent_here(fixture, model, off, switch)
+        body = _as_sent_here(fixture, model, off, switch, effort)
 
         def ask() -> tuple:
             if body is None:

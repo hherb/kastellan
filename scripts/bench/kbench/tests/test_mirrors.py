@@ -164,8 +164,17 @@ MIRRORS = (
     ("precheck", NOTEBOOK + "sift/router_sorter.rs", "thinking: ThinkingPolicy::Suppress,"),
     # Which turns may think, and by what they are known.
     ("turns", NOTEBOOK + "thinking.rs", "TurnKind::Plan | TurnKind::Replan | TurnKind::WriteAnswer => ThinkingPolicy::Allow, "
-                                        "TurnKind::Routine => ThinkingPolicy::RouterDefault, "
+                                        "TurnKind::Routine => routine_effort.map_or(ThinkingPolicy::RouterDefault, "
+                                        "ThinkingPolicy::Effort), "
                                         "TurnKind::ForcedAnswer => ThinkingPolicy::Suppress,"),
+    # The effort a routine turn may be sent with (issue 1172): its words, and when the daemon refuses it.
+    ("precheck", "llm-router/src/thinking.rs", '"low" => Some(ReasoningEffort::Low), "medium" => '
+                                               'Some(ReasoningEffort::Medium), "high" => Some(ReasoningEffort::High),'),
+    ("precheck", "llm-router/src/thinking.rs", "match raw.trim().to_ascii_lowercase().as_str() { "
+                                               '"low" => Some(ReasoningEffort::Low),'),
+    ("precheck", NOTEBOOK + "thinking.rs", "let Some(value) = value else { return Ok(None) };"),
+    ("precheck", NOTEBOOK + "thinking.rs", "if switch != ThinkingSwitch::ReasoningEffort { return Err("),
+    ("precheck", NOTEBOOK + "thinking.rs", "if !thinks_by_default { return Err("),
     ("turns", NOTEBOOK + "thinking.rs", "if forced_answer { TurnKind::ForcedAnswer } else if write_answer { "
                                         "TurnKind::WriteAnswer } else if no_steps_yet { TurnKind::Plan } else if "
                                         "replan_due { TurnKind::Replan } else { TurnKind::Routine }"),
@@ -217,6 +226,7 @@ ENV = {
     "KASTELLAN_LLM_GUARD_URL": (CONFIG,),
     "KASTELLAN_LLM_DISABLE_THINKING": (CONFIG,),
     "KASTELLAN_LLM_THINKING_SWITCH": ("llm-router/src/thinking.rs",),
+    "KASTELLAN_LLM_ROUTINE_EFFORT": (NOTEBOOK + "thinking.rs",),
 }
 
 # The daemon's types for a reply: each field's type, "?" before it if the field may be left out.

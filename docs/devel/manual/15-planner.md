@@ -174,10 +174,12 @@ growing prompt with external working memory:
   sift over a step that has fetched a new list since, and a call a sift's
   `next_page` has offered since it was last made.
 - **Thinking** (`thinking.rs`): planning, replanning and writing the answer
-  think; routine turns follow `KASTELLAN_LLM_DISABLE_THINKING`; the forced
-  answer never thinks, nor does any re-ask but the plain retry of an empty
-  answer (below). A call that thinks can be given a time limit of its own
-  (`KASTELLAN_LLM_THINK_TIMEOUT_MS`, unset by default).
+  think; routine turns follow `KASTELLAN_LLM_DISABLE_THINKING`, and where
+  they think the operator may name how hard
+  (`KASTELLAN_LLM_ROUTINE_EFFORT`, [chapter 13](./13-llm-router.md)); the
+  forced answer never thinks, nor does any re-ask but the plain retry of an
+  empty answer (below). A call that thinks can be given a time limit of its
+  own (`KASTELLAN_LLM_THINK_TIMEOUT_MS`, unset by default).
 - **Trust.** Notes, findings, summary and replans are model-written from tool
   output, so they carry tool-output trust and are re-screened on every
   render. The answer's data ceiling is the highest class of *every* step the

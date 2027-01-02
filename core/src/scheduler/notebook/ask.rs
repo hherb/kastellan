@@ -77,10 +77,10 @@ pub(super) async fn ask(
             Err(detail) => Err(AgentError::Decode { detail, raw, usage: meta.usage, latency_ms: meta.latency_ms }),
         }
     };
-    // Which turns think: `thinking::turn_thinking`. The forced-answer turn
-    // never does (DGX task 269 lost 408 s and its answer that way), nor does
-    // any re-ask below but the empty answer's.
-    let thinking = thinking::turn_thinking(guard.kind);
+    // Which turns think, and a routine turn how hard: `thinking::turn_thinking`.
+    // The forced-answer turn never does (DGX task 269 lost 408 s and its
+    // answer that way), nor does any re-ask below but the empty answer's.
+    let thinking = thinking::turn_thinking(guard.kind, nb.routine_effort());
     // `call` is always the latest call's facts: each `record` below is of
     // the call just made.
     let (sent, mut call) = send(nb, ctx, msg, None, thinking).await;

@@ -770,8 +770,21 @@ async fn main() -> Result<()> {
     if let Some(limit) = think_limit {
         info!(think_timeout_ms = limit.as_millis() as u64, "a planner turn that thinks this long is asked again without thinking");
     }
-    let formulator: Arc<dyn kastellan_core::scheduler::notebook::formulator::NotebookFormulator> =
-        Arc::new(agent.with_notebook(tool_docs.clone(), sift).with_think_limit(think_limit));
+    // Issue 1172: how hard a routine notebook turn is asked to think. Unset,
+    // nothing is sent; a value the configured dialect cannot carry, or one
+    // set beside thinking turned off, stops the daemon, naming the key.
+    let routine_effort = kastellan_core::scheduler::notebook::thinking::routine_effort_setting(
+        knob(kastellan_core::scheduler::notebook::thinking::ROUTINE_EFFORT_ENV)?.as_deref(),
+        !router.config().disable_thinking,
+        router.config().thinking_switch,
+    )
+    .map_err(anyhow::Error::msg)?;
+    if let Some(effort) = routine_effort {
+        info!(reasoning_effort = effort.as_str(), "routine planner turns ask the model for this reasoning effort");
+    }
+    let formulator: Arc<dyn kastellan_core::scheduler::notebook::formulator::NotebookFormulator> = Arc::new(
+        agent.with_notebook(tool_docs.clone(), sift).with_think_limit(think_limit).with_routine_effort(routine_effort),
+    );
 
     // ── Bootstrap secret materialization vault (Item 31, slice 1). ──
     //
