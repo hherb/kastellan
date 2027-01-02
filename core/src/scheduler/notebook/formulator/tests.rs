@@ -185,8 +185,8 @@ fn the_notebook_prompt_says_what_a_next_page_means() {
 
 /// What settles a kept item (was this invoice paid?) is often in a message of
 /// its own, and the planner looked for it with words like "paid": on both
-/// worlds of kbench the first page of that search held none of the four
-/// receipts, and the answer said that there were none (issue 1169). The
+/// worlds of kbench the first page of `paid OR payment OR receipt` held none
+/// of the four receipts, and the answer said that there were none (issue 1169). The
 /// prompt says to search by the numbers the items have, and what one page of
 /// a search does not prove.
 #[test]
@@ -196,6 +196,9 @@ fn the_notebook_prompt_says_how_to_find_what_settles_a_kept_item() {
     has("Search for them by what **names the kept items**", "by what to search");
     has("every number or reference from your `rows`, joined with `OR` in one query", "all of them at once");
     has("`\"sort\": \"date\"`, which finds only mail that holds one of them", "no newsletters between the hits");
-    has("A result with a `next_cursor` is **one page** of the hits", "how to see that there is more");
+    has("A general word (\"paid\", \"confirmation\") finds first the mail that only talks about such things", "why not by a word");
+    // `null` is the last page: only there is something that was not found not there.
+    has("A result whose `next_cursor` is not `null` is **one page** of the hits", "how to see that there is more");
     has("never say from it that something is not there", "the false answer");
+    has("Search more exactly, go on to the next page, or say what you looked through", "what to do instead");
 }

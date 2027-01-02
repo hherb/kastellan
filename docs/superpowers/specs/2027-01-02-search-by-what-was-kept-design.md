@@ -47,6 +47,8 @@ by all 14 numbers. Most runs named fewer numbers, one a search, or none.
 - At `keep_if`, where it already says to find the other messages with a search of their own: by every number or
   reference from the `rows`, in one query, in `mail.search` by date.
 - At "Check your coverage": a result with a `next_cursor` is one page, and proves of nothing that it is not there.
+  (Final review: "whose `next_cursor` is not `null`". localmail sends the key on the last page too, as `null`; worded
+  so after the campaign, not measured again.)
 
 It holds for any pair of lists with a shared reference (an order and its delivery, a booking and its cancellation), not
 for invoices alone. Where the items have no number, the old way stays.
@@ -78,7 +80,7 @@ and found every receipt there is for those invoices:
 | `mail.currently_due` 1302 | 14 | no search | | incomplete |
 | `mail.paid` 1302 | 13 | 13 | 4 of 4 | right |
 
-In the 26 runs before it, 25 of 52 payment questions had three or more numbers in one query, and 6 of them by date.
+In the 26 runs before it, 25 of 52 payment questions had three or more numbers in one query, and 8 of them by date (counted again from the `plan.formulate` rows in the final review; 6 stood here).
 No answer said any more that the archive holds no receipt. `mail.no_answer`, where the new sentence about a
 `next_cursor` could have made the planner search for longer, took 367 and 815 s: inside its earlier range.
 
@@ -91,8 +93,9 @@ No answer said any more that the archive holds no receipt. `mail.no_answer`, whe
   the 14, and stopped because half of the time was used. The answer is right for the invoices it had. In `mail.paid`
   the planner then spent its last 180 s on three more searches for receipts by general words, not on the next page of
   the invoices.
-- **One turn used up the time** (`mail.currently_due` 1302). The sift had all 14 invoices. The next planner turn ran for
-  330 s into its timeout, and the forced answer came without a search for the receipts. Counted over 28 runs: 3.6 % of
+- **One turn used up the time** (`mail.currently_due` 1302). The sift had all 14 invoices. The planner fetched one
+  more page of the invoice search (65 s); the turn after it ran for 330 s into its timeout, and the forced answer came
+  without a search for the receipts. Counted over 28 runs: 3.6 % of
   the turns take 100 s or more, and 20 % of the planner's time (issue 1172).
 
 **Issue 1165 in the same campaign:** one `floor_request` on a `sift` was taken (the row says `agent_raised`; that sift

@@ -385,8 +385,8 @@ field shown once, their sources joined) and the counts.
 - **Check your coverage before answering a "find all / list / which"
   question**, and use `sift` for it. Search for the alternatives together
   (`mail.search` takes `OR`). Search words are a short phrase, never a
-  sentence. A result with a `next_cursor` is **one page** of the hits:
-  never say from it that something is not there. Search more exactly, go on
+  sentence. A result whose `next_cursor` is not `null` is **one page** of the
+  hits: never say from it that something is not there. Search more exactly, go on
   to the next page, or say what you looked through.
 - When a later call needs a value from a result — a `message_id`, a
   `filename` — copy it verbatim from that field; never construct one.
