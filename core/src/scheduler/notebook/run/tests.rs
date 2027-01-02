@@ -93,6 +93,7 @@ async fn the_notebook_loop_legs() {
     super::unread_reply_tests::an_unread_forced_answer_is_asked_again_too(&pool).await;
     a_call_on_the_answer_turn_is_re_asked(&pool).await;
     super::rewrite_tests::selective_thinking_thinks_on_judgement_turns_and_rewrites_the_answer(&pool).await;
+    super::effort_tests::a_routine_turn_asks_for_the_operators_effort(&pool).await;
     a_repeated_call_is_not_dispatched_and_the_next_turn_replans(&pool).await;
     the_turn_cap_is_twice_max_plans(&pool).await;
     the_turn_cap_with_nothing_gathered_fails_naming_the_cap(&pool).await;
@@ -142,6 +143,9 @@ async fn the_notebook_loop_legs() {
     super::timeout_tests::a_re_ask_that_times_out_before_gathering_fails_in_words(&pool).await;
     super::timeout_tests::the_deadline_passing_after_a_gather_spends_the_answer_turn(&pool).await;
     super::timeout_tests::the_deadline_with_nothing_gathered_fails_naming_the_ceiling(&pool).await;
+    super::think_limit_tests::a_turn_cut_at_the_think_limit_is_asked_again_without_thinking(&pool).await;
+    super::think_limit_tests::a_cut_turn_whose_re_ask_fails_is_out_of_room(&pool).await;
+    super::think_limit_tests::a_timeout_that_is_not_the_limits_is_not_asked_again(&pool).await;
     super::partial_tests::a_resumed_run_with_no_usable_turn_answers_from_kept_rows(&pool).await;
     super::partial_tests::a_routine_turn_that_fails_after_a_tick_still_fails(&pool).await;
     super::partial_tests::a_blocked_partial_answer_is_not_the_answer(&pool).await;

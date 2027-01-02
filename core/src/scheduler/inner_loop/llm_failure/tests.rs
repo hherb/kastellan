@@ -209,7 +209,7 @@ fn a_call_on_the_answer_turn_names_why_the_turn_had_to_answer() {
 #[test]
 fn the_failed_call_row_carries_its_facts_and_a_clamped_error() {
     let long = "x".repeat(FAILED_ROW_ERROR_CHARS + 100);
-    let call = CallFacts { elapsed_ms: 600_012, thinking: true };
+    let call = CallFacts { elapsed_ms: 600_012, thinking: true, think_limit_ms: None };
     let v = formulate_failed_payload(7, 3, true, Attempt::SuppressedRetry, true, call, &long, None);
     assert_eq!(v["task_id"], 7);
     assert_eq!(v["plan_count"], 3);
@@ -223,6 +223,19 @@ fn the_failed_call_row_carries_its_facts_and_a_clamped_error() {
     assert_eq!(v["thinking"], true);
     // No completion came back (a timeout, a refused connection): no usage keys.
     assert_eq!(v.as_object().unwrap().len(), 9, "{v}");
+}
+
+/// Issue 1172: a call that thought under the operator's limit says which
+/// limit, so "how many turns were cut at the limit" is a query
+/// (`request_timeout` and `elapsed_ms >= think_limit_ms`). Any other call's
+/// row has no such key: absent, not null, like the completion's keys.
+#[test]
+fn the_failed_call_row_names_the_think_limit_the_call_ran_under() {
+    let call = CallFacts { elapsed_ms: 90_004, thinking: true, think_limit_ms: Some(90_000) };
+    let v = formulate_failed_payload(7, 3, false, Attempt::First, true, call, "timed out", None);
+    assert_eq!(v["think_limit_ms"], 90_000);
+    let v = formulate_failed_payload(7, 3, false, Attempt::First, true, CallFacts::default(), "timed out", None);
+    assert!(v.get("think_limit_ms").is_none(), "{v}");
 }
 
 /// #939: a failed plain retry of an empty answer (#923) wrote a row no
@@ -248,7 +261,7 @@ fn the_row_is_built_from_the_error_itself() {
     use crate::scheduler::agent::AgentError;
     let usage = kastellan_llm_router::CompletionStats { completion_tokens: Some(48), ..Default::default() };
     let decode = AgentError::Decode { detail: "EOF".into(), raw: "prose".into(), usage, latency_ms: 18_976 };
-    let call = CallFacts { elapsed_ms: 19_000, thinking: true };
+    let call = CallFacts { elapsed_ms: 19_000, thinking: true, think_limit_ms: None };
     let v = failed_row(212, 2, true, Attempt::Retry, call, &decode);
     assert_eq!((&v["task_id"], &v["plan_count"], &v["synth_turn"]), (&json!(212), &json!(2), &json!(true)));
     assert_eq!((&v["retry"], &v["request_timeout"]), (&json!(true), &json!(false)));

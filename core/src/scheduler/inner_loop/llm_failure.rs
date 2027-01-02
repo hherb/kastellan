@@ -19,7 +19,9 @@
 //!    with nothing gathered fails in its own words ([`token_cap_failure_detail`]).
 //!    A thinking turn cut off having said nothing is first asked again once
 //!    with thinking suppressed (#1047, decided in `ask` on
-//!    [`CallFacts::thinking`]); only if that fails too does this apply.
+//!    [`CallFacts::thinking`]), and so is a thinking turn cut off at the
+//!    operator's think limit while the task has time left (issue 1172,
+//!    `ceiling::cut_at_think_limit`); only if that fails too does this apply.
 //! 2. **A timeout that still ends the task says so in words**
 //!    ([`timeout_failure_detail`]): the model ran out of time, what had been
 //!    gathered, and what to try. The raw router error stays on the end, both
@@ -350,6 +352,21 @@ pub(crate) struct CallFacts {
     /// Whether the call let the model think (its policy against the
     /// router's configured default).
     pub thinking: bool,
+    /// The think limit the call ran under (issue 1172), in milliseconds;
+    /// `None` when it did not think or the operator set none.
+    pub think_limit_ms: Option<u64>,
+}
+
+impl CallFacts {
+    /// [`Self::elapsed_ms`] as a duration.
+    pub(crate) fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.elapsed_ms)
+    }
+
+    /// [`Self::think_limit_ms`] as a duration.
+    pub(crate) fn think_limit(&self) -> Option<std::time::Duration> {
+        self.think_limit_ms.map(std::time::Duration::from_millis)
+    }
 }
 
 /// Which call of its turn a failed call was. A turn makes at most two, so a
@@ -378,7 +395,8 @@ pub(crate) enum Attempt {
 /// call of either kind (#939: a failed plain retry used to be its first
 /// call's twin), and `thinking_suppressed_retry`, true only for
 /// [`Attempt::SuppressedRetry`]. `call` adds `elapsed_ms` and `thinking`
-/// ([`CallFacts`]) to every row.
+/// ([`CallFacts`]) to every row, and `think_limit_ms` to the row of a call
+/// that thought under the operator's limit (issue 1172; absent otherwise).
 ///
 /// `completion` is the cost of the answer that failed to decode, when one
 /// came back ([`AgentError::completion`](crate::scheduler::agent::AgentError::completion)).
@@ -414,6 +432,9 @@ pub(super) fn formulate_failed_payload(
         "thinking": call.thinking,
         "error": error.chars().take(FAILED_ROW_ERROR_CHARS).collect::<String>(),
     });
+    if let Some(limit_ms) = call.think_limit_ms {
+        v["think_limit_ms"] = serde_json::json!(limit_ms);
+    }
     if let Some((usage, latency_ms, raw)) = completion {
         v["llm_usage"] = serde_json::to_value(usage)
             .expect("CompletionStats serialisation cannot fail (integers, a string, no maps)");

@@ -130,6 +130,88 @@ fn apply_never_overwrites_the_callers_own_key() {
     assert_eq!(out.reasoning_effort.as_deref(), Some("high"));
 }
 
+// ── ReasoningEffort / apply_thinking_policy ───────────────────────────────
+
+#[test]
+fn effort_parses_the_three_levels_and_round_trips() {
+    for (raw, want) in [
+        ("low", ReasoningEffort::Low),
+        (" Medium\n", ReasoningEffort::Medium),
+        ("HIGH", ReasoningEffort::High),
+    ] {
+        assert_eq!(ReasoningEffort::parse(raw), Some(want), "for {raw:?}");
+        assert_eq!(ReasoningEffort::parse(want.as_str()), Some(want));
+    }
+}
+
+#[test]
+fn effort_is_not_a_way_to_say_do_not_think() {
+    // `none` is the suppression value of the dialect (`Suppress` writes it);
+    // as an effort it would turn a "think less" setting into "do not think".
+    for raw in ["none", "off", "0", "", "minimal", "lo"] {
+        assert_eq!(ReasoningEffort::parse(raw), None, "for {raw:?}");
+    }
+}
+
+#[test]
+fn an_effort_policy_thinks_whatever_the_config_says() {
+    let policy = ThinkingPolicy::Effort(ReasoningEffort::Low);
+    for config in [true, false] {
+        assert!(!policy.suppresses(config));
+    }
+    assert_eq!(policy.effort(), Some(ReasoningEffort::Low));
+    for other in [ThinkingPolicy::RouterDefault, ThinkingPolicy::Suppress, ThinkingPolicy::Allow] {
+        assert_eq!(other.effort(), None, "{other:?}");
+    }
+}
+
+#[test]
+fn the_policy_writes_the_effort_in_the_dialect_that_has_one() {
+    let r = req().with_thinking(ThinkingPolicy::Effort(ReasoningEffort::Low));
+    let out = apply_thinking_policy(&r, false, ThinkingSwitch::ReasoningEffort);
+    assert_eq!(out.reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(out.chat_template_kwargs, None);
+    let wire = serde_json::to_value(&*out).unwrap();
+    assert_eq!(wire["reasoning_effort"], "low");
+    assert!(wire.get("thinking").is_none(), "the policy is not a wire field: {wire}");
+}
+
+#[test]
+fn the_kwargs_dialect_has_no_effort_so_the_request_goes_out_as_it_is() {
+    // That dialect can only say "do not think". Sending `reasoning_effort`
+    // beside it is what the module docs rule out; the core refuses the
+    // setting at boot instead (`routine_effort_setting`).
+    let r = req().with_thinking(ThinkingPolicy::Effort(ReasoningEffort::Low));
+    let out = apply_thinking_policy(&r, false, ThinkingSwitch::ChatTemplateKwargs);
+    assert!(matches!(out, Cow::Borrowed(_)));
+}
+
+#[test]
+fn an_effort_never_overwrites_the_callers_own_key() {
+    let mut r = req().with_thinking(ThinkingPolicy::Effort(ReasoningEffort::Low));
+    r.reasoning_effort = Some("high".into());
+    let out = apply_thinking_policy(&r, false, ThinkingSwitch::ReasoningEffort);
+    assert!(matches!(out, Cow::Borrowed(_)));
+    assert_eq!(out.reasoning_effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn the_policy_suppresses_exactly_as_the_switch_alone_did() {
+    for switch in [ThinkingSwitch::ChatTemplateKwargs, ThinkingSwitch::ReasoningEffort] {
+        // The config suppresses and the caller says nothing.
+        let r = req();
+        assert_eq!(*apply_thinking_policy(&r, true, switch), *apply_thinking_switch(&r, true, switch));
+        // The caller suppresses although the config lets the model think.
+        let r = req().with_thinking(ThinkingPolicy::Suppress);
+        assert_eq!(*apply_thinking_policy(&r, false, switch), *apply_thinking_switch(&r, true, switch));
+        // Nobody suppresses and no effort is named: untouched.
+        let r = req().with_thinking(ThinkingPolicy::Allow);
+        assert!(matches!(apply_thinking_policy(&r, true, switch), Cow::Borrowed(_)));
+        let r = req();
+        assert!(matches!(apply_thinking_policy(&r, false, switch), Cow::Borrowed(_)));
+    }
+}
+
 // ── detect_thinking_leak / leak_warning ───────────────────────────────────
 
 #[test]

@@ -13,7 +13,8 @@ from typing import Optional
 PLAN, REPLAN, WRITE_ANSWER, ROUTINE = "plan", "replan", "write answer", "routine"
 FORCED_ANSWER, RE_ASK = "forced answer", "re-ask"
 
-# `ThinkingPolicy` in `llm-router`: Allow, then Suppress. A routine turn is RouterDefault.
+# `ThinkingPolicy` in `llm-router`: Allow, then Suppress. A routine turn is RouterDefault, or Effort
+# when the settings name one (`KASTELLAN_LLM_ROUTINE_EFFORT`; `precheck` sends it).
 MAY_THINK = (PLAN, REPLAN, WRITE_ANSWER)
 NEVER_THINKS = (FORCED_ANSWER, RE_ASK)
 

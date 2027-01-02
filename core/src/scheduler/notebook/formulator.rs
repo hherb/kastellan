@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use kastellan_llm_router::messages::ChatMessage;
-use kastellan_llm_router::ThinkingPolicy;
+use kastellan_llm_router::{ReasoningEffort, ThinkingPolicy};
 
 use super::sift::config::SiftConfig;
 use super::sift::router_sorter::SORTER_PROMPT;
@@ -95,6 +95,20 @@ pub trait NotebookFormulator: Send + Sync {
         true
     }
 
+    /// The operator's time limit for a call that thinks (issue 1172,
+    /// `KASTELLAN_LLM_THINK_TIMEOUT_MS`); `None`: there is none. A turn cut
+    /// off there is asked again without thinking (`notebook::ask`).
+    fn think_limit(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    /// The reasoning effort the operator named for routine turns
+    /// ([`super::thinking::ROUTINE_EFFORT_ENV`], issue 1172); `None`: a
+    /// routine turn sends no effort.
+    fn routine_effort(&self) -> Option<ReasoningEffort> {
+        None
+    }
+
     /// The per-item decision a `sift` uses (#922); `None`: this formulator
     /// cannot sift, and a `sift` call is refused.
     fn sorter(&self) -> Option<&dyn Sorter> {
@@ -113,6 +127,23 @@ impl RouterAgent {
     pub fn with_notebook(mut self, tools: std::sync::Arc<[crate::prompt_assembly::AdvertisedTool]>, sift: SiftConfig) -> Self {
         self.notebook_tools = Some(tools);
         self.sift_cfg = sift;
+        self
+    }
+
+    /// Hold each planner call that thinks to `limit` (issue 1172, the
+    /// operator's `KASTELLAN_LLM_THINK_TIMEOUT_MS` as
+    /// [`think_limit_setting`](crate::scheduler::inner_loop::ceiling::think_limit_setting)
+    /// read it); `None` leaves such a call its whole timeout.
+    pub fn with_think_limit(mut self, limit: Option<std::time::Duration>) -> Self {
+        self.think_limit = limit;
+        self
+    }
+
+    /// Ask the model for `effort` on routine turns (issue 1172); `None`
+    /// leaves them as they are. `main` passes what
+    /// [`super::thinking::routine_effort_setting`] read at boot.
+    pub fn with_routine_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
+        self.routine_effort = effort;
         self
     }
 
@@ -144,6 +175,14 @@ impl NotebookFormulator for RouterAgent {
 
     fn thinks_by_default(&self) -> bool {
         !self.router.config().disable_thinking
+    }
+
+    fn think_limit(&self) -> Option<std::time::Duration> {
+        self.think_limit
+    }
+
+    fn routine_effort(&self) -> Option<ReasoningEffort> {
+        self.routine_effort
     }
 
     fn sorter(&self) -> Option<&dyn Sorter> {

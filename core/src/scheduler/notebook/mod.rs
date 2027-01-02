@@ -33,5 +33,5 @@ pub mod sift;
 pub(crate) mod state;
 #[cfg(test)]
 pub(crate) mod test_harness;
-pub(crate) mod thinking;
+pub mod thinking;
 pub mod view;

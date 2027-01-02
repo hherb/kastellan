@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use kastellan_llm_router::{
-    ChatMessage, ChatRequest, Router, RouterConfig, ThinkingPolicy, ThinkingSwitch,
+    ChatMessage, ChatRequest, ReasoningEffort, Router, RouterConfig, ThinkingPolicy, ThinkingSwitch,
 };
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
@@ -87,6 +87,22 @@ async fn a_per_request_allow_overrides_a_suppressing_config() {
         assert!(body.get("reasoning_effort").is_none(), "{body}");
         assert!(body.get("chat_template_kwargs").is_none(), "{body}");
     }
+}
+
+/// Issue 1172: a caller may name how hard the model is to think. In the
+/// `reasoning_effort` dialect that is the key's value; the other dialect has
+/// no level, so nothing is added there (and never both keys).
+#[tokio::test]
+async fn a_per_request_effort_goes_out_as_the_reasoning_effort() {
+    let req = plain().with_thinking(ThinkingPolicy::Effort(ReasoningEffort::Low));
+    let body = wire_body(false, ThinkingSwitch::ReasoningEffort, req.clone()).await;
+    assert_eq!(body["reasoning_effort"], "low", "{body}");
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert!(body.get("thinking").is_none(), "the policy is not a wire field: {body}");
+
+    let body = wire_body(false, ThinkingSwitch::ChatTemplateKwargs, req).await;
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
 }
 
 /// A backend that accepts the connection and never answers is the DGX's

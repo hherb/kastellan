@@ -133,6 +133,12 @@ pub struct RouterAgent {
     pub(crate) notebook_tools: Option<std::sync::Arc<[crate::prompt_assembly::AdvertisedTool]>>,
     /// The operator's sift knobs (#922), set by `with_notebook`.
     pub(crate) sift_cfg: super::notebook::sift::config::SiftConfig,
+    /// The operator's time limit for a planner call that thinks (issue
+    /// 1172), set by `with_think_limit`; `None`: there is none.
+    pub(crate) think_limit: Option<std::time::Duration>,
+    /// The operator's reasoning effort for routine notebook turns (issue
+    /// 1172), set by `with_routine_effort`; `None` sends none.
+    pub(crate) routine_effort: Option<kastellan_llm_router::ReasoningEffort>,
 }
 
 impl RouterAgent {
@@ -151,6 +157,8 @@ impl RouterAgent {
             entity_extractor,
             notebook_tools: None,
             sift_cfg: Default::default(),
+            think_limit: None,
+            routine_effort: None,
         }
     }
 }
@@ -225,6 +233,11 @@ impl RouterAgent {
         if let Some(prior) = prior {
             messages.extend(prior);
         }
+        // The call's timeout: the time the task has left (#941), and for a
+        // call that thinks the operator's think limit, if shorter (issue 1172).
+        let by_ceiling = ceiling::call_timeout(self.router.timeout(), ctx.deadline, std::time::Instant::now());
+        let thinks = !thinking.suppresses(self.router.config().disable_thinking);
+        let timeout = ceiling::think_timeout(by_ceiling, self.think_limit, thinks);
         let req = ChatRequest {
             model: local_model.clone(),
             messages,
@@ -249,12 +262,15 @@ impl RouterAgent {
             // enlarge every planner response for nothing.
             logprobs: None,
             top_logprobs: None,
-            timeout: Some(ceiling::call_timeout(self.router.timeout(), ctx.deadline, std::time::Instant::now())),
+            timeout: Some(timeout),
         };
-        if req.timeout.is_some_and(|t| t < self.router.timeout()) {
+        // The think limit is not logged per call: with one set it bounds
+        // nearly every thinking call, and boot names it once. A call it cut
+        // is logged where the turn is asked again (`notebook::ask`).
+        if by_ceiling < self.router.timeout() && timeout == by_ceiling {
             tracing::info!(
                 task_id = ctx.task_id,
-                timeout_ms = req.timeout.map_or(0, |t| t.as_millis() as u64),
+                timeout_ms = by_ceiling.as_millis() as u64,
                 "planner call bounded by the task's time ceiling, not KASTELLAN_LLM_TIMEOUT_MS"
             );
         }

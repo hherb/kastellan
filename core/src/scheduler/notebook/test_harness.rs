@@ -97,6 +97,12 @@ pub(crate) struct Script {
     /// What `thinks_by_default` answers: `false` is a backend configured
     /// not to think (`KASTELLAN_LLM_DISABLE_THINKING=1`).
     pub(crate) thinks: bool,
+    /// What `think_limit` answers: the operator's time limit for a call
+    /// that thinks (issue 1172). The scripted model does not cut itself off.
+    pub(crate) think_limit: Option<std::time::Duration>,
+    /// What `routine_effort` answers: the operator's
+    /// `KASTELLAN_LLM_ROUTINE_EFFORT` (issue 1172), `None` when unset.
+    pub(crate) routine_effort: Option<kastellan_llm_router::ReasoningEffort>,
     pub(crate) correction_during_first_turn: Option<(sqlx::PgPool, i64, &'static str)>,
     /// The sorter's replies, in order (`sift`, #922); out of script it errs.
     pub(crate) sorter_replies: Mutex<VecDeque<String>>,
@@ -134,6 +140,8 @@ impl Script {
             reasks: Mutex::new(Vec::new()),
             thinking: Mutex::new(Vec::new()),
             thinks: true,
+            think_limit: None,
+            routine_effort: None,
             correction_during_first_turn: None,
             sorter_replies: Mutex::new(VecDeque::new()),
             sorted: Mutex::new(Vec::new()),
@@ -217,6 +225,14 @@ impl NotebookFormulator for Script {
 
     fn thinks_by_default(&self) -> bool {
         self.thinks
+    }
+
+    fn think_limit(&self) -> Option<std::time::Duration> {
+        self.think_limit
+    }
+
+    fn routine_effort(&self) -> Option<kastellan_llm_router::ReasoningEffort> {
+        self.routine_effort
     }
 
     fn sorter(&self) -> Option<&dyn Sorter> {

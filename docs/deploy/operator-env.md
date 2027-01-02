@@ -170,6 +170,37 @@ Two related keys, both in this file:
   run with thinking on (`KASTELLAN_LLM_DISABLE_THINKING=0`).
 - `KASTELLAN_LLM_TIMEOUT_MS` (default `180000`). With thinking on, raise it a
   lot; the reference hosts use `600000`.
+- `KASTELLAN_LLM_THINK_TIMEOUT_MS` (unset by default: no limit). The most
+  time, in milliseconds, one planner turn may spend thinking. A turn that
+  reaches it is asked again once without thinking, and the task goes on.
+  How long a model thinks about one turn is mostly chance: the same prompt,
+  sent again, took the reference host's model from 37 s to 485 s. The value
+  must be at least `10000` and below `KASTELLAN_LLM_TIMEOUT_MS`, or the
+  daemon refuses to start. Measured at `90000` on the benchmark's mail
+  questions: one planner call in ten was cut, every cut turn went on and no
+  call ran past 92 s, but the run was neither faster nor better, because
+  the thinking of a cut call is thrown away. So it is a bound on the worst
+  turn, not a way to speed a task up, and no value is recommended yet. The
+  developer manual's chapter 13 has the numbers and a query that counts the
+  cut turns.
+- `KASTELLAN_LLM_ROUTINE_EFFORT` (unset by default; `low`, `medium` or
+  `high`) — how hard the planner's routine turns (read a result, tick, make
+  the next call) ask the model to think. Unset, nothing is sent and the model
+  thinks as much as it likes, which on a reasoning model is where most of a
+  task's time can go. The turns that plan, replan and write the answer are
+  not touched. It only works where the backend takes the word: it needs
+  `KASTELLAN_LLM_THINKING_SWITCH=reasoning_effort` and
+  `KASTELLAN_LLM_DISABLE_THINKING=0`, and the daemon refuses to start on any
+  other combination or any other value. Try it on a benchmark run before
+  setting it live: what an effort does differs from model to model. ⚠️ Set
+  it only together with `KASTELLAN_LLM_THINK_TIMEOUT_MS`: at `low` one turn
+  in sixteen was seen to loop until the token cap, and at `medium` two turns
+  of one benchmark run did, five minutes each for nothing. Measured on the
+  benchmark's mail questions, `medium` with a limit of `90000` took a
+  quarter off the planner's time with a score that could not be told from
+  the one before; `medium` by itself did not. One question with no answer
+  was answered wrong both times `medium` was on. No value is recommended
+  yet; the developer manual's chapter 13 has the table.
 
 ## Local web endpoints
 
