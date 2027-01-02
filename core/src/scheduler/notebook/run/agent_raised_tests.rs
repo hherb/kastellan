@@ -240,6 +240,14 @@ pub(super) async fn a_repeated_calls_floor_request_still_raises_the_floor(pool: 
     assert_eq!(answer["classification_floor"], "ClinicalConfidential", "{formulated:#?}");
     assert_eq!(answer["classification_floor_source"], "agent_raised", "{formulated:#?}");
     assert_eq!(last_ceiling(pool, r.task_id).await, "ClinicalConfidential");
+    // The repeat's own row says it: that turn has no `plan.formulate` row.
+    let set_aside = crate::scheduler::notebook::test_harness::discarded(pool, r.task_id).await;
+    assert_eq!(set_aside.len(), 1, "{set_aside:#?}");
+    assert_eq!(
+        (&set_aside[0]["classification_floor"], &set_aside[0]["classification_floor_source"]),
+        (&json!("ClinicalConfidential"), &json!("agent_raised")),
+        "{set_aside:#?}"
+    );
 }
 
 /// Pin a two-step skill over the harness's `mail` calls — `"a"`, then a read

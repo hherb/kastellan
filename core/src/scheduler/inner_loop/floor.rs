@@ -4,7 +4,8 @@
 //! keyword inference, an agent mid-task raise, inheritance from an earlier
 //! turn of the same conversation, or the default). [`ClassificationFloorSource`]
 //! records *which*, and [`raise_floor`] is the one place the agent-raise path
-//! is taken (by way of [`apply_floor_raise`] for a request on a plan). Both are re-exported from [`super`] so existing paths
+//! is taken (by way of [`apply_floor_raise`] for a request on a plan). All
+//! three are re-exported from [`super`] so existing paths
 //! (`scheduler::inner_loop::ClassificationFloorSource`) keep resolving.
 
 use serde::{Deserialize, Serialize};

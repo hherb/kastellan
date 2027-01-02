@@ -190,6 +190,10 @@ async fn the_sift_loop_legs() {
     a_page_that_kept_nothing_is_the_last(&pool).await;
     an_empty_first_page_is_followed_by_the_second(&pool).await;
     an_empty_later_page_the_planner_listed_is_the_last(&pool).await;
+    a_first_page_without_a_hit_is_followed_by_the_second(&pool).await;
+    the_page_limit_holds_after_an_empty_first_page(&pool).await;
+    a_second_page_that_cannot_be_fetched_after_an_empty_first_says_so(&pool).await;
+    the_end_of_an_empty_first_page_leads_on(&pool).await;
     the_page_limit_ends_the_pages_and_offers_the_next(&pool).await;
     a_page_that_would_not_fit_in_half_the_time_is_not_begun(&pool).await;
     a_page_that_cannot_be_fetched_keeps_the_rows_before_it(&pool).await;
@@ -206,4 +210,6 @@ async fn the_sift_loop_legs() {
     a_sifts_floor_request_raises_all_it_does(&pool).await;
     a_sift_without_reads_records_the_floor_it_raised(&pool).await;
     a_refused_sift_keeps_the_floor_it_raised(&pool).await;
+    a_sift_that_waits_for_the_operator_keeps_the_floor_it_raised(&pool).await;
+    a_raising_sift_fetches_its_next_page_at_the_raised_class(&pool).await;
 }

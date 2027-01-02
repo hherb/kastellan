@@ -86,7 +86,8 @@ Channel messages always land on the fast lane; `kastellan-cli ask` takes
 ## Review and dispatch (`inner_loop::execute`)
 
 Every `call` the model makes becomes a one-step `Plan` and goes through
-`execute::review_and_dispatch`: the floor raise, the ceiling resolution,
+`execute::review_and_dispatch` (but a `sift`, which raises the floor itself
+in `run_sift` and sends its reads through it): the floor raise, the ceiling resolution,
 the `plan.formulate` audit row, `invoke_skill` expansion, then
 `ChainReviewStage` (chapter 11) and each step through the `StepDispatcher`.
 A plan may request at most `MAX_STEPS_PER_PLAN = 64` dispatches. Omitted
@@ -149,11 +150,14 @@ growing prompt with external working memory:
   a first reply that ends the task (an answer from what the prompt already
   holds, or `infeasible`) needs none, and such a task's notebook holds one
   `answer` entry. A slip whose meaning is not in doubt is read for what it
-  means (one INFO line each): of shape in `reply/parse.rs` (a call without
-  its `call` wrapper, an `l1_insight` beside the `answer`, a tick without a
-  `summary`, one `]` too many between two keys of the reply), against the
-  notebook in `reply/mend.rs` (a call for a step that is not listed lists
-  it, beside the tick that finishes the current step). Every other broken
+  means (one INFO line each, but for the replan below): of shape in
+  `reply/parse.rs` (a call without its `call` wrapper, an `l1_insight`
+  beside the `answer`, a tick without a `summary`, one `]` too many at the
+  reply's top level), against the notebook in `reply/mend.rs` (a call for a
+  step that is not listed lists it, when the reply finishes the current
+  step or none is pending; a replan that leaves out the step it calls keeps
+  it; a tick in a reply that ends the task before any step is listed is
+  dropped). Every other broken
   rule is refused with a reason and re-asked once.
 - **Every `call` becomes a one-step `Plan`** and goes through
   `execute::review_and_dispatch` (above) — no review is skipped. A

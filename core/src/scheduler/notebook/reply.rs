@@ -280,7 +280,7 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
 /// same reply and the task failed (#964). A done step is never reopened:
 /// a later `{"step": n}` would then name two results. Pure.
 fn not_pending(step: u32, after: &NotebookState) -> String {
-    let next = after.steps.iter().map(|s| s.spec.id).max().unwrap_or(0) + 1;
+    let next = after.steps.iter().map(|s| s.spec.id).max().unwrap_or(0).saturating_add(1);
     let how = match after.steps.iter().find(|s| s.spec.id == step).map(|s| &s.status) {
         Some(StepStatus::Done) => format!(
             "it is done, and a done step is never run again: use its result (a `sift` can go `over` it), or \

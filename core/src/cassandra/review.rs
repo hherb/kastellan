@@ -123,8 +123,8 @@ impl ReviewStage for ConstitutionalGuard {
 /// (`core::classification_inference`). Provenance lands in
 /// `tasks.payload.classification_floor` /
 /// `tasks.payload.classification_floor_source`. The agent may
-/// additionally raise (never lower) the floor mid-task via
-/// `Plan.floor_request`; see `scheduler::inner_loop::apply_floor_raise`.
+/// additionally raise (never lower) the floor mid-task via a call's
+/// `floor_request`; see `scheduler::inner_loop::raise_floor`.
 pub struct DeterministicPolicy;
 #[async_trait]
 impl ReviewStage for DeterministicPolicy {

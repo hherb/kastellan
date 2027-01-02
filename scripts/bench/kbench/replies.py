@@ -176,8 +176,9 @@ def _value(text: str) -> tuple:
         return _from_first_brace(text), INSIDE
 
 
-def _as_written(text: str) -> tuple:
-    """(a reply whose shape is right, what had to be looked past), with the brackets as they are."""
+def _as_written(text: str, bare_call: bool = True) -> tuple:
+    """(a reply whose shape is right, what had to be looked past), with the brackets as they are. `bare_call`:
+    may a call written without its wrapper be read as one?"""
     refused = None
     for reader, note in _READERS:
         try:
@@ -196,7 +197,7 @@ def _as_written(text: str) -> tuple:
     if "l1_insight" in top and isinstance(answer, dict) and answer.get("l1_insight") is None:
         answer["l1_insight"] = top.pop("l1_insight")
         notes.append(_INSIGHT)
-    if "call" not in top and "tool" in top and "method" in top:
+    if bare_call and "call" not in top and "tool" in top and "method" in top:
         top["call"] = {key: top.pop(key) for key in _CALL_KEYS if key in top}
         notes.append(_UNWRAPPED)
     if len(notes) == 1:
@@ -253,7 +254,9 @@ def _read_planner(text: str) -> str:
         if mended is None:
             raise
         try:
-            reply, note = _as_written(mended)
+            # No call without its wrapper: its `parameters` would be a key of the reply, and the `]` after it
+            # as likely the end of a list that lost its `[`.
+            reply, note = _as_written(mended, bare_call=False)
         except (_Refused, ValueError, RecursionError):
             raise refused  # the reason is the one of what the model wrote
         note = ", ".join(filter(None, (note, _STRAY)))

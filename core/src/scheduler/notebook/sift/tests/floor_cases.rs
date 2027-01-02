@@ -60,6 +60,27 @@ pub(super) async fn a_sift_without_reads_records_the_floor_it_raised(pool: &sqlx
     assert_eq!(started.len(), 1, "{started:#?}");
     assert_eq!(started[0]["classification_floor"], "ClinicalConfidential", "{started:#?}");
     assert_eq!(started[0]["classification_floor_source"], "agent_raised", "{started:#?}");
+
+    // A sift that asks for none names the floor as it stands, and who set it.
+    let script = Script::new(&turns(sift(2, None), json!({"tick": tick(2, "sorted"), "infeasible": {"reason": "none kept"}}))).sorting(&[no()]);
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    let started = test_harness::rows(pool, r.task_id, "scheduler", "sift.started").await;
+    assert_eq!((&started[0]["classification_floor"], &started[0]["classification_floor_source"]), (&json!("Public"), &json!("default")), "{started:#?}");
+}
+
+/// A raising sift whose reads want a human: the task waits, and the raise
+/// waits with it. The reads plan asks for no floor (the sift raised it
+/// itself, before the plan was made), so the floor the ask stores is all
+/// that carries the raise across the wait.
+pub(super) async fn a_sift_that_waits_for_the_operator_keeps_the_floor_it_raised(pool: &sqlx::PgPool) {
+    use crate::scheduler::inner_loop::{ClassificationFloorSource, Outcome};
+    let script = Script::new(&turns(raising_sift(Some(("esc", "esc.read"))), json!({"infeasible": {"reason": "not reached"}})));
+    let r = run(pool, &script, new_task(pool, 5).await).await;
+    let Outcome::AwaitingOperator { ask_id } = r.result.outcome else { panic!("expected a suspension: {:?}", r.result.outcome) };
+    assert_eq!(*r.tools.dispatched.lock().unwrap(), ["mail.search"], "no read runs before the operator decides");
+    let ask = kastellan_db::asks::get(pool, ask_id).await.unwrap().unwrap();
+    let restored = crate::scheduler::asks::restore_resume_state(ask.resume_state.as_ref()).unwrap();
+    assert_eq!(restored.floor, Some((DataClass::ClinicalConfidential, ClassificationFloorSource::AgentRaised)));
 }
 
 /// A sift that is refused ran nothing, but what the planner said of the task
@@ -79,4 +100,29 @@ pub(super) async fn a_refused_sift_keeps_the_floor_it_raised(pool: &sqlx::PgPool
     let last = test_harness::rows(pool, r.task_id, "agent", "plan.formulate").await.pop().unwrap();
     assert_eq!(last["classification_floor_source"], "agent_raised", "{last:#?}");
     assert_eq!(last_ceiling(pool, r.task_id).await, "ClinicalConfidential");
+}
+
+/// The page a raising sift goes on to is fetched by a plan of the raised
+/// class, under the real policy (below the floor it would be blocked), and
+/// what that page keeps is of that class too.
+pub(super) async fn a_raising_sift_fetches_its_next_page_at_the_raised_class(pool: &sqlx::PgPool) {
+    const RAISED: &str = "ClinicalConfidential";
+    let pages = json!({"": page(&["m1"], Some("c2")), "c2": page(&["m2"], None)});
+    let answer = json!({"tick": tick(2, "sorted"), "answer": {"body": "done"}});
+    let mut script = Script::new(&[
+        json!({"steps": steps(&[1, 2]), "call": paged_search(pages)}),
+        json!({"tick": tick(1, "listed"), "call": raising_sift(None)}),
+        answer.clone(),
+        answer,
+    ])
+    .sorting(&[keep(1), keep(2)]);
+    script.sift_cfg.max_pages = 5;
+    let r = run_policed(pool, &script, new_task(pool, 5).await).await;
+    assert_eq!(body(&r.result), "done");
+    assert_eq!(*r.tools.dispatched.lock().unwrap(), ["mail.search", "mail.search"], "the second page passed the policy");
+    let formulated = test_harness::rows(pool, r.task_id, "agent", "plan.formulate").await;
+    assert_eq!(formulated[1]["plan"]["steps"][0]["method"], "mail.search", "the page fetch: {:#?}", formulated[1]);
+    assert_eq!((&formulated[1]["plan"]["steps"][0]["classification"], &formulated[1]["classification_floor"]), (&json!(RAISED), &json!(RAISED)), "{:#?}", formulated[1]);
+    let kept = rows(pool, r.task_id, 2).await;
+    assert_eq!(kept.iter().map(|k| k.classification.as_str()).collect::<Vec<_>>(), [RAISED, RAISED]);
 }

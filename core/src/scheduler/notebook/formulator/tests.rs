@@ -155,8 +155,9 @@ fn the_sorter_prompt_documents_its_reply() {
 }
 
 /// A sift goes on through the pages of its search by itself, and stops when
-/// one keeps nothing, at the operator's limit, or when its share of the time is
-/// used (`sift/next_page.rs`). The prompt must name each reason, by the word
+/// one keeps nothing (the search's first page alone does not, issue 1164), at
+/// the operator's limit, or when its share of the time is used
+/// (`sift/next_page.rs`). The prompt must name each reason, by the word
 /// the code writes, and say what to do about it: without that the planner
 /// answers from the pages it has, or pages through newsletters until the
 /// deadline (kbench `mail.currently_due` and `mail.paid`, 2026-12-30).
@@ -166,6 +167,8 @@ fn the_notebook_prompt_says_what_a_next_page_means() {
     let prompt = prompt_on_one_line();
     let has = |needle: &str, why: &str| assert!(prompt.contains(needle), "{why}: missing {needle:?}");
     has("goes on to the **next pages** of the same search by itself", "that the planner need not");
+    has("while they keep something (the search's first page need not) and there is time", "an empty first page is not the end");
+    has("with `pages` 2 and nothing kept, the first page and the second both kept nothing; without `pages`, one page was looked at", "how many pages `kept_nothing` speaks of");
     has("`pages` (when present) says how many pages", "what the counts are of");
     has("`more_pages: true` means that the search has **further pages**", "what it means");
     has("`remaining: 0` counts the last page only", "what `remaining` does not say");
