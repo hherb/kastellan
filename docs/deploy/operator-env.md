@@ -176,9 +176,13 @@ Two related keys, both in this file:
   How long a model thinks about one turn is mostly chance: the same prompt,
   sent again, took the reference host's model from 37 s to 485 s. The value
   must be at least `10000` and below `KASTELLAN_LLM_TIMEOUT_MS`, or the
-  daemon refuses to start. `90000` would have cut about 3 % of the turns in
-  the benchmark runs it was chosen from; the developer manual's chapter 13
-  has the table and a query that counts the cut turns.
+  daemon refuses to start. Measured at `90000` on the benchmark's mail
+  questions: one planner call in ten was cut, every cut turn went on and no
+  call ran past 92 s, but the run was neither faster nor better, because
+  the thinking of a cut call is thrown away. So it is a bound on the worst
+  turn, not a way to speed a task up, and no value is recommended yet. The
+  developer manual's chapter 13 has the numbers and a query that counts the
+  cut turns.
 
 ## Local web endpoints
 

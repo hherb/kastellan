@@ -193,8 +193,30 @@ What a value would have cut in those 1884 turns, had it been set:
 
 The time thought up to the limit is lost, and the re-ask's reply is written
 without thinking. Sent without thinking, the same eight prompts replied in a
-median of 14 s, so a cut turn takes about the limit plus that. To count the
-cut turns of a deployment:
+median of 14 s, so a cut turn takes about the limit plus that.
+
+**Measured at 90 s** (benchmark campaign `20270102T052443-full-c2`: two
+worlds, 14 mail questions, the same model):
+
+- **12 of 118 planner calls were cut** (10 %), three times the table's
+  share. These questions sift a lot, and after 5 of the 6 sifts that kept
+  nothing the next turn thought until the limit.
+- **Every cut turn went on.** Eleven were asked again; the ten whose time
+  is on record replied within 11 s to 67 s. One was cut past the task's
+  deadline, and the forced answer followed. No task failed. No call ran
+  longer than 92 s; the campaign before had one of 330 s, which cost it a
+  question that was right this time.
+- **It saved no time.** The campaign took 7585 s, the two before it 6419 s
+  and 7288 s. The 12 cut calls cost 1084 s of thinking that was thrown away.
+  The score, 0.786, cannot be told apart from 0.821 and 0.643 before.
+- **"Without thinking" is not always short.** On this model a re-ask
+  generated up to 2700 tokens with no reasoning shown.
+
+So the limit bounds the worst turn, and at 90 s it is not shown to make a
+task faster or better. A higher value cuts fewer turns and loses more with
+each. No value is recommended yet; none is set on the reference hosts.
+
+To count the cut turns of a deployment:
 
 ```sql
 SELECT count(*) FROM audit_log
