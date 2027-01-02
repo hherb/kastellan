@@ -159,8 +159,7 @@ The keys:
     task involves data more sensitive than `classification_floor`, add
     `"floor_request": "<class>"` to the call: it raises the task's floor
     from this call on (it never lowers it), and a call classified below the
-    raised floor is blocked — so classify it at least that high. Not on a
-    `sift`. To run a skill tagged `[invocable]` in `<skills>`, write
+    raised floor is blocked — so classify it at least that high. To run a skill tagged `[invocable]` in `<skills>`, write
     `"invoke_skill": {"name": "<skill>", "args": {"<param>": "<value>"}}`
     in the call **in place of** `tool`, `method` and `parameters`: `args`
     holds exactly the skill's `params`, each a single line; a skill whose

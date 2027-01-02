@@ -179,12 +179,15 @@ MIRRORS = (
     ("replies", "core/src/scheduler/plan_parser.rs", "serde_json::from_str::<T>(raw)"),
     ("replies", "core/src/scheduler/plan_parser.rs", "raw.find('{')"),
     ("replies", "core/src/scheduler/plan_parser.rs", "from_str(&raw[start..]).into_iter::<T>()"),
-    ("replies", NOTEBOOK + "reply.rs", 'if top.contains_key("call") || !top.contains_key("tool") || '
+    ("replies", NOTEBOOK + "reply/parse.rs", 'if top.contains_key("call") || !top.contains_key("tool") || '
                                        '!top.contains_key("method") {'),
     ("replies", NOTEBOOK + "reply.rs", "[reply.call.is_some(), reply.answer.is_some(), reply.infeasible.is_some()]"),
     ("replies", NOTEBOOK + "reply.rs", "call.returns.trim_start().starts_with(super::sift::SIFT_READS_DECISION.trim_end())"),
     ("replies", NOTEBOOK + "reply.rs", "!call.tool.is_empty() || !call.method.is_empty() || !call.parameters.is_null()"),
-    ("replies", NOTEBOOK + "reply.rs", "call.tool == super::sift::SIFT_TOOL && call.floor_request.is_some()"),
+    ("replies", NOTEBOOK + "reply/parse.rs", 'a.get("l1_insight"), None | Some(Value::Null)'),
+    ("replies", NOTEBOOK + "reply/parse.rs", "if open.last() != Some(&partner) { if open.len() != 1 { return None; }"),
+    ("replies", NOTEBOOK + "reply/parse.rs", "parse_json_lenient::<EachKeyOnce>(raw)"),
+    ("replies", NOTEBOOK + "reply/parse.rs", 'text[values.byte_offset()..].trim(), "" | "```"'),
     ("replies", NOTEBOOK + "sift/sorter.rs", "(Some(Value::Bool(false)), _) => SortReply::No, "
                                              "(Some(Value::Bool(true)), Some(Value::Object(got))) =>"),
     ("replies", NOTEBOOK + "sift/sorter.rs", "(Some(Value::Bool(true)), None | Some(Value::Null)) =>"),
@@ -223,7 +226,7 @@ STRUCTS = {
         "tick": "?Option<TickSpec>", "steps": "?Option<Vec<StepSpec>>", "call": "?Option<CallSpec>",
         "answer": "?Option<AnswerSpec>", "infeasible": "?Option<InfeasibleSpec>"},
     (NOTEBOOK + "reply.rs", "TickSpec"): {
-        "step": "u32", "note": "String", "findings": "?Vec<FindingSpec>", "summary": "String"},
+        "step": "u32", "note": "String", "findings": "?Vec<FindingSpec>", "summary": "?String"},
     (NOTEBOOK + "reply.rs", "CallSpec"): {
         "step": "u32", "tool": "?String", "method": "?String", "parameters": "?serde_json::Value", "returns": "String",
         "done_when": "String", "classification": "DataClass", "floor_request": "?Option<DataClass>",
@@ -316,13 +319,12 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(set(audit._INSIGHT_ENDINGS), {
             rust(name, "core/src/scheduler/audit/memory_rows.rs")
             for name in ("ACTION_L1_PROMOTED", "ACTION_L1_INJECTION_BLOCKED")})
-        self.assertEqual(replies._SIFT_TOOL, rust("SIFT_TOOL", NOTEBOOK + "sift/mod.rs"))
         self.assertEqual(replies._SIFT_READS, rust("SIFT_READS_DECISION", NOTEBOOK + "sift/mod.rs").rstrip())
         self.assertEqual(precheck._BASE, "<base>\n")
         self.assertEqual(set(precheck._DIALECTS), {"chat_template_kwargs", "reasoning_effort"})
         classes = re.search(r"pub enum DataClass \{(.*?)\}", source(TYPES), re.DOTALL).group(1)
         self.assertEqual(replies._CLASSES, tuple(re.findall(r"\w+", classes)))
-        fields = re.search(r"const CALL_FIELDS: .*? = \[(.*?)\];", source(NOTEBOOK + "reply.rs"), re.DOTALL).group(1)
+        fields = re.search(r"const CALL_FIELDS: .*? = \[(.*?)\];", source(NOTEBOOK + "reply/parse.rs"), re.DOTALL).group(1)
         self.assertEqual(replies._CALL_KEYS, tuple(re.findall(r'"(\w+)"', fields)))
 
     def test_each_directive_begins_as_the_turns_are_told_apart_by(self):

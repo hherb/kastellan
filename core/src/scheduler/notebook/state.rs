@@ -183,8 +183,8 @@ pub(crate) struct Correction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NotebookState {
     pub steps: Vec<Step>,
-    /// The model's own progress summary, from the latest tick (not from a
-    /// late one that only repeats an earlier tick's, or has none).
+    /// The model's own progress summary, from the latest tick that has one
+    /// (not from a late one that only repeats an earlier tick's).
     pub summary: Option<String>,
     /// The summaries it replaced: how a late tick's repeat is known.
     pub past_summaries: Vec<String>,
@@ -303,14 +303,19 @@ impl NotebookState {
                 self.findings.push(Finding { text: f.text, source: f.source, step: p.step, classification: p.classification });
             }
         }
-        if !p.summary.trim().is_empty() && !self.past_summaries.contains(&p.summary) {
+        if !self.past_summaries.contains(&p.summary) {
             self.renew_summary(p.summary);
         }
         self.touched.push(p.classification);
         Ok(())
     }
 
+    /// Put `summary` in place of the one before; a blank one says nothing, so
+    /// the one before stands (issue 1165).
     fn renew_summary(&mut self, summary: String) {
+        if summary.trim().is_empty() {
+            return;
+        }
         self.past_summaries.extend(self.summary.replace(summary));
     }
 }

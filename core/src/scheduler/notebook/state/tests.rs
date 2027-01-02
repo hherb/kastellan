@@ -253,3 +253,20 @@ fn a_late_tick_is_only_for_a_done_step() {
     }
     assert!(fold(&[steps(1, &[1]), late(2, 9, "n", "f", "Public")]).unwrap_err().detail.contains("no step 9"));
 }
+
+/// A tick without a summary, or with a blank one, leaves the one before
+/// (issue 1165): a summary is what the next turns know of the work so far, and
+/// an empty one would take it away.
+#[test]
+fn a_tick_without_a_summary_keeps_the_one_before() {
+    for blank in ["", " \n"] {
+        let mut second = tick(3, 2, "Public");
+        second.payload["summary"] = json!(blank);
+        let s = fold(&[steps(1, &[1, 2, 3]), tick(2, 1, "Public"), second]).unwrap();
+        assert_eq!(s.summary.as_deref(), Some("s1"), "{blank:?}");
+        assert_eq!(s.steps[1].note.as_deref(), Some("n2"), "the tick itself counts");
+    }
+    let mut first = tick(2, 1, "Public");
+    first.payload["summary"] = json!("");
+    assert_eq!(fold(&[steps(1, &[1, 2]), first]).unwrap().summary, None, "none yet: none to keep");
+}

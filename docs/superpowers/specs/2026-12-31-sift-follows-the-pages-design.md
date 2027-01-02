@@ -116,6 +116,7 @@ and went on.
 - **No gain in the score is shown.** Mail is 0.643, for 0.750 in PR 1166's campaign as merged; kbench cannot tell them apart
   (difference 0.107, interval -0.143 to 0.429). Three questions differ. `mail.paid` 1301, right before and wrong now, met
   no empty first page. `mail.no_answer` 1302 is right again, after broken JSON. `mail.currently_due` 1302, right before,
-  is incomplete: with all invoices found, one refused reply cost 292 s (issue 1165), and no time was left for the receipts.
+  is incomplete: with all invoices found, one planner turn thought for 292 s, and no time was left for the receipts.
+  (This first said that the refusal of that turn's reply cost the 292 s. It cost the 21 s of the re-ask: issue 1165.)
 - `mail.currently_due` 1301 was incomplete as before: the planner looked for the receipts without a sift, one page
   deep, and they are on page 2 (issue 1169).

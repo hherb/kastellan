@@ -3,13 +3,14 @@
 //! A task's `classification_floor` can be set five ways (operator flag, CLI
 //! keyword inference, an agent mid-task raise, inheritance from an earlier
 //! turn of the same conversation, or the default). [`ClassificationFloorSource`]
-//! records *which*, and [`apply_floor_raise`] is the one place the agent-raise
-//! path is taken. Both are re-exported from [`super`] so existing paths
+//! records *which*, and [`raise_floor`] is the one place the agent-raise path
+//! is taken (by way of [`apply_floor_raise`] for a request on a plan). All
+//! three are re-exported from [`super`] so existing paths
 //! (`scheduler::inner_loop::ClassificationFloorSource`) keep resolving.
 
 use serde::{Deserialize, Serialize};
 
-use crate::cassandra::types::Plan;
+use crate::cassandra::types::{DataClass, Plan};
 
 use super::TaskContext;
 
@@ -30,7 +31,8 @@ pub enum ClassificationFloorSource {
     Operator,
     /// CLI keyword classifier elevated above Public.
     CliInferred,
-    /// Agent raised the floor mid-task via `Plan.floor_request` — or, on a
+    /// Agent raised the floor mid-task via `Plan.floor_request`, or via the
+    /// `floor_request` of a `sift` call (issue 1165) — or, on a
     /// resume that lost its plan history, the class the agent's steps had
     /// touched became the floor (`asks::resume`).
     AgentRaised,
@@ -70,13 +72,20 @@ impl ClassificationFloorSource {
 /// `ctx.classification_floor_signals` (the signals explained the
 /// original CLI inference, not the elevated floor).
 pub(crate) fn apply_floor_raise(ctx: &mut TaskContext, plan: &Plan) -> bool {
-    if let Some(req) = plan.floor_request {
-        if req.rank() > ctx.classification_floor.rank() {
+    raise_floor(ctx, plan.floor_request)
+}
+
+/// [`apply_floor_raise`] for a request that is not on a plan: a `sift`'s call
+/// becomes its reads and its pages, several plans or none, so the request on
+/// the call itself is what counts (issue 1165).
+pub(crate) fn raise_floor(ctx: &mut TaskContext, request: Option<DataClass>) -> bool {
+    match request {
+        Some(req) if req.rank() > ctx.classification_floor.rank() => {
             ctx.classification_floor = req;
             ctx.classification_floor_source = ClassificationFloorSource::AgentRaised;
             ctx.classification_floor_signals.clear();
-            return true;
+            true
         }
+        _ => false,
     }
-    false
 }

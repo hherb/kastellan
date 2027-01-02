@@ -173,18 +173,6 @@ fn a_call_may_raise_the_floor() {
     assert_eq!(p.data_ceiling, Some(DataClass::Secret));
 }
 
-/// A sift builds its own reads plan from the call, so a `floor_request` on it
-/// would be dropped unseen: refused, with the fix named.
-#[test]
-fn a_sift_call_may_not_raise_the_floor() {
-    let mut c = call(1);
-    c["tool"] = json!(crate::scheduler::notebook::sift::SIFT_TOOL);
-    assert!(check(json!({"call": c.clone()}), &two_steps()).is_ok());
-    c["floor_request"] = json!("Secret");
-    let err = check(json!({"call": c}), &two_steps()).unwrap_err();
-    assert!(err.contains("floor_request") && err.contains("not on a `sift`"), "{err}");
-}
-
 /// A call for a step with no tool of its own: the skill supplies them.
 fn invoke_call(step: u32) -> Value {
     json!({"step": step, "invoke_skill": {"name": "list_invoices", "args": {"q": "x"}},
@@ -550,3 +538,4 @@ fn call_fields_are_every_call_spec_field() {
 /// A reply that answers at once (issue 1105); its own file for the size cap.
 mod at_once;
 mod late_tick;
+mod misplaced;

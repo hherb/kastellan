@@ -487,6 +487,8 @@ mod unread_reply_tests;
 mod at_once_tests;
 #[cfg(test)]
 mod late_tick_tests;
+#[cfg(test)]
+mod misplaced_tests;
 
 mod again;
 mod class;

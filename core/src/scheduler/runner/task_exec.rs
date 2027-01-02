@@ -414,8 +414,8 @@ fn failed_resume(task: &Task, detail: String) -> InnerLoopResult {
 ///   `"conversation_inherited"` for
 ///   [`crate::scheduler::conversation::floor::inherit_floor`]. Any producer
 ///   that writes one directly is forging audit-trail provenance ([issue #71]):
-///   a producer cannot raise the floor — only the agent can, via
-///   `Plan.floor_request` — and it certainly cannot attribute a floor to a
+///   a producer cannot raise the floor — only the agent can, via a
+///   call's `floor_request` (`inner_loop::raise_floor`) — and it certainly cannot attribute a floor to a
 ///   conversation that was never read. Fail-closed at entry so the audit-log
 ///   contract cannot be silently misattributed.
 /// - **Non-string JSON value** → `Err`. Payload shape error.

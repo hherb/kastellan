@@ -1,5 +1,7 @@
 //! A sift in the notebook loop (#922, §6.2).
 //!
+//! 0. Raise the task's floor if the call asks for it (issue 1165), before
+//!    anything is read: a sift that is refused below keeps the raise.
 //! 1. Check the call: its parameters, its reads (K3a), that a sorter exists,
 //!    that `over` names a list, that `from` falls inside it, and that the
 //!    turn (the sift's number) is recorded. A refusal is a block
@@ -44,7 +46,7 @@ use crate::cassandra::types::{DataClass, Plan, PlannedStep};
 use crate::scheduler::agent::FormulationMeta;
 use crate::scheduler::inner_loop::execute::{self, ExecState, Executed};
 use crate::scheduler::inner_loop::{
-    InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
+    raise_floor, InnerLoopError, Outcome, PlanRecord, StepDispatcher, StepOutcome, TaskContext,
 };
 use crate::scheduler::notebook::formulator::NotebookFormulator;
 use crate::scheduler::notebook::reply::{CallSpec, NOTEBOOK_STEP_RATIONALE};
@@ -54,7 +56,7 @@ use check::check;
 mod pages;
 use pages::{Going, Ready, Through};
 mod rows;
-use rows::{audit, audit_blocks, error_stop, started_payload};
+use rows::{audit, audit_blocks, error_stop, name_floor, started_payload};
 mod sort_call;
 mod sort_items;
 use sort_items::Sorted;
@@ -100,13 +102,22 @@ pub(crate) async fn run_sift(
     failed_llm_calls: &mut u32,
 ) -> Result<Executed, InnerLoopError> {
     let started = Instant::now();
+    // First, as `execute` does for any other call (issue 1165): all below is
+    // then of the raised class, and a refused sift keeps the raise, as a
+    // blocked call does. A sift classified below it is raised with it, not
+    // blocked: a sift is always of the floor at least (`class`).
+    if raise_floor(ctx, call.floor_request) {
+        tracing::info!(task_id = ctx.task_id, plan_count = ctx.plan_count, new_floor = ctx.classification_floor.as_pascal_str(), "agent raised classification floor on a sift");
+    }
     let cfg = r.nb.sift_config();
     let checked = check(&r, ctx, call, &cfg).await;
     let (p, sorter, over) = match checked {
         Ok(c) => c,
         Err(why) => {
             let reason: String = why.chars().take(REFUSED_REASON_MAX_CHARS).collect();
-            audit(r.pool, ACTION_SIFT_REFUSED, json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "reason": reason})).await;
+            let mut row = json!({"task_id": ctx.task_id, "plan_count": ctx.plan_count, "reason": reason});
+            name_floor(&mut row, ctx);
+            audit(r.pool, ACTION_SIFT_REFUSED, row).await;
             ctx.blocks.push(format!("{SIFT_REFUSED_BLOCK}{why}"));
             return Ok(Executed::Again);
         }

@@ -109,6 +109,8 @@ async fn the_notebook_loop_legs() {
     super::late_tick_tests::a_tick_of_a_done_step_is_kept_and_the_call_runs(&pool).await;
     super::late_tick_tests::a_late_tick_beside_an_answer_reaches_the_rewrite(&pool).await;
     super::late_tick_tests::a_blocked_text_in_a_tick_is_audited_once(&pool).await;
+    super::misplaced_tests::a_call_for_an_unlisted_step_runs_and_its_result_is_shown(&pool).await;
+    super::misplaced_tests::a_reply_with_a_stray_bracket_is_used(&pool).await;
     super::refusal_tests::a_refused_answer_ends_the_task_refused(&pool).await;
     super::refusal_tests::a_reviewer_constitutional_block_wins_over_a_refusal(&pool).await;
     super::refusal_tests::a_block_on_a_refused_answer_does_not_loop(&pool).await;

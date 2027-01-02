@@ -17,10 +17,11 @@
 //!
 //! A reply that breaks a rule is refused by [`validate`] with a reason, and
 //! the loop treats that exactly like a reply that is not JSON: one re-ask
-//! (#945), then the task fails in words. Two slips are mended instead of
-//! refused, before the check: a replan that leaves out the step it calls
-//! ([`keep_called_step`]) and a tick in a reply that ends the task before
-//! any step is listed ([`drop_unlisted_closing_tick`]).
+//! (#945), then the task fails in words. A slip whose meaning is not in
+//! doubt is read for what it means instead: `reply/parse.rs` holds the ones
+//! of shape (a call without its wrapper, one closing bracket too many, …) and
+//! `reply/mend.rs` the ones that need the notebook (a call for a step that is
+//! not listed, …).
 //!
 //! Every `call` becomes a one-step [`Plan`] ([`call_plan`]) and goes through
 //! the same review and dispatch as a classic plan. An `answer` becomes a
@@ -34,7 +35,6 @@ use super::state::{FindingSpec, NotebookState, StepSpec, StepStatus, TickPayload
 use crate::cassandra::types::{
     DataClass, InvokeDirective, L3SkillCandidate, Plan, PlannedStep, PythonSkillCandidate, RefusedReason, DECISION_TERMINAL,
 };
-use crate::scheduler::plan_parser::parse_json_lenient;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +59,8 @@ pub(crate) struct TickSpec {
     pub note: String,
     #[serde(default)]
     pub findings: Vec<FindingSpec>,
+    /// Blank, or left out: the summary before stands (issue 1165).
+    #[serde(default)]
     pub summary: String,
 }
 
@@ -80,7 +82,8 @@ pub(crate) struct CallSpec {
     pub done_when: String,
     pub classification: DataClass,
     /// An agent-raised classification floor (#996): the task touches data
-    /// above `classification_floor`. `execute`'s `apply_floor_raise` raises
+    /// above `classification_floor`. `execute`'s `apply_floor_raise` (for a
+    /// `sift`, `run_sift`'s `raise_floor`) raises
     /// the task's floor before this call is reviewed, for this and every
     /// later turn (a repeated call, never dispatched, still raises it: see
     /// `run`); a request at or below the floor changes nothing.
@@ -209,50 +212,6 @@ impl NotebookReply {
     }
 }
 
-/// The fields of a [`CallSpec`]: the ones a model writes at a reply's top
-/// level when it leaves out the `call` wrapper (#980).
-const CALL_FIELDS: [&str; 9] = [
-    "step", "tool", "method", "parameters", "returns", "done_when", "classification", "floor_request", "invoke_skill",
-];
-
-/// Parse a raw reply, tolerating a fence or a preamble like a classic plan.
-///
-/// A reply with no `call` key that names a `tool` and a `method` at its top
-/// level is a call written without its wrapper (DGX tasks 350 and 371,
-/// #980): the model mirrors the shapes it is shown, so its call fields are
-/// read as `call` and the other keys (`steps`, `tick`) stay. Any other
-/// refusal over a stray field only a call has (not `tool` or `done_when`,
-/// which a step has too) names the fix, which the re-ask passes on to the
-/// model.
-pub(crate) fn parse_reply(raw: &str) -> Result<NotebookReply, String> {
-    let refused = |e: &dyn std::fmt::Display, hint: bool| {
-        let hint = if hint {
-            " (a tool call or `invoke_skill` goes inside `call`: {\"call\": {\"step\": …, \"tool\": …}})"
-        } else {
-            ""
-        };
-        format!("not a notebook reply: {e}{hint}")
-    };
-    let strict = match parse_json_lenient::<NotebookReply>(raw) {
-        Ok(reply) => return Ok(reply),
-        Err(e) => e,
-    };
-    let Ok(serde_json::Value::Object(mut top)) = parse_json_lenient::<serde_json::Value>(raw) else {
-        return Err(refused(&strict, false));
-    };
-    // `tool` and `done_when` are step fields too: a step left out of its list is not told to use `call`.
-    let stray = CALL_FIELDS.iter().any(|f| !matches!(*f, "tool" | "done_when") && top.contains_key(*f));
-    if top.contains_key("call") || !top.contains_key("tool") || !top.contains_key("method") {
-        return Err(refused(&strict, stray));
-    }
-    let call: serde_json::Map<_, _> = CALL_FIELDS.iter().filter_map(|f| top.remove_entry(*f)).collect();
-    top.insert("call".into(), call.into());
-    let reply: NotebookReply = serde_json::from_value(top.into()).map_err(|e| refused(&e, false))?;
-    // The audit row keeps the plan, not the raw reply: this line is the only record that the lift fired.
-    tracing::info!("notebook reply wrote its call without the `call` wrapper; read as `call` (#980)");
-    Ok(reply)
-}
-
 /// What [`validate`] adds to "the first reply must list the `steps`" when
 /// that reply also ticks: no step was listed yet, so no tick can stand.
 const FIRST_REPLY_TICK: &str = ", and it must leave out the `tick`: a `tick` names only a step an earlier reply listed";
@@ -312,11 +271,6 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
             }
             _ => {}
         }
-        // A sift builds its own reads plan from the call (`sift::run`), so a
-        // request on it would be dropped unseen.
-        if call.tool == super::sift::SIFT_TOOL && call.floor_request.is_some() {
-            return Err("`floor_request` goes on a tool call, not on a `sift`".into());
-        }
     }
     Ok(())
 }
@@ -326,7 +280,7 @@ pub(crate) fn validate(reply: &NotebookReply, state: &NotebookState) -> Result<(
 /// same reply and the task failed (#964). A done step is never reopened:
 /// a later `{"step": n}` would then name two results. Pure.
 fn not_pending(step: u32, after: &NotebookState) -> String {
-    let next = after.steps.iter().map(|s| s.spec.id).max().unwrap_or(0) + 1;
+    let next = after.steps.iter().map(|s| s.spec.id).max().unwrap_or(0).saturating_add(1);
     let how = match after.steps.iter().find(|s| s.spec.id == step).map(|s| &s.status) {
         Some(StepStatus::Done) => format!(
             "it is done, and a done step is never run again: use its result (a `sift` can go `over` it), or \
@@ -461,8 +415,14 @@ pub(crate) fn answer_ceiling(floor: DataClass, touched: &[DataClass], declared: 
     touched.iter().copied().chain(declared).fold(floor, DataClass::max)
 }
 
+mod parse;
+pub(crate) use parse::parse_reply;
+#[cfg(test)]
+use parse::CALL_FIELDS;
 mod mend;
-pub(crate) use mend::{drop_unlisted_closing_tick, keep_called_step};
+pub(crate) use mend::mend;
+#[cfg(test)]
+use mend::{drop_unlisted_closing_tick, keep_called_step};
 
 #[cfg(test)]
 mod tests;
